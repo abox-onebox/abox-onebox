@@ -244,27 +244,32 @@
         </template>
       </view>
 
-      <!-- 动作 -->
-      <view class="acts">
+      <!-- 动作（统一排布：1 主 + 次并列 + 破坏性降为文字链） -->
+      <view class="action-group">
         <template v-if="abnormal">
-          <button class="btn-primary" hover-class="btn-primary--hover" @tap="goHome">
+          <button class="action-primary" hover-class="action-primary--hover" @tap="goHome">
             看看今日组合 ›
           </button>
-          <button class="btn-secondary" hover-class="btn-secondary--hover" @tap="goList">
-            查看我的全部订单
-          </button>
+          <view class="action-row">
+            <button class="action-ghost" hover-class="action-ghost--hover" @tap="goList">
+              查看我的全部订单
+            </button>
+          </view>
         </template>
         <template v-else>
+          <!-- 本页是阅读页，唯一「向前」的动作是回首页看今日组合。
+               ⚠️ 取消订单属破坏性操作：改造前它是红渐变大按钮、且排在第一位，
+               视觉重量高于一切，既抢注意力又容易误触 ⇒ 改为红色文字链置底。 -->
+          <button class="action-primary" hover-class="action-primary--hover" @tap="goHome">
+            返回首页
+          </button>
           <button
             v-if="cancellable"
-            class="btn-warning"
-            hover-class="btn-warning--hover"
+            class="action-text action-text--danger"
+            hover-class="action-text--hover"
             @tap="goCancel"
           >
             取消订单（截单前可自助）
-          </button>
-          <button class="btn-secondary" hover-class="btn-secondary--hover" @tap="goHome">
-            返回首页
           </button>
         </template>
       </view>
@@ -934,17 +939,9 @@ onShow(() => {
   }
 }
 
-// ---- 动作 ----
-// ⚠️ 三个按钮**刻意直写**而不抽 `%placeholder` + `@extend`：
-//    uni-app 的 scoped SCSS 在 `@extend` 跨样式块时行为随版本变化，
-//    一旦解析失败，报错位置会指到 vue-loader 而不是这一行（排障成本远高于重复三行）。
-.acts {
-  display: flex;
-  flex-direction: column;
-  gap: $space-3;
-  margin-top: $space-5;
-}
-
+// ---- 动作 / 按钮 ----
+// 排布与按钮样式统一走全局 .action-*（styles/common.scss · 2026-11-25）；
+// 这里只保留「提交评价」用的实心主按钮。
 .btn-primary {
   height: 88rpx;
   line-height: 88rpx;
@@ -962,43 +959,6 @@ onShow(() => {
 
   &--hover {
     filter: brightness(1.08);
-  }
-}
-
-.btn-warning {
-  height: 88rpx;
-  line-height: 88rpx;
-  color: #ffffff;
-  font-size: $fs-h2;
-  font-weight: bold;
-  background: linear-gradient(135deg, $c-warning, $c-warn-fg);
-  border: none;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--hover {
-    filter: brightness(1.08);
-  }
-}
-
-.btn-secondary {
-  height: 88rpx;
-  line-height: 88rpx;
-  color: $c-text;
-  font-size: $fs-body;
-  background: transparent;
-  border: 1px solid $c-border;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--hover {
-    opacity: 0.85;
   }
 }
 

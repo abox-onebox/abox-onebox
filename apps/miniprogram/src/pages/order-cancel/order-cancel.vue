@@ -109,17 +109,20 @@
       @action="goList"
     />
 
-    <view v-if="detail" class="actions">
+    <view v-if="detail" class="action-group">
+      <!-- 用户已明确点进「取消订单」，确认是唯一前进口 ⇒ 保留实心（暖红）。
+           ⚠️ 退出降为文字链：改造前两个等宽胶囊上下堆叠，视觉上像「确认取消」与
+           「先不取消」同等重要，而实际是「一个决定 + 一个退出」。 -->
       <button
         v-if="!blocked && !cancelled"
-        class="btn btn--danger"
-        hover-class="btn--hover"
+        class="action-primary action-primary--danger"
+        hover-class="action-primary--hover"
         :disabled="submitting"
         @tap="confirm"
       >
         {{ submitting ? '处理中…' : reason ? '确认取消订单' : '不说明，直接取消' }}
       </button>
-      <button class="btn btn--ghost" hover-class="btn--hover" @tap="goBack">
+      <button class="action-text" hover-class="action-text--hover" @tap="goBack">
         {{ cancelled || blocked ? '返回订单详情' : '先不取消' }}
       </button>
     </view>
@@ -424,36 +427,5 @@ onLoad((options) => {
   box-sizing: border-box;
 }
 
-.actions {
-  display: flex;
-  flex-direction: column;
-  gap: $space-3;
-  margin-top: $space-5;
-}
-
-.btn {
-  height: 80rpx;
-  font-size: $fs-body;
-  line-height: 80rpx;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--danger {
-    color: $c-surface;
-    background: $c-warning;
-  }
-
-  &--ghost {
-    color: $c-text;
-    background: transparent;
-    border: 1px solid $c-text;
-  }
-
-  &--hover {
-    opacity: 0.85;
-  }
-}
+// 按钮排布与样式统一走全局 .action-*（styles/common.scss · 2026-11-25）
 </style>

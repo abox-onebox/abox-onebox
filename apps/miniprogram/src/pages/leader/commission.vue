@@ -106,11 +106,13 @@
         </text>
       </view>
 
+      <!-- ⚠️ 两个同级动作必须同款：改造前「查看流水」是实心金棕、「提现」是描边，
+           权重倒置 —— 团长最想点的提现反而更弱。现在并列同款，靠文案区分。 -->
       <view class="pair">
-        <button class="btn btn--ghost" hover-class="btn--hover" @tap="goWithdraw">
+        <button class="action-ghost" hover-class="action-ghost--hover" @tap="goWithdraw">
           <text class="abi abi-20">{{ I.withdraw }}</text> 提现
         </button>
-        <button class="btn btn--gold" hover-class="btn--hover" @tap="goBalanceLog">
+        <button class="action-ghost" hover-class="action-ghost--hover" @tap="goBalanceLog">
           <text class="abi abi-20">{{ I.history }}</text> 查看流水
         </button>
       </view>
@@ -698,6 +700,7 @@ onShow(() => {
 
 .pair {
   display: flex;
+  gap: $space-2;
   margin-top: $space-3;
 }
 

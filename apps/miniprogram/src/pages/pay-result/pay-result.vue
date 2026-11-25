@@ -42,21 +42,50 @@
         <text class="tip__text">{{ tipText }}</text>
       </view>
 
-      <button class="btn-primary" hover-class="btn-primary--hover" @tap="goDetail">
-        查看订单详情
-      </button>
-      <button
-        v-if="!paid && canRetry"
-        class="btn-secondary"
-        hover-class="btn-secondary--hover"
-        :disabled="paying"
-        @tap="retryPay"
-      >
-        {{ paying ? '支付中…' : '重新支付' }}
-      </button>
-      <button class="btn-secondary" hover-class="btn-secondary--hover" @tap="goHome">
-        返回首页
-      </button>
+      <!-- 操作区：一屏一主操作（按状态切换真主操作），退出类降为文字链 -->
+      <view class="action-group">
+        <!-- 未支付：此刻用户最该做的是把这笔付掉，而不是去翻详情 -->
+        <template v-if="canRetry">
+          <button
+            class="action-primary"
+            hover-class="action-primary--hover"
+            :disabled="paying"
+            @tap="retryPay"
+          >
+            {{ paying ? '支付中…' : '重新支付' }}
+          </button>
+          <view class="action-row">
+            <button class="action-ghost" hover-class="action-ghost--hover" @tap="goDetail">
+              查看订单详情
+            </button>
+          </view>
+        </template>
+        <!-- 已支付：主操作 = 看订单详情 -->
+        <template v-else-if="paid">
+          <button class="action-primary" hover-class="action-primary--hover" @tap="goDetail">
+            查看订单详情
+          </button>
+        </template>
+        <!-- 已取消：主操作 = 回去重新下单 -->
+        <template v-else>
+          <button class="action-primary" hover-class="action-primary--hover" @tap="goHome">
+            返回首页重新下单
+          </button>
+          <view class="action-row">
+            <button class="action-ghost" hover-class="action-ghost--hover" @tap="goDetail">
+              查看订单详情
+            </button>
+          </view>
+        </template>
+        <button
+          v-if="paid || canRetry"
+          class="action-text"
+          hover-class="action-text--hover"
+          @tap="goHome"
+        >
+          返回首页
+        </button>
+      </view>
     </template>
 
     <ab-empty-state
@@ -244,52 +273,5 @@ onLoad((options) => {
   }
 }
 
-// ---- 按钮（主 = 金棕渐变 · 次 = 描边） ----
-.btn-primary {
-  display: block;
-  width: 100%;
-  margin: $space-5 0 0;
-  padding: $space-3 0;
-  background: linear-gradient(135deg, $c-text 0%, $c-gold-deep 100%);
-  color: $c-bg;
-  font-size: $fs-h2;
-  font-weight: bold;
-  letter-spacing: 4rpx;
-  text-align: center;
-  border: none;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--hover {
-    filter: brightness(1.08);
-  }
-}
-
-.btn-secondary {
-  display: block;
-  width: 100%;
-  margin: $space-3 0 0;
-  padding: $space-3 0;
-  background: $c-surface;
-  color: $c-text;
-  font-size: $fs-body;
-  text-align: center;
-  border: 1px solid $c-text;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &[disabled] {
-    opacity: 0.5;
-  }
-
-  &--hover {
-    opacity: 0.85;
-  }
-}
+// ---- 按钮：排布与样式统一走全局 .action-*（styles/common.scss · 2026-11-25） ----
 </style>

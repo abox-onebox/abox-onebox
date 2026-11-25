@@ -99,16 +99,19 @@
         </view>
       </view>
 
-      <view class="actions">
+      <view class="action-group">
+        <!-- ⚠️ 注销是不可逆操作：「确认注销」保留实心暖红并沿用原有 disabled 门禁；
+             「暂不注销」降为文字链置底 —— 退出路径不该做成与危险操作等宽的按钮，
+             那会让人在「两个同等选择」的错觉里点错。 -->
         <button
-          class="btn btn--danger"
-          hover-class="btn--hover"
+          class="action-primary action-primary--danger"
+          hover-class="action-primary--hover"
           :disabled="!canSubmit || submitting"
           @tap="submit"
         >
           {{ submitting ? '正在注销…' : '确认注销' }}
         </button>
-        <button class="btn btn--ghost" hover-class="btn--hover" @tap="goBack">暂不注销</button>
+        <button class="action-text" hover-class="action-text--hover" @tap="goBack">暂不注销</button>
       </view>
     </template>
   </view>
@@ -450,41 +453,6 @@ onLoad(() => {
   color: $c-text-weak;
 }
 
-.actions {
-  display: flex;
-  flex-direction: column;
-  gap: $space-3;
-  margin-top: $space-5;
-}
-
-.btn {
-  height: 80rpx;
-  font-size: $fs-body;
-  line-height: 80rpx;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--danger {
-    color: $c-surface;
-    background: $c-warning;
-
-    &[disabled] {
-      color: $c-text-weak;
-      background: $c-border;
-    }
-  }
-
-  &--ghost {
-    color: $c-text;
-    background: transparent;
-    border: 1px solid $c-text;
-  }
-
-  &--hover {
-    opacity: 0.85;
-  }
-}
+// 按钮排布与样式统一走全局 .action-*（styles/common.scss · 2026-11-25）
+// 危险态的禁用样式也在那里（.action-primary--danger[disabled] 走灰底，不是半透明）
 </style>

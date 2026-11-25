@@ -91,15 +91,18 @@
     </view>
 
     <!-- ⑤ 操作 -->
-    <button
-      class="btn btn--primary"
-      :disabled="submitting || !canSubmit"
-      hover-class="btn--hover"
-      @tap="submit"
-    >
-      {{ submitting ? '提交中…' : '确认提现' }}
-    </button>
-    <button class="btn btn--ghost" hover-class="btn--hover" @tap="goBack">取消</button>
+    <!-- ⑤ 操作（统一排布：主操作实心 + 退出降为文字链） -->
+    <view class="action-group">
+      <button
+        class="action-primary"
+        :disabled="submitting || !canSubmit"
+        hover-class="action-primary--hover"
+        @tap="submit"
+      >
+        {{ submitting ? '提交中…' : '确认提现' }}
+      </button>
+      <button class="action-text" hover-class="action-text--hover" @tap="goBack">取消</button>
+    </view>
 
     <text class="foot">
       提交后进入「待审批」并冻结对应金额，运营审批打款后到账；佣金经灵活用工平台代发并代扣个税。
@@ -546,39 +549,7 @@ onShow(() => {
 }
 
 // ---- ⑤ 按钮 ----
-.btn {
-  display: block;
-  height: 88rpx;
-  margin-top: $space-3;
-  line-height: 88rpx;
-  font-size: $fs-body;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--hover {
-    opacity: 0.88;
-  }
-
-  &--primary {
-    color: #ffffff;
-    font-weight: bold;
-    background: linear-gradient(135deg, $c-gold, $c-gold-deep);
-    border: none;
-  }
-
-  &--ghost {
-    color: $c-text;
-    background: $c-surface;
-    border: 1px solid $c-border;
-  }
-
-  &[disabled] {
-    opacity: 0.45;
-  }
-}
+// 按钮排布与样式统一走全局 .action-*（styles/common.scss · 2026-11-25）
 
 .foot {
   display: block;

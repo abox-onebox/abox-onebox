@@ -65,16 +65,20 @@
         >
       </view>
 
-      <button
-        class="btn-primary"
-        hover-class="btn-primary--hover"
-        :loading="joining"
-        :disabled="joining"
-        @tap="join"
-      >
-        微信授权加入
-      </button>
-      <button class="btn-secondary" hover-class="btn-secondary--hover" @tap="skip">暂不加入</button>
+      <view class="action-group">
+        <button
+          class="action-primary"
+          hover-class="action-primary--hover"
+          :loading="joining"
+          :disabled="joining"
+          @tap="join"
+        >
+          微信授权加入
+        </button>
+        <!-- 退出降为文字链：改造前「暂不加入」是全宽描边按钮，与主按钮等宽同级，
+             看着像「两个都要做的选择」，实际只是「不参加」。 -->
+        <button class="action-text" hover-class="action-text--hover" @tap="skip">暂不加入</button>
+      </view>
 
       <!-- ⚠️ 邀请码无效时的如实告知（不假装已加入） -->
       <view v-if="landing && !landing.valid" class="warn">
@@ -334,45 +338,7 @@ onLoad((options) => {
 }
 
 // ---- 按钮 ----
-.btn-primary {
-  margin-top: $space-5;
-  height: 88rpx;
-  line-height: 88rpx;
-  color: $c-bg;
-  font-size: $fs-h2;
-  font-weight: bold;
-  letter-spacing: 2rpx;
-  background: linear-gradient(135deg, $c-text 0%, $c-gold-deep 100%);
-  border: none;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--hover {
-    filter: brightness(1.08);
-  }
-}
-
-.btn-secondary {
-  margin-top: $space-3;
-  height: 80rpx;
-  line-height: 80rpx;
-  color: $c-text;
-  font-size: $fs-body;
-  background: transparent;
-  border: 1px solid $c-border;
-  border-radius: $radius-pill;
-
-  &::after {
-    border: none;
-  }
-
-  &--hover {
-    opacity: 0.85;
-  }
-}
+// 按钮排布与样式统一走全局 .action-*（styles/common.scss · 2026-11-25）
 
 .warn {
   margin-top: $space-3;
