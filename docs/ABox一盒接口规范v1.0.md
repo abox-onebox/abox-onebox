@@ -690,7 +690,7 @@
 
 | # | 方法 | 路径 | 说明 |
 | --- | --- | --- | --- |
-| L1 | GET | `/leader/workbench` | 今日战报 + 明日进度（M11-01/02） |
+| L1 | GET | `/leader/workbench` | 今日战报 + 明日进度（M11-01/02）+ **见习到期倒计时** |
 | L2 | GET | `/leader/share` | 分享物料（小程序路径、海报底图、邀请码）（M11-03） |
 | L3 | POST | `/leader/share/qrcode` | 生成带团长 ID 的小程序码（返回 COS URL） |
 
@@ -700,11 +700,31 @@
 {
   "today": { "mealDate":"2026-09-14", "orderCount":45, "refundCount":1, "amountFen":116100, "commissionFen":13932, "level":"chief", "rate":0.12 },
   "tomorrow": { "mealDate":"2026-09-15", "orderedCount":32, "cutoffAt":"2026-09-15T00:00:00+08:00", "canOrder":true },
-  "pickup": { "point":"国贸三期 B 座 1 楼大堂", "status":"delivering", "expectAt":"11:30" }
+  "pickup": { "point":"国贸三期 B 座 1 楼大堂", "status":"delivering", "expectAt":"11:30" },
+  "trainee": { "daysLeft": 5, "deadline": "2026-11-30", "warn": true, "warnDays": 7 }
 }
 ```
 
 > 佣金字段口径：`commissionFen` 按**实发份数**（当日 `completed` 订单份数，剔除已退款）计算，与《订单状态机》§4 一致。
+>
+> **`trainee`（2026-11-25 新增）—— 见习到期倒计时**
+>
+> | 字段 | 含义 |
+> | --- | --- |
+> | `daysLeft` | 距见习失效还剩多少天，**北京日历日差**（不是毫秒取整） |
+> | `deadline` | 失效日 `YYYY-MM-DD` |
+> | `warn` | 是否已进入提醒窗口（`daysLeft <= warnDays`），**仅表示该提示了，不表示会发订阅消息** |
+> | `warnDays` | 窗口天数，服务端常量 `TRAINEE_WARN_DAYS`（当前 7） |
+>
+> ⚠️ **可能为 `null`**：非见习团长 / 已停职（非 ACTIVE）/ 已过期（`daysLeft < 0`）/ 起算点缺失或非法。
+> 端上必须判空，**不得设默认值**造出「还剩 0 天」的假提示。
+>
+> ⭐ **为什么由服务端下发而不是端上算**：起算点 = `lastOrderAt ?? createdAt`，到期日 = 起算日 + 30 天，
+> 与每日 03:00 停职跑批（`expireTrainees`）和订阅预警（`warnExpiringTrainees`）**共用同一个
+> 纯函数 `traineeDeadline()`**。端上自算一份，就会出现「横幅说还剩 5 天、其实今天已经停职」。
+>
+> ⚠️ 端上文案**不得写「出一单即可转正」**：转正是「月单 + 介绍转正数」双条件，30 天内出单
+> 只是重置失效计时（即「续上见习期」）。
 
 ### 4.2 订单聚合（M12）
 
