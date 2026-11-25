@@ -3,7 +3,7 @@
     <view class="hd">
       <text class="hd__title">关于 ABox 一盒</text>
       <text class="hd__sub">{{ operator }}</text>
-      <text class="hd__desc">办公楼预定制团体组合 · 由团长送到工位</text>
+      <text class="hd__desc">办公楼团体预订 · 由团长送到工位</text>
     </view>
 
     <view v-if="loading && !block" class="state">
@@ -45,7 +45,9 @@
 
       <view class="card">
         <text class="card__title">预包装食品标签信息</text>
-        <text class="card__hint">销售页面须展示以下字段，具体值以盒内单品实物标签为准</text>
+        <text class="card__hint"
+          >本平台所售均为预包装食品，实物包装标签完整标注以上信息；如需查验某一款单品的完整标签，可联系客服索取。</text
+        >
         <view class="tags">
           <text v-for="field in block.labelFields" :key="field" class="tags__item">{{
             field
@@ -64,7 +66,9 @@
     </view>
 
     <view class="foot">
-      <text class="foot__text">如需查验营业执照原件或有其他疑问，可通过客服与我们联系。</text>
+      <text class="foot__text"
+        >如需查验营业执照或仅销售预包装食品备案凭证，或有其他疑问，可通过客服与我们联系。</text
+      >
       <button class="foot__btn" hover-class="foot__btn--hover" @tap="goSupport">联系客服</button>
     </view>
   </view>
