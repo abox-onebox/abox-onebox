@@ -111,6 +111,8 @@ function buildNotify(
     omitHeaders?: string[];
     /** 覆盖 resource（传 `{ nonce: 'x' }` 即「缺 ciphertext」） */
     resource?: Record<string, string>;
+    /** 覆盖 `Wechatpay-Serial`（默认平台证书序列号；公钥模式传 `PUB_KEY_ID_…`） */
+    serial?: string;
   } = {},
 ): NotifyFixture {
   const resource =
@@ -143,7 +145,7 @@ function buildNotify(
     'wechatpay-timestamp': timestamp,
     'wechatpay-nonce': nonce,
     'wechatpay-signature': signature,
-    'wechatpay-serial': PLATFORM_SERIAL,
+    'wechatpay-serial': opts.serial ?? PLATFORM_SERIAL,
   };
   for (const k of opts.omitHeaders ?? []) delete headers[k];
 
@@ -296,5 +298,122 @@ describe('RealWxPayProvider · 配置不全时 fail-closed（不静默成功）'
     const p = makeProvider();
     expect(p.simulatePaid).toBeUndefined();
     expect(p.isMock).toBe(false);
+  });
+});
+
+// ============================================================================
+// 微信支付公钥模式（2026-11-25 起本商户号的实际模式）
+//
+// 背景：该商户号 `/v3/certificates` 恒返回 404「无可用的平台证书」，
+// 微信应答头 `Wechatpay-Serial` 为 `PUB_KEY_ID_…` —— 已整体迁到公钥模式。
+// 以下用例锁住「公钥能验签」与「缺文件不再连坐支付客户端」两件事。
+// ============================================================================
+
+/** 本商户号的公钥 ID（生产实测值；此处只作为一致性告警的输入） */
+const PUB_KEY_ID = 'PUB_KEY_ID_0115015749412026111100111841003602';
+
+/** 写一份临时微信支付公钥（运行时生成，绝不进仓库） */
+function writeTempPublicKey(pem: string, name = 'wechatpay_pub_key.pem'): string {
+  const dir = mkdtempSync(join(tmpdir(), 'abox-wxpub-'));
+  const p = join(dir, name);
+  writeFileSync(p, pem, 'utf8');
+  return p;
+}
+
+function makePublicKeyProvider(
+  overrides: Record<string, string | boolean> = {},
+): TestableRealWxPayProvider {
+  return new TestableRealWxPayProvider(
+    fakeConfig({
+      'wechat.pay.privateKeyPath': writeTempPrivateKey(wxKeys.privateKey),
+      'wechat.pay.publicKeyPath': writeTempPublicKey(wxKeys.publicKey),
+      'wechat.pay.publicKeyId': PUB_KEY_ID,
+      ...overrides,
+    }),
+  );
+}
+
+/** 只读 provider 的私有状态（不为它开生产代码专用的测试入口） */
+function internals(p: RealWxPayProvider): { client: unknown; clientErr: string | null } {
+  return p as unknown as { client: unknown; clientErr: string | null };
+}
+
+describe('RealWxPayProvider · 微信支付公钥模式', () => {
+  it('① 回调 serial 带 PUB_KEY_ID_ 前缀 → 用公钥验签通过并正确解析', async () => {
+    const p = makePublicKeyProvider();
+    const { headers, rawBody } = buildNotify({ serial: PUB_KEY_ID });
+
+    const r = await p.parseNotify(headers, rawBody);
+
+    expect(r.orderNo).toBe('AB20261010TEST0001');
+    expect(r.amountFen).toBe(2580);
+    expect(r.success).toBe(true);
+  });
+
+  it('② 变异：换成另一把公钥 → 验签失败（证明公钥真的在验，不是恒真）', async () => {
+    const p = makePublicKeyProvider({
+      'wechat.pay.publicKeyPath': writeTempPublicKey(otherKeys.publicKey),
+    });
+    const { headers, rawBody } = buildNotify({ serial: PUB_KEY_ID });
+
+    await expect(p.parseNotify(headers, rawBody)).rejects.toThrow(/验签失败/);
+  });
+
+  it('③ 回归（11-21 事故）：平台证书路径配了但文件不存在 → 支付客户端仍能构造', () => {
+    // 这就是 11-21~11-25 生产的真实形态：WXPAY_PLATFORM_CERT_PATH 指向不存在的文件。
+    // 旧实现在 buildClient() 里 readPem 抛错 ⇒ client=null ⇒ 下单全挂，只在启动日志留一行 error。
+    const p = new TestableRealWxPayProvider(
+      fakeConfig({
+        'wechat.pay.privateKeyPath': writeTempPrivateKey(wxKeys.privateKey),
+        'wechat.pay.platformCertPath': join(tmpdir(), 'abox-does-not-exist-cert.pem'),
+        'wechat.pay.publicKeyPath': writeTempPublicKey(wxKeys.publicKey),
+      }),
+    );
+
+    expect(internals(p).clientErr).toBeNull();
+    expect(internals(p).client).not.toBeNull();
+  });
+
+  it('④ 公钥模式下即便 autoFetchCert 开着，也不去调 /v3/certificates（恒 404）', async () => {
+    const p = makePublicKeyProvider({ 'wechat.pay.autoFetchCert': true });
+    // serial 是平台证书形态 ⇒ 走老路；公钥已加载 ⇒ 跳过自动拉取并 fail-closed
+    const { headers, rawBody } = buildNotify({ serial: 'AABBCCDDEEFF00112233445566778899' });
+
+    await expect(p.parseNotify(headers, rawBody)).rejects.toThrow(/未找到微信平台证书/);
+  });
+
+  it('⑤ 公钥未加载但回调带前缀 → 抛错并点明去下公钥，绝不跳过验签', async () => {
+    const p = new TestableRealWxPayProvider(
+      fakeConfig({ 'wechat.pay.privateKeyPath': writeTempPrivateKey(wxKeys.privateKey) }),
+    );
+    const { headers, rawBody } = buildNotify({ serial: PUB_KEY_ID });
+
+    await expect(p.parseNotify(headers, rawBody)).rejects.toThrow(/未加载公钥/);
+  });
+
+  it('⑥ 公钥ID 与本机配置不一致 → 只告警，不影响验签（同一把公钥仍应放行）', async () => {
+    const p = makePublicKeyProvider({ 'wechat.pay.publicKeyId': 'PUB_KEY_ID_OTHER_MERCHANT' });
+    const { headers, rawBody } = buildNotify({ serial: PUB_KEY_ID });
+
+    const r = await p.parseNotify(headers, rawBody);
+    expect(r.success).toBe(true);
+  });
+
+  it('⑦ 未配 WXPAY_PUBLIC_KEY_PATH 时，同目录 wechatpay_pub_key.pem 能被自动发现', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'abox-wxautodir-'));
+    // 平台证书故意不创建 —— 模拟公钥模式下「只有公钥、没有平台证书」的部署目录
+    writeFileSync(join(dir, 'wechatpay_pub_key.pem'), wxKeys.publicKey, 'utf8');
+
+    const p = new TestableRealWxPayProvider(
+      fakeConfig({
+        'wechat.pay.privateKeyPath': writeTempPrivateKey(wxKeys.privateKey),
+        'wechat.pay.platformCertPath': join(dir, 'wechatpay_platform_cert.pem'),
+        'wechat.pay.publicKeyPath': '',
+      }),
+    );
+    const { headers, rawBody } = buildNotify({ serial: PUB_KEY_ID });
+
+    const r = await p.parseNotify(headers, rawBody);
+    expect(r.success).toBe(true);
   });
 });

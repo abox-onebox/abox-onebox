@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createVerify, X509Certificate } from 'node:crypto';
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -31,6 +31,9 @@ const NOTIFY_MAX_SKEW_SEC = 300;
 /** 平台证书自动拉取的最小间隔（毫秒）—— 未命中时不至于每次回调都打微信 */
 const CERT_FETCH_MIN_INTERVAL_MS = 60_000;
 
+/** 微信支付公钥 ID 前缀 —— `Wechatpay-Serial` 带此前缀即公钥模式 */
+const PUB_KEY_ID_PREFIX = 'PUB_KEY_ID_';
+
 /**
  * 微信支付 V3 · 真实实现（PROVIDER_MODE=real）
  *
@@ -45,14 +48,24 @@ const CERT_FETCH_MIN_INTERVAL_MS = 60_000;
  *   `WXPAY_PRIVATE_KEY_PATH`（商户 API 私钥 apiclient_key.pem）
  *   `WXPAY_NOTIFY_URL`（**必须是 HTTPS 公网地址**，且路径是本服务的 `/api/v1/pay/notify`）
  *
- *   平台证书（`WXPAY_PLATFORM_CERT_PATH`）可留空 ⇒ 首次回调时自动调 `/v3/certificates` 拉取；
- *   也可预先下载好挂上去，省掉这次网络依赖。
+ *   来源二选一（**按商户号当前模式**，不是按喜好）：
+ *   · **微信支付公钥模式**（2026-11-25 起本商户号的实际模式）——
+ *     把商户平台「账户中心 → API安全 → 微信支付公钥 → 下载公钥」拿到的 `.pem` 挂到
+ *     `WXPAY_PUBLIC_KEY_PATH`（或与平台证书同目录下的 `wechatpay_pub_key.pem`）。
+ *     该模式**没有平台证书**，`/v3/certificates` 恒返回 404，`WXPAY_AUTO_FETCH_CERT` 无效。
+ *   · **平台证书模式**（老商户）——`WXPAY_PLATFORM_CERT_PATH` 可留空 ⇒ 首次回调时自动调
+ *     `/v3/certificates` 拉取；也可预先下载好挂上去，省掉这次网络依赖。
+ *
+ * ⚠️ 两种模式都缺文件时**不再启动即崩**（2026-11-25 修）：客户端照常构造，回调时 fail-closed 抛错。
+ *    此前「配了 `WXPAY_PLATFORM_CERT_PATH` 但文件不存在」会让 `buildClient()` 抛错、整个客户端被置空，
+ *    表现为**下单直接失败**，而错误只在启动日志里出现过一次 —— 见 `buildClient` 注释。
  *
  * ## 三条能力的落点
  *
  *   1. 统一下单  POST /v3/pay/transactions/jsapi（JSAPI / 小程序）
  *   2. 申请退款  POST /v3/refund/domestic/refunds（`out_refund_no` 作幂等键，重试不重复出款）
- *   3. 回调      验签（RSA-SHA256 + 平台证书）→ AES-256-GCM 解密 resource → 解析 trade_state
+ *   3. 回调      验签（RSA-SHA256 + 微信支付公钥/平台证书，按 `Wechatpay-Serial` 分流）
+ *                → AES-256-GCM 解密 resource → 解析 trade_state
  *
  * ⚠️ **刻意不实现 `simulatePaid`**：那是 mock 专属的调试钩子。real 通道补上它，
  *    就等于给 `POST /pay/mock/paid`（`@Public()` 免鉴权）开一个改单口子。
@@ -71,6 +84,10 @@ export class RealWxPayProvider extends WxPayProvider {
   private readonly privateKeyPath: string;
   private readonly platformCertPath: string;
   private readonly autoFetchCert: boolean;
+  /** 微信支付公钥 PEM 路径（公钥模式）；留空则自动在同目录找 `wechatpay_pub_key.pem` */
+  private readonly publicKeyPath: string;
+  /** 微信支付公钥 ID（`PUB_KEY_ID_…`），仅用于启动日志与回调时的一致性校验 */
+  private readonly publicKeyId: string;
 
   /** 构造时算一次的「缺哪些必配项」—— 调用时才抛，避免启动即崩（服务还要能起、能自检） */
   private readonly missing: string[] = [];
@@ -89,6 +106,14 @@ export class RealWxPayProvider extends WxPayProvider {
   protected readonly certs = new Map<string, string>();
   private lastCertFetchAt = 0;
 
+  /**
+   * 微信支付公钥 PEM（公钥模式下的验签来源）；未加载时为 `null`
+   *
+   * 与 `certs` 分开存是刻意的：公钥**不是**证书，没有序列号可索引。
+   * 微信「每个商户号只有一个微信支付公钥」，因此按 `PUB_KEY_ID_` 前缀命中即可，不需要查表。
+   */
+  private wechatPayPublicKey: string | null = null;
+
   constructor(private readonly config: ConfigService) {
     super();
     this.appId = this.config.get<string>('wechat.mini.appId') ?? '';
@@ -100,6 +125,8 @@ export class RealWxPayProvider extends WxPayProvider {
     this.privateKeyPath = this.config.get<string>('wechat.pay.privateKeyPath') ?? '';
     this.platformCertPath = this.config.get<string>('wechat.pay.platformCertPath') ?? '';
     this.autoFetchCert = this.config.get<boolean>('wechat.pay.autoFetchCert') ?? true;
+    this.publicKeyPath = this.config.get<string>('wechat.pay.publicKeyPath') ?? '';
+    this.publicKeyId = this.config.get<string>('wechat.pay.publicKeyId') ?? '';
 
     if (!this.appId) this.missing.push('WX_MINI_APPID');
     if (!this.mchId) this.missing.push('WXPAY_MCH_ID');
@@ -117,6 +144,9 @@ export class RealWxPayProvider extends WxPayProvider {
     }
 
     try {
+      // ⚠️ 顺序：先定位公钥（只读文件、不依赖 client），再构造 client ——
+      //    `buildClient()` 需要把公钥作为 SDK 的占位参数传进去
+      this.loadPublicKey();
       this.client = this.buildClient();
       this.loadLocalCerts();
     } catch (e) {
@@ -395,8 +425,16 @@ export class RealWxPayProvider extends WxPayProvider {
     // ⚠️ SDK 构造器强制要求 `publicKey` 非空（否则抛「缺少公钥」），但我们**不用它验签**
     //    （见下方 `platformCert` 的实现理由），它只服务于 `publicEncrypt` / `getSN`；
     //    且我们显式传了 `serial_no`，`getSN` 也不会被调用。
-    //    ⇒ 本地没挂平台证书时传一个空 Buffer 作占位，并在此写清原因，避免后人误读成 bug。
-    const publicKey = this.platformCertPath ? this.readPem(this.platformCertPath) : Buffer.alloc(0);
+    //    ⇒ 传什么都不会影响验签，但**必须非空**，故按「公钥 → 平台证书 → 空占位」依次取。
+    //
+    // ⛔ 2026-11-25 修：原实现是 `this.platformCertPath ? this.readPem(...) : Buffer.alloc(0)`，
+    //    坑在「path 配了、文件却不存在」—— `readPem` 直接抛，被构造函数 catch 后 `client = null`，
+    //    于是**下单支付全部失败**，而唯一线索只是启动时一行 error 日志（11-21 起瞒了 4 天）。
+    //    现改为 `existingPem()`：文件不存在只返回 null，不再连坐客户端构造。
+    const publicKey =
+      (this.wechatPayPublicKey ? Buffer.from(this.wechatPayPublicKey) : null) ??
+      this.existingPem(this.platformCertPath) ??
+      Buffer.alloc(0);
 
     return new Pay({
       appid: this.appId,
@@ -416,10 +454,89 @@ export class RealWxPayProvider extends WxPayProvider {
     return readFileSync(p);
   }
 
+  /**
+   * 读一个**可选**的 PEM：文件不存在返回 `null`，绝不抛
+   *
+   * ## 为什么必须区分「必填」和「可选」（2026-11-25 事故）
+   *
+   * 私钥缺失必须抛（没有私钥什么都签不了，早失败早暴露）。
+   * 但**验签用的公钥/平台证书是「可能没有」的**：公钥模式下压根没有平台证书，反之亦然。
+   * 把「可选」当「必填」处理，`buildClient()` 就会抛错、整个支付客户端被置空 ——
+   * 这正是 11-21 部署后 4 天**支付完全不可用**的根因（`ab_order` 停在 11-18，零订单掩盖了它）。
+   */
+  private existingPem(rawPath: string): Buffer | null {
+    if (!rawPath) return null;
+    const p = isAbsolute(rawPath) ? rawPath : resolve(process.cwd(), rawPath);
+    return existsSync(p) ? readFileSync(p) : null;
+  }
+
+  /**
+   * 定位微信支付公钥文件
+   *
+   * 顺序：`WXPAY_PUBLIC_KEY_PATH` → 平台证书同目录的 `wechatpay_pub_key.pem` → `pub_key.pem`
+   *
+   * ⭐ 为什么还要「同目录自动找」：部署目录 `deploy/certs/` 已 bind mount 到容器
+   *    `/etc/abox/certs/`，这样运营**只要把下载到的 .pem 丢进去就生效**，
+   *    不用改环境变量、不用重打镜像。少一个「要记得配的值」，就少一次「配了却没生效」。
+   */
+  private resolvePublicKeyPath(): string | null {
+    const cands: string[] = [];
+    if (this.publicKeyPath) cands.push(this.publicKeyPath);
+    if (this.platformCertPath) {
+      const dir = dirname(
+        isAbsolute(this.platformCertPath)
+          ? this.platformCertPath
+          : resolve(process.cwd(), this.platformCertPath),
+      );
+      cands.push(join(dir, 'wechatpay_pub_key.pem'), join(dir, 'pub_key.pem'));
+    }
+    for (const c of cands) {
+      const p = isAbsolute(c) ? c : resolve(process.cwd(), c);
+      if (existsSync(p)) return p;
+    }
+    return null;
+  }
+
+  /** 加载微信支付公钥（公钥模式）；找不到只记日志，**不影响客户端构造** */
+  private loadPublicKey(): void {
+    const p = this.resolvePublicKeyPath();
+    if (!p) {
+      this.logger.warn(
+        '未找到微信支付公钥（WXPAY_PUBLIC_KEY_PATH 与同目录 wechatpay_pub_key.pem 都不存在）：' +
+          '若本商户号是公钥模式，回调将验签失败。取法：商户平台「账户中心 → API安全 → ' +
+          '微信支付公钥 → 下载公钥」',
+      );
+      return;
+    }
+    const raw = readFileSync(p, 'utf8');
+    const m = raw.match(/-----BEGIN PUBLIC KEY-----[\s\S]*?-----END PUBLIC KEY-----/);
+    if (!m) {
+      this.logger.warn(
+        `公钥文件里没有 -----BEGIN PUBLIC KEY----- 块，已跳过：${p}` +
+          '（若这其实是平台证书，请配到 WXPAY_PLATFORM_CERT_PATH）',
+      );
+      return;
+    }
+    this.wechatPayPublicKey = m[0];
+    this.logger.log(
+      `已加载微信支付公钥：${p}${this.publicKeyId ? `（公钥ID ${this.publicKeyId}）` : ''}` +
+        ' —— 回调验签走公钥模式',
+    );
+  }
+
   /** 解析本地平台证书文件（可含多张，轮换期微信会并存） */
   private loadLocalCerts(): void {
-    if (!this.platformCertPath) return;
-    const pem = this.readPem(this.platformCertPath).toString('utf8');
+    const buf = this.existingPem(this.platformCertPath);
+    if (!buf) {
+      if (this.platformCertPath) {
+        // 公钥模式下属正常，不必用 warn 吓人；否则才是真缺件
+        const msg = `平台证书文件不存在，已跳过：${this.platformCertPath}`;
+        if (this.wechatPayPublicKey) this.logger.log(`${msg}（公钥模式下正常，验签用公钥）`);
+        else this.logger.warn(`${msg} —— 回调验签将 fail-closed`);
+      }
+      return;
+    }
+    const pem = buf.toString('utf8');
     const blocks = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
     if (!blocks.length) {
       this.logger.warn(
@@ -455,7 +572,28 @@ export class RealWxPayProvider extends WxPayProvider {
    * 拿不到证书就抛错，绝不退化成「跳过验签」。
    */
   private async platformCert(serial: string): Promise<string> {
-    const key = this.normSerial(serial);
+    const raw = String(serial ?? '').trim();
+
+    // ⭐ 公钥模式：微信把 `Wechatpay-Serial` 写成 `PUB_KEY_ID_…`
+    //    官方明确「每个商户号只有一个微信支付公钥」⇒ 命中前缀即可用，不需要按 ID 查表
+    if (raw.toUpperCase().startsWith(PUB_KEY_ID_PREFIX)) {
+      if (!this.wechatPayPublicKey) {
+        throw new Error(
+          `回调由微信支付公钥签名（serial=${raw}），但本地未加载公钥：请把商户平台下载的 .pem ` +
+            '放到 WXPAY_PUBLIC_KEY_PATH，或放到平台证书同目录的 wechatpay_pub_key.pem。' +
+            '不放行 —— 跳过验签等于把回调变成免鉴权改单入口',
+        );
+      }
+      if (this.publicKeyId && this.normSerial(this.publicKeyId) !== this.normSerial(raw)) {
+        this.logger.warn(
+          `回调公钥ID（${raw}）与本机配置（${this.publicKeyId}）不一致 —— ` +
+            '商户平台是否重新生成过公钥？请重新下载并替换 .pem',
+        );
+      }
+      return this.wechatPayPublicKey;
+    }
+
+    const key = this.normSerial(raw);
     const hit = this.certs.get(key);
     if (hit) return hit;
 
@@ -474,6 +612,9 @@ export class RealWxPayProvider extends WxPayProvider {
   }
 
   private async refreshCertificates(): Promise<void> {
+    // 公钥模式下 `/v3/certificates` 恒 404（平台证书入口已对整个商户号关闭），不必白跑一趟
+    if (this.wechatPayPublicKey) return;
+
     const now = Date.now();
     if (now - this.lastCertFetchAt < CERT_FETCH_MIN_INTERVAL_MS) return;
     this.lastCertFetchAt = now;

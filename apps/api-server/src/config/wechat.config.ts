@@ -26,6 +26,15 @@ export interface WechatConfig {
     refundNotifyUrl: string;
     /** 平台证书未在本地命中时，是否调 `/v3/certificates` 自动拉取（默认开） */
     autoFetchCert: boolean;
+    /**
+     * 微信支付**公钥**（PEM，`-----BEGIN PUBLIC KEY-----`）路径 —— **公钥模式**下回调验签的来源。
+     * 商户平台 → 账户中心 → API安全 → 微信支付公钥 →「下载公钥」。
+     * 留空则自动在同目录找 `wechatpay_pub_key.pem` / `pub_key.pem`（部署目录已 bind mount，
+     * 丢进去即生效，不必改这里）。
+     */
+    publicKeyPath: string;
+    /** 微信支付公钥 ID（`PUB_KEY_ID_…`）；仅用于启动日志与回调一致性告警，可不配 */
+    publicKeyId: string;
   };
   flex: {
     name: string;
@@ -53,6 +62,8 @@ export default registerAs('wechat', (): WechatConfig => ({
     refundNotifyUrl: process.env.WXPAY_REFUND_NOTIFY_URL ?? '',
     // 显式写 `0` / `false` 才关；留空 = 开（本地证书未命中时自动拉取）
     autoFetchCert: !['0', 'false', 'FALSE'].includes(process.env.WXPAY_AUTO_FETCH_CERT ?? ''),
+    publicKeyPath: process.env.WXPAY_PUBLIC_KEY_PATH ?? '',
+    publicKeyId: process.env.WXPAY_PUBLIC_KEY_ID ?? '',
   },
   flex: {
     name: process.env.FLEX_PLATFORM_NAME ?? '',
