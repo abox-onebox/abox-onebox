@@ -43,9 +43,7 @@
         <view v-if="daily.rice" class="menu-row">
           <!-- ⭐ 2026-10-24 整改：饮品按商品口径展示「来自：品牌」，不再写「随附/开袋即食」 -->
           <text class="menu-row__name">{{ daily.rice }}</text>
-          <text v-if="daily.kind !== 'fmcg' || daily.riceFrom" class="menu-row__from">{{
-            daily.kind === 'fmcg' ? '来自：' + daily.riceFrom : '集散中心统一供应'
-          }}</text>
+          <text v-if="daily.riceFrom" class="menu-row__from">来自：{{ daily.riceFrom }}</text>
         </view>
         <view class="menu-total">
           <text class="menu-total__calc">{{ quantity }} 份 × ¥{{ unitPriceText }}</text>
