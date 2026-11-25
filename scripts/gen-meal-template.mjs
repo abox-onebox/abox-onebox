@@ -237,7 +237,10 @@ function validateTemplateDraft(input, rawDraft) {
           parts.push(
             `多了不允许的档位 ${[...new Set(extra)].map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`,
           );
-        dropped.push({ draft: d, why: `模板「${name}」不满足三菜 + 主食结构：${parts.join('；')}` });
+        dropped.push({
+          draft: d,
+          why: `模板「${name}」不满足三菜 + 主食结构：${parts.join('；')}`,
+        });
         continue;
       }
     }
@@ -304,8 +307,7 @@ function stubDraft(input) {
   const onSale = filterDishesByKind(input.dishes, kind).filter((d) => d.status === 1);
   if (onSale.length === 0) return { drafts: [], notes: ['候选菜品库为空，stub 无法生成'] };
   if (kind === 'meal') {
-    if (onSale.length < 3)
-      return { drafts: [], notes: ['在售菜品不足 3 个，stub 无法凑齐三菜'] };
+    if (onSale.length < 3) return { drafts: [], notes: ['在售菜品不足 3 个，stub 无法凑齐三菜'] };
     // 前 3 个进必选档 1–3；第 4 个（若有）进随附档 5 当主食 —— 与线上判据一致
     const items = onSale
       .slice(0, 4)
