@@ -61,8 +61,8 @@
         >
           <text class="abi abi-24 way__icon">{{ I.image }}</text>
           <view class="way__body">
-            <text class="way__title">生成二维码海报</text>
-            <text class="way__sub">保存相册后可贴群里 / 发到朋友圈</text>
+            <text class="way__title">生成邀请海报</text>
+            <text class="way__sub">生成后直接分享给同事</text>
           </view>
           <text class="way__arrow"
             ><text class="abi abi-16">{{ I.chev }}</text></text
@@ -193,7 +193,8 @@
  * ⚠️ 邀请码是**确定性生成**的（`LDR` + 4 位零填充团长 id），与 U6 的 `leaderCode`
  *    同一套规则 —— 邀请落地页 P10 用它反查团长，端上不要自行拼装。
  * ✅ 小程序码 2026-11-20 已接入真微信 wxacode.getUnlimited：服务端返回真 `qrcodeUrl`
- *    且 `mock=false`。端上「生成二维码海报」调 L3 拿码图 → canvas 合成海报 → 保存相册。
+ *    且 `mock=false`。端上「生成邀请海报」调 L3 拿码图 → canvas 合成海报 → 分享给好友。
+ *    （2026-11-25 起用 showShareImageMenu 分享，不再写相册：相册写入是隐私接口需声明。）
  *    mock 模式（本地联调）下入口与卡片按 `:mock` 隐藏，不暴露未完成态。
  * ⚠️ 推荐列表**只回昵称**（§1.6 无手机号）；转正与否以服务端 `isFormal` 为准，
  *    端上不得用「是否已成为团长」代替「是否已转正」（见习不算转正）。
@@ -366,7 +367,10 @@ async function makePoster(): Promise<void> {
       ctx.draw(false, () => resolve());
     });
 
-    // 3. 导出图片 → 保存相册
+    // 3. 导出图片 → 调起微信「分享图片」菜单（发给好友 / 保存到相册由用户自选）
+    // ⭐ 不用 uni.saveImageToPhotosAlbum：那是微信隐私接口（相册写入），
+    //    调用前必须在《用户隐私保护指引》声明；而 shareImageMenu 不属于隐私接口，
+    //    业务目的本就是「发给同事」，分享比存相册更直达，也免去声明与审核等待。
     const exportRes = await new Promise<{ tempFilePath: string }>((resolve, reject) => {
       uni.canvasToTempFilePath({
         canvasId: 'posterCanvas',
@@ -375,29 +379,17 @@ async function makePoster(): Promise<void> {
       });
     });
 
-    const saveRes = await new Promise<void>((resolve, reject) => {
-      uni.saveImageToPhotosAlbum({
-        filePath: exportRes.tempFilePath,
-        success: () => resolve(),
-        fail: () => reject(new Error('SAVE_DENIED')),
-      });
-    });
-    void saveRes;
-    uni.showToast({ title: '海报已保存到相册', icon: 'success' });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg === 'SAVE_DENIED') {
-      uni.showModal({
-        title: '需要相册权限',
-        content: '请在设置里允许保存到相册，才能把海报发出去。',
-        confirmText: '去设置',
-        success: (r) => {
-          if (r.confirm) uni.openSetting();
-        },
-      });
+    const shareApi = globalThis as unknown as {
+      wx?: { showShareImageMenu?: (o: { path: string; fail?: () => void }) => void };
+    };
+    if (shareApi.wx?.showShareImageMenu) {
+      shareApi.wx.showShareImageMenu({ path: exportRes.tempFilePath });
     } else {
-      toastApiError(e, '生成海报失败');
+      // 兜底（H5 / 低版本）：预览图，用户可长按保存或转发，同样不需要相册权限声明
+      uni.previewImage({ urls: [exportRes.tempFilePath] });
     }
+  } catch (e) {
+    toastApiError(e, '生成海报失败');
   } finally {
     uni.hideLoading();
   }

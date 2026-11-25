@@ -60,7 +60,7 @@
 
     <!-- 空态 -->
     <view v-else-if="!loading && !list.length" class="empty">
-      <text class="empty__text">还没有人通过你的链接申请。把上面的链接发到同事群试试。</text>
+      <text class="empty__text">还没有人通过你的链接申请。可分享给有需要的同事。</text>
     </view>
 
     <!-- 加载中 -->

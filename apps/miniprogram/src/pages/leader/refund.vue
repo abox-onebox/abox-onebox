@@ -130,9 +130,7 @@
 
       <text class="foot">
         <text class="abi abi-16">{{ I['warn-tri'] }}</text>
-        原型此页为「本月历史总览（跨日聚合）」，实装为<text class="foot__strong">当日口径</text>：
-        契约里没有跨日异常汇总端点（L4 只接受单个出餐日），故不做跨月统计 ——
-        跨日历史需后端补读侧端点，已登记缺陷，不在排版批顺手新造端点。
+        本页按<text class="foot__strong">当日口径</text>统计。
       </text>
     </template>
 

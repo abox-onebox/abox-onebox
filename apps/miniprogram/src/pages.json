@@ -83,10 +83,6 @@
       "style": { "navigationBarTitleText": "团长工作台" }
     },
     {
-      "path": "pages/leader/building",
-      "style": { "navigationBarTitleText": "我服务的办公楼" }
-    },
-    {
       "path": "pages/leader/orders",
       "style": { "navigationBarTitleText": "订单明细" }
     },

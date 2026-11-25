@@ -15,6 +15,32 @@
     />
 
     <template v-else>
+      <!-- ⓿ 见习倒计时（2026-11-25 新增）
+           ⚠️ 只在 `data.trainee` 非空时渲染：非见习 / 已停职 / 已过期 / 起算点缺失都不出现。
+           为什么需要它：见习 30 天不出单会被**自动停职**，而停职后 `LeaderGuard` 会挡住
+           所有团长端接口、「团长」入口直接从底部导航消失 —— 当事人只会看到身份凭空没了。
+           订阅消息那条路（`trainee_expiring`）已两次被微信驳回、本月额度也用尽，
+           端内提示是唯一必达的提醒。
+
+           ⚠️ 文案**不得写「出一单即可转正」**：转正（C2）是「月单 + 介绍转正数」双条件；
+           30 天内出单只是把「30 天无单失效」的计时重置（真源 `traineeDeadline()` 的起算点
+           = `lastOrderAt ?? createdAt`）。写「转正」就是假承诺。 -->
+      <view v-if="data.trainee" class="trainee">
+        <text class="trainee__icon abi abi-20">{{ I['warn-tri'] }}</text>
+        <view class="trainee__body">
+          <text class="trainee__title">
+            {{ data.trainee.warn ? '见习期快到了' : '见习期进行中' }} · 还剩
+            {{ data.trainee.daysLeft }} 天
+          </text>
+          <text class="trainee__sub">
+            出一单即可续上见习期。若 {{ data.trainee.deadline }} 前仍无订单，团长身份将自动暂停。
+          </text>
+        </view>
+        <button class="trainee__btn" hover-class="trainee__btn--hover" @tap="goShare">
+          去分享
+        </button>
+      </view>
+
       <!-- ① 状态战报卡（渐变随状态切换） -->
       <view class="war" :class="`war--${war.kind}`">
         <text v-if="war.kind === 'arrived'" class="war__head"
@@ -49,8 +75,20 @@
 
         <block v-else>
           <text v-if="war.sub" class="war__sub">{{ war.sub }}</text>
+          <!--
+            ⭐ 2026-11-25：授权入口从「仅 waiting」放宽到「waiting + open」
+
+            原先只有 `waiting`（明日还没开团）时才出现这个按钮，而 `open`
+            （预订已开放、团长正在拉单）是**他一天里停留最久、最常回来的状态** ——
+            结果就是「入口存在，但几乎没人看得到」，等于没索到权。
+
+            订阅授权只需**点过一次**就够（一次性授权：点一次 = 1 条额度），
+            所以判据不是「天天可见」，而是「他活跃的时候至少见过一次」。
+            `arrived` / `delivered` 两态不挂：那两个时刻页面上有更紧急的动作
+            （确认分发 / 看今日战报），塞一个索权按钮会抢走注意力。
+          -->
           <button
-            v-if="war.kind === 'waiting'"
+            v-if="war.kind === 'waiting' || war.kind === 'open'"
             class="war__btn"
             hover-class="war__btn--hover"
             @tap="onSubscribeNotices"
@@ -426,25 +464,40 @@ function onSubscribeNotices(): void {
    * ⚠️ **一次最多传 3 个场景**：微信 `requestSubscribeMessage` 单次上限就是 3 个
    * `tmplIds`，传第 4 个整次调用会失败（不是静默丢弃）。
    *
-   * 这里选「开团 + 见习到期」两个 —— 它们是**与工作台这个场景相关**的两件事
-   * （「能开始卖了」「快要失去资格了」）。
-   * 第三类通知**不在这里索权**，而是挪到各自动作发生的时刻，那样更可解释：
+   * 这里选「开团 + 见习到期 + 停职」三个 —— 正好用满微信单次上限，三者都是
+   * **团长身份层面**的通知（「能开始卖了」「快要失去资格了」「资格已被暂停」）。
+   *
+   * ⚠️ 2026-11-25 补第三个 `leader_suspended`：它此前**没有任何端上授权入口** ——
+   *    服务端两个投递点（见习期满 / 运营后台停职）都写好了、模板 11-23 也过审了，
+   *    却没有任何一处向团长要过授权 ⇒ 真投递时微信必回 `43101 用户拒绝接收`。
+   *    这类「后端能发、前端没索权」的断链不会报任何错，只会静默发不出去。
+   *    停职是**被动发生**的，只能提前在工作台要授权 —— 这也正是它必须挂在这里、
+   *    而不能挂在「停职那一刻」的原因（那一刻他的团长入口已经消失了）。
+   *
+   * `trainee_expiring` 已按 2026-11-25 决策不再申请自定义模板（两次同因驳回，
+   * 见 specs 的 note），留在列表里**无害**：没有模板 ID 时 `requestFor` 直接过滤，
+   * 一个都不会多弹；将来若换语义重建该场景，端上也不必再改一次。
+   *
+   * 其余通知**不在这里索权**，而是挪到各自动作发生的时刻，那样更可解释：
    *   · 晋级（`leader_promoted`）→ 分发完成后（`pickup.vue`，那一刻正是晋级审计触发点）
    *   · 提现结果（`withdraw_result`）→ 提交提现时（`withdraw.vue`）
    * 缺了对应的模板 ID 时 `requestFor` 会自动过滤，实际请求数只会更少。
    */
-  const tmplIds = subscribe.requestFor(['group_open', 'trainee_expiring'], (results) => {
-    // 统一判据：两个模板只接受一个时不能说「两个都已开启」
-    const outcome = subscribeOutcome(results);
-    if (outcome === 'all') {
-      // 如实告知「一次授权 = 一条提醒」：微信一次性订阅的真实规则，不粉饰
-      uni.showToast({ title: '已开启（每次授权可收 1 条）', icon: 'none' });
-    } else if (outcome === 'partial') {
-      uni.showToast({ title: '已开启部分提醒（每次授权可收 1 条）', icon: 'none' });
-    } else {
-      uni.showToast({ title: '未开启，后续不会收到提醒', icon: 'none' });
-    }
-  });
+  const tmplIds = subscribe.requestFor(
+    ['group_open', 'trainee_expiring', 'leader_suspended'],
+    (results) => {
+      // 统一判据：多个模板只接受其中一部分时，不能说「都已开启」
+      const outcome = subscribeOutcome(results);
+      if (outcome === 'all') {
+        // 如实告知「一次授权 = 一条提醒」：微信一次性订阅的真实规则，不粉饰
+        uni.showToast({ title: '已开启（每次授权可收 1 条）', icon: 'none' });
+      } else if (outcome === 'partial') {
+        uni.showToast({ title: '已开启部分提醒（每次授权可收 1 条）', icon: 'none' });
+      } else {
+        uni.showToast({ title: '未开启，后续不会收到提醒', icon: 'none' });
+      }
+    },
+  );
   if (!tmplIds.length) {
     uni.showToast({ title: '团长提醒暂未开放（模板审核中）', icon: 'none' });
   }
@@ -466,6 +519,65 @@ onUnmounted(() => {
   min-height: 100vh;
   padding: $space-4 $space-4 200rpx;
   box-sizing: border-box;
+}
+
+// ---- ⓿ 见习倒计时 ----
+// ⚠️ design:spec 门禁：警告**文字**必须用 `$c-warn-fg`（对比度 4.58），
+//    不能直接用 `$c-warning` 作文字色 —— 那是状态原色，只可用于图标/描边。
+.trainee {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  margin-bottom: $space-3;
+  padding: 20rpx 24rpx;
+  border-radius: 24rpx;
+  background: $c-warn-bg;
+  border: 1rpx solid $c-warn-bd;
+
+  &__icon {
+    flex: none;
+    color: $c-warn-fg;
+  }
+
+  &__body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4rpx;
+    min-width: 0;
+  }
+
+  &__title {
+    font-size: 28rpx;
+    font-weight: 600;
+    color: $c-warn-fg;
+  }
+
+  &__sub {
+    font-size: 22rpx;
+    line-height: 1.5;
+    color: $c-text-weak;
+  }
+
+  &__btn {
+    flex: none;
+    margin: 0;
+    padding: 0 24rpx;
+    height: 56rpx;
+    line-height: 56rpx;
+    font-size: 24rpx;
+    border-radius: 28rpx;
+    background: $c-text;
+    color: #ffffff;
+
+    &::after {
+      border: none;
+    }
+
+    &--hover {
+      opacity: 0.86;
+    }
+  }
 }
 
 // ---- ① 状态战报卡 ----

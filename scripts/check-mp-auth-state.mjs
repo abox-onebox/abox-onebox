@@ -108,8 +108,9 @@ const PAGE = join(SRC, 'pages/order-list/order-list.vue');
  *      而不是「总体 0 违规」这种假绿 —— 单腿不被判别时，门禁长得跟它不存在一模一样。
  *
  * ⚠️ 新增一页只需往这个数组里加一项，不需要改判据本体。
- *    当前登记 5 页：`mine`(5 腿) / `pickup`(1) / `building`(3) / `workbench`(3) /
- *    `commission`(2)。⚠️ `profile` **刻意不登记**（口径不符，见数组末尾那段注释）。
+ *    当前登记 4 页：`mine`(5 腿) / `pickup`(1) / `workbench`(3) / `commission`(2)。
+ *    ⚠️ `profile` **刻意不登记**（口径不符，见数组末尾那段注释）；
+ *    `building` 原登记 3 腿，因该页 2026-11-25 作为死页删除，已一并移出。
  *
  * ── 「flag 挂在错误的形参位」这一类回归**不在本门禁内**，由两层兜住 ────────────
  *  ① **本门禁的变异针按「精确源码文本」锚定**（`from` 是逐字照抄的调用片段，含形参数）。
@@ -127,8 +128,6 @@ const S_ALL_MINE = '__MUT_ALL_MINE';
 const S_ONE_MINE = '__MUT_ONE_MINE';
 const S_ALL_PICKUP = '__MUT_ALL_PICKUP';
 const S_ONE_PICKUP = '__MUT_ONE_PICKUP';
-const S_ALL_BUILDING = '__MUT_ALL_BUILDING';
-const S_ONE_BUILDING = '__MUT_ONE_BUILDING';
 const S_ALL_WORKBENCH = '__MUT_ALL_WORKBENCH';
 const S_ONE_WORKBENCH = '__MUT_ONE_WORKBENCH';
 const S_ALL_COMMISSION = '__MUT_ALL_COMMISSION';
@@ -264,57 +263,6 @@ const PAGES = [
     },
     sentinelAll: S_ALL_PICKUP,
     sentinelOne: S_ONE_PICKUP,
-  },
-
-  // ── building：3 条腿（档案 / 战报 / 异常单）────────────────────────────────
-  {
-    id: 'building',
-    file: join(SRC, 'pages/leader/building.vue'),
-    mainUrl: '/leader/pickup/today',
-    mainBody: {
-      code: 0,
-      data: {
-        mealDate: '2026-10-09',
-        totalQuantity: 0,
-        confirmedQuantity: 0,
-        pendingQuantity: 0,
-        canConfirm: false,
-        delivery: null,
-        members: [],
-      },
-    },
-    bypass: [
-      ['/leader/profile', 'PROFILE'],
-      ['/leader/workbench', 'WAR'],
-      ['/leader/orders/abnormal', 'ABNORMAL'],
-    ],
-    dropAll: [
-      {
-        from: 'fetchLeaderProfile({ keepAuthState: true })',
-        to: `((globalThis.${S_ALL_BUILDING} = true), fetchLeaderProfile({}))`,
-        expect: 1,
-      },
-      {
-        from: 'fetchWorkbench({ keepAuthState: true })',
-        to: `((globalThis.${S_ALL_BUILDING} = true), fetchWorkbench({}))`,
-        expect: 1,
-      },
-      {
-        from: 'fetchLeaderAbnormal({}, { keepAuthState: true })',
-        to: `((globalThis.${S_ALL_BUILDING} = true), fetchLeaderAbnormal({}, {}))`,
-        expect: 1,
-      },
-    ],
-    dropOne: {
-      label: 'building.vue:236 fetchWorkbench',
-      needle: {
-        from: 'fetchWorkbench({ keepAuthState: true })',
-        to: `((globalThis.${S_ONE_BUILDING} = true), fetchWorkbench({}))`,
-        expect: 1,
-      },
-    },
-    sentinelAll: S_ALL_BUILDING,
-    sentinelOne: S_ONE_BUILDING,
   },
 
   // ── workbench：3 条腿（DAILY 是 fire-and-forget，最容易晚回来）──────────────
@@ -1193,9 +1141,7 @@ async function runSalvo(pageCfg, bundleOverride) {
   const noSample = [];
   const got = await waitUntil(() => sink.pending.length >= legs, 8000);
   if (!got) {
-    noSample.push(
-      `旁路只扣住 ${sink.pending.length} 条（需 ≥${legs}）—— 危险条件根本没构造出来`,
-    );
+    noSample.push(`旁路只扣住 ${sink.pending.length} 条（需 ≥${legs}）—— 危险条件根本没构造出来`);
   } else {
     // T2 到期：由「N 条旁路全部在途」这一**事件**放闸 —— 与机器快慢无关。
     // ⛔ 顺序的含义是「T2 到期了，随后别处那条路径重登写入 T3」，
@@ -1249,8 +1195,7 @@ async function runSalvo(pageCfg, bundleOverride) {
   const missing = pageCfg.bypass.map(([, l]) => l).filter((l) => !covered.has(l));
   if (missing.length) {
     noSample.push(
-      `旁路腿未被判别：${missing.join(' / ')}` +
-        ` —— 这些位点的开关被删也测不出，与它们不存在同形`,
+      `旁路腿未被判别：${missing.join(' / ')}` + ` —— 这些位点的开关被删也测不出，与它们不存在同形`,
     );
   }
   if (loginCount < 1) noSample.push('未触发重登（loginCount=0）');
@@ -1387,9 +1332,7 @@ async function runPersist(bundleOverride) {
       scenario: `persist:${PERSIST.id}`,
       desc: '持久化：调用 doQuit() —— 尾腿 fetchMe 吃 10002 ⇒ token 必须**仍在**持久化里',
       bad: [],
-      noSample: [
-        '编译产物 `setup()` 的返回值里没有 `doQuit` ⇒ 本族驱动不可达，判据前提不成立',
-      ],
+      noSample: ['编译产物 `setup()` 的返回值里没有 `doQuit` ⇒ 本族驱动不可达，判据前提不成立'],
       sink,
       clearsN: 0,
       token: '',
@@ -1416,9 +1359,7 @@ async function runPersist(bundleOverride) {
     bad.push(`persist 最终 token="${token}"（应仍为 ${TOKEN_NEW}）`);
   }
   if (tailReqs < 1) {
-    noSample.push(
-      `尾腿 ${PERSIST.tailUrl} 一次都没发 ⇒ 危险条件根本没构造出来（判据会假绿）`,
-    );
+    noSample.push(`尾腿 ${PERSIST.tailUrl} 一次都没发 ⇒ 危险条件根本没构造出来（判据会假绿）`);
   }
 
   return {
@@ -1728,9 +1669,7 @@ async function main() {
       // 真源码本身已经不达标 ⇒ 结论明确，再造变异体反而会盖住它（且变异针会找不到）
       if (real.bad.length || real.noSample.length) {
         line('');
-        line(
-          `（${p.id} 真源码已不达标 ⇒ 跳过它的必报变异样本：结论已经明确，判据显然有牙齿）`,
-        );
+        line(`（${p.id} 真源码已不达标 ⇒ 跳过它的必报变异样本：结论已经明确，判据显然有牙齿）`);
         continue;
       }
 
@@ -1818,9 +1757,7 @@ async function main() {
     } else if (r.scenario.startsWith('salvo:')) {
       line(`    ✅ 齐射不踩踏 · 主路径清态 1 次 · 全部旁路腿均已判别（${r.samples.已判别腿}）`);
     } else if (r.scenario.startsWith('persist:')) {
-      line(
-        `    ✅ 清态未落进持久化 · token 仍在（remove ${r.clearsN} 次）· 尾腿已判别`,
-      );
+      line(`    ✅ 清态未落进持久化 · token 仍在（remove ${r.clearsN} 次）· 尾腿已判别`);
     } else {
       line('    ✅ 三条不变量全部满足');
     }
@@ -1875,7 +1812,9 @@ async function main() {
       if (!ok) {
         bad_ += 1;
         line('    ❌ 必报样本**没有**被报出 —— persist 判据已失效（不许记通过）');
-        line(`       remove ${m.r.clearsN} 次 / 最终 token="${m.r.token}" / 报出项 ${m.r.bad.length} 条`);
+        line(
+          `       remove ${m.r.clearsN} 次 / 最终 token="${m.r.token}" / 报出项 ${m.r.bad.length} 条`,
+        );
         line('    事件流水（→发出 / ←响应[携带token] / TOKEN 读写）：');
         for (const e of timelineOf(m.r.sink)) line(`      ${e}`);
       } else {

@@ -34,7 +34,17 @@
 
 import { createConnection } from 'mysql2/promise';
 
-const BASE = 'http://154.8.164.180:8081/static';
+/**
+ * 商品图外链基址
+ *
+ * ⚠️ 2026-11-25 修正：此处曾写死 `http://154.8.164.180:8081/static`。
+ *    小程序 `<image>` 加载 **http + IP** 的资源会被拦（正式版/审核版一律失败），
+ *    表现为「商品卡全是空白图」——而提审恰恰最容易因「图片无法显示」被驳回。
+ *    现改为**优先取容器内环境变量** `LOCAL_UPLOAD_PUBLIC_BASE`（生产值
+ *    `https://api.xunlizhinian.cn/static`），未注入时才回落 https 域名。
+ *    ⚠️ 不要再回落成 http/IP。
+ */
+const BASE = process.env.LOCAL_UPLOAD_PUBLIC_BASE ?? 'https://api.xunlizhinian.cn/static';
 
 function parseArgs(argv) {
   const a = { start: '2026-10-24', days: 7, apply: false };
@@ -65,9 +75,27 @@ const PLAN = [
     set: 'ABox 零食盒 · 康师傅/三只松鼠/良品铺子',
     oneLiner: '桶面+每日坚果+夏威夷果，配可口可乐',
     snacks: [
-      { name: '康师傅红烧牛肉桶面', brand: '康师傅', slot: 1, cost: 4.5, image: 'snack-01-kangshifu.png' },
-      { name: '三只松鼠每日坚果', brand: '三只松鼠', slot: 2, cost: 6.0, image: 'snack-02-sanzhisongshu.png' },
-      { name: '良品铺子夏威夷果', brand: '良品铺子', slot: 3, cost: 6.5, image: 'snack-03-liangpinpuzi.png' },
+      {
+        name: '康师傅红烧牛肉桶面',
+        brand: '康师傅',
+        slot: 1,
+        cost: 4.5,
+        image: 'snack-01-kangshifu.png',
+      },
+      {
+        name: '三只松鼠每日坚果',
+        brand: '三只松鼠',
+        slot: 2,
+        cost: 6.0,
+        image: 'snack-02-sanzhisongshu.png',
+      },
+      {
+        name: '良品铺子夏威夷果',
+        brand: '良品铺子',
+        slot: 3,
+        cost: 6.5,
+        image: 'snack-03-liangpinpuzi.png',
+      },
     ],
     beverage: { name: '可口可乐 330ml', slot: 5, cost: 3.0 },
   },
@@ -85,8 +113,20 @@ const PLAN = [
     set: 'ABox 零食盒 · 三只松鼠/良品铺子/旺旺',
     oneLiner: '每日坚果+夏威夷果+仙贝，配椰树椰汁',
     snacks: [
-      { name: '三只松鼠每日坚果', brand: '三只松鼠', slot: 1, cost: 6.0, image: 'snack-02-sanzhisongshu.png' },
-      { name: '良品铺子夏威夷果', brand: '良品铺子', slot: 2, cost: 6.5, image: 'snack-03-liangpinpuzi.png' },
+      {
+        name: '三只松鼠每日坚果',
+        brand: '三只松鼠',
+        slot: 1,
+        cost: 6.0,
+        image: 'snack-02-sanzhisongshu.png',
+      },
+      {
+        name: '良品铺子夏威夷果',
+        brand: '良品铺子',
+        slot: 2,
+        cost: 6.5,
+        image: 'snack-03-liangpinpuzi.png',
+      },
       { name: '旺旺仙贝', brand: '旺旺', slot: 3, cost: 3.5, image: 'snack-04-wangwang.png' },
     ],
     beverage: { name: '椰树椰汁 245ml', slot: 5, cost: 3.5 },
@@ -95,7 +135,13 @@ const PLAN = [
     set: 'ABox 零食盒 · 康师傅/卫龙/伊利',
     oneLiner: '桶面+辣条+纯牛奶，配旺旺碎冰冰',
     snacks: [
-      { name: '康师傅红烧牛肉桶面', brand: '康师傅', slot: 1, cost: 4.5, image: 'snack-01-kangshifu.png' },
+      {
+        name: '康师傅红烧牛肉桶面',
+        brand: '康师傅',
+        slot: 1,
+        cost: 4.5,
+        image: 'snack-01-kangshifu.png',
+      },
       { name: '卫龙辣条', brand: '卫龙', slot: 2, cost: 2.5, image: 'snack-05-weilong.png' },
       { name: '伊利纯牛奶', brand: '伊利', slot: 3, cost: 3.0, image: 'snack-07-yili.png' },
     ],
@@ -106,7 +152,13 @@ const PLAN = [
     oneLiner: '蛋黄派+每日坚果+仙贝，配今麦郎凉白开',
     snacks: [
       { name: '达利园蛋黄派', brand: '达利园', slot: 1, cost: 4.0, image: 'snack-06-daliyuan.png' },
-      { name: '三只松鼠每日坚果', brand: '三只松鼠', slot: 2, cost: 6.0, image: 'snack-02-sanzhisongshu.png' },
+      {
+        name: '三只松鼠每日坚果',
+        brand: '三只松鼠',
+        slot: 2,
+        cost: 6.0,
+        image: 'snack-02-sanzhisongshu.png',
+      },
       { name: '旺旺仙贝', brand: '旺旺', slot: 3, cost: 3.5, image: 'snack-04-wangwang.png' },
     ],
     beverage: { name: '今麦郎凉白开', slot: 5, cost: 2.0 },
@@ -115,7 +167,13 @@ const PLAN = [
     set: 'ABox 零食盒 · 良品铺子/卫龙/伊利',
     oneLiner: '夏威夷果+辣条+纯牛奶，配和其正凉茶',
     snacks: [
-      { name: '良品铺子夏威夷果', brand: '良品铺子', slot: 1, cost: 6.5, image: 'snack-03-liangpinpuzi.png' },
+      {
+        name: '良品铺子夏威夷果',
+        brand: '良品铺子',
+        slot: 1,
+        cost: 6.5,
+        image: 'snack-03-liangpinpuzi.png',
+      },
       { name: '卫龙辣条', brand: '卫龙', slot: 2, cost: 2.5, image: 'snack-05-weilong.png' },
       { name: '伊利纯牛奶', brand: '伊利', slot: 3, cost: 3.0, image: 'snack-07-yili.png' },
     ],
@@ -125,7 +183,13 @@ const PLAN = [
     set: 'ABox 零食盒 · 康师傅/达利园/旺旺',
     oneLiner: '桶面+蛋黄派+仙贝，配娃哈哈营养快线',
     snacks: [
-      { name: '康师傅红烧牛肉桶面', brand: '康师傅', slot: 1, cost: 4.5, image: 'snack-01-kangshifu.png' },
+      {
+        name: '康师傅红烧牛肉桶面',
+        brand: '康师傅',
+        slot: 1,
+        cost: 4.5,
+        image: 'snack-01-kangshifu.png',
+      },
       { name: '达利园蛋黄派', brand: '达利园', slot: 2, cost: 4.0, image: 'snack-06-daliyuan.png' },
       { name: '旺旺仙贝', brand: '旺旺', slot: 3, cost: 3.5, image: 'snack-04-wangwang.png' },
     ],
@@ -154,7 +218,9 @@ async function main() {
   };
   console.log(`=== 7 天零食团种子 · 多品牌+产品图版（ABox 一盒）===`);
   console.log(`起始 ${args.start}  天数 ${args.days}  日期 ${dates.join(', ')}`);
-  console.log(`模式 ${args.apply ? 'APPLY' : 'DRY-RUN'}  DB ${cfg.user}@${cfg.host}:${cfg.port}/${cfg.database}`);
+  console.log(
+    `模式 ${args.apply ? 'APPLY' : 'DRY-RUN'}  DB ${cfg.user}@${cfg.host}:${cfg.port}/${cfg.database}`,
+  );
 
   const conn = await createConnection(cfg);
   const W = args.apply;
@@ -194,15 +260,30 @@ async function main() {
         }
       }
       // 删残留商品 + 供应商（FK 失败时静默跳过，避免中断）
-      try { await run('DELETE FROM ab_item WHERE supplier_id = ?', [sid]); } catch {}
-      try { await run('DELETE FROM ab_supplier WHERE id = ?', [sid]); } catch {}
+      try {
+        await run('DELETE FROM ab_item WHERE supplier_id = ?', [sid]);
+      } catch {}
+      try {
+        await run('DELETE FROM ab_supplier WHERE id = ?', [sid]);
+      } catch {}
       log.push(`清理残留供应商 ${name} id=${sid}`);
     }
 
-    for (let di = 0; di < PLAN.length; di++) {
-      const day = PLAN[di];
+    for (let di = 0; di < dates.length; di++) {
+      /**
+       * ⚠️ 2026-11-25 修正两个循环缺陷：
+       *   ① 旧写法 `di < PLAN.length` ⇒ `--days` 超过 7 时**后面的日期一行都不会写**，
+       *      而脚本头注释宣称支持 1..31 天 —— 铺 30 天排餐时会静默只铺 7 天。
+       *   ② 即便循环遍 dates，`PLAN[di]` 在 di≥7 时是 undefined，`day.snacks` 直接抛 TypeError。
+       * 现改为：循环跟随 `dates`，套餐计划**取模复用**（6 个模板轮着用，符合
+       * 「一个套餐模板被多日复用」的既有模型 —— 见 `ab_set_meal.meal_date` 的多日复用现象）。
+       */
+      const day = PLAN[di % PLAN.length];
       const date = dates[di];
-      if (!date) { console.warn(`[跳过] 计划第 ${di + 1} 天无对应日期（days 不足）`); continue; }
+      if (!date) {
+        console.warn(`[跳过] 计划第 ${di + 1} 天无对应日期（days 不足）`);
+        continue;
+      }
 
       // 1) 套餐（fmcg，按 name 幂等）
       const costSum = [...day.snacks, day.beverage].reduce((s, it) => s + it.cost, 0).toFixed(2);
@@ -237,15 +318,18 @@ async function main() {
       }
 
       async function ensureItem(supplierId, name, cost, imageUrl) {
-        let [ir] = await conn.query(
-          'SELECT id FROM ab_item WHERE name = ? AND supplier_id = ?',
-          [name, supplierId],
-        );
+        let [ir] = await conn.query('SELECT id FROM ab_item WHERE name = ? AND supplier_id = ?', [
+          name,
+          supplierId,
+        ]);
         if (ir.length) {
           // 已是目标品牌供应商的项：补齐可能缺失的 image_url
           const id = Number(ir[0].id);
           if (imageUrl) {
-            await run('UPDATE ab_item SET image_url = ? WHERE id = ? AND (image_url IS NULL OR image_url = ?)', [imageUrl, id, '']);
+            await run(
+              'UPDATE ab_item SET image_url = ? WHERE id = ? AND (image_url IS NULL OR image_url = ?)',
+              [imageUrl, id, ''],
+            );
           }
           return id;
         }
@@ -343,7 +427,11 @@ async function main() {
         [date],
       );
       const setIds = asg.map((r) => r.sm);
-      if (!setIds.length) { console.log(`[${date}] 无 active 套餐 ✗`); allOk = false; continue; }
+      if (!setIds.length) {
+        console.log(`[${date}] 无 active 套餐 ✗`);
+        allOk = false;
+        continue;
+      }
       const [items] = await conn.query(
         `SELECT i.name, i.image_url, i.supplier_id, smi.slot, s.name sname
          FROM ab_set_meal_item smi
@@ -360,9 +448,11 @@ async function main() {
       if (!ok) allOk = false;
       console.log(
         `[${date}] 零食=${snacks.length} 品牌互异=${brands.length === 3} 无图=${noImg.length} ` +
-        `饮品=${bev ? bev.name : '无'} ${ok ? '✓' : '✗'}`,
+          `饮品=${bev ? bev.name : '无'} ${ok ? '✓' : '✗'}`,
       );
-      snacks.forEach((x) => console.log(`    · [${x.slot}] ${x.name} · ${x.sname} · ${x.image_url ? '有图' : '无图'}`));
+      snacks.forEach((x) =>
+        console.log(`    · [${x.slot}] ${x.name} · ${x.sname} · ${x.image_url ? '有图' : '无图'}`),
+      );
     }
     console.log(allOk ? '\n全部自检通过 ✓' : '\n存在失败项 ✗（见上）');
     if (!allOk) process.exit(1);
@@ -371,4 +461,7 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(`\n[失败] ${e.message}`); process.exit(1); });
+main().catch((e) => {
+  console.error(`\n[失败] ${e.message}`);
+  process.exit(1);
+});

@@ -44,10 +44,10 @@
         <text v-if="!data.items.length" class="card__none">当日暂无出品明细</text>
       </view>
 
-      <!-- 集散中心：ABox 自有加工 / 出餐场所（主食与打包） -->
+      <!-- 集散中心：ABox 自有加工 / 分装场所（主食与打包） -->
       <view v-if="data.distributionCenter" class="card">
         <text class="card__title"
-          ><text class="abi abi-16">{{ I.store }}</text> 加工与出餐</text
+          ><text class="abi abi-16">{{ I.store }}</text> 加工与分装</text
         >
         <text class="dc__name">{{ data.distributionCenter.name }}</text>
         <text class="dc__addr">{{ data.distributionCenter.address }}</text>

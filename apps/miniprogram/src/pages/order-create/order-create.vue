@@ -103,7 +103,7 @@
              档案有值则预填免改；提交时随订单落档，下次自动带出。 -->
         <view class="card">
           <text class="card__title">
-            <text class="abi abi-16">{{ I.pin }}</text> 取餐人信息
+            <text class="abi abi-16">{{ I.pin }}</text> 接收人信息
           </text>
           <text class="recipient-hint">填写一次，以后下单自动带出；团长照此送到工位</text>
           <view class="recipient-field">
@@ -122,7 +122,7 @@
               @blur="formTouched = true"
             />
           </view>
-          <text v-if="showNameError" class="recipient-field__err">请填写取餐人称呼</text>
+          <text v-if="showNameError" class="recipient-field__err">请填写接收人称呼</text>
           <view class="recipient-field">
             <text class="recipient-field__label"
               >工位 <text class="recipient-field__req">*</text></text
@@ -487,7 +487,7 @@ async function submit(): Promise<void> {
       const target = which === 'name' ? nameInput.value : stationInput.value;
       target?.focus();
       uni.showToast({
-        title: which === 'name' ? '请填写取餐人称呼' : '请填写工位',
+        title: which === 'name' ? '请填写接收人称呼' : '请填写工位',
         icon: 'none',
       });
     }

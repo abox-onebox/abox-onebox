@@ -17,8 +17,8 @@
       <!-- 口径说明条 -->
       <view class="tips">
         <text class="tips__text">
-          这里是你<text class="tips__strong">订过的</text>往期组合（按出餐日归档）。
-          它只作记录，<text class="tips__strong">不能补订</text> —— 可下单的只有「明日」那一餐。
+          这里是你<text class="tips__strong">订过的</text>往期组合（按交付日归档）。
+          它只作记录，<text class="tips__strong">不能补订</text> —— 可下单的只有「明日」那一场。
         </text>
       </view>
 

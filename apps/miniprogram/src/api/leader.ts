@@ -77,10 +77,32 @@ export interface WorkbenchPickup {
   plateNo: string | null;
 }
 
+/** 工作台 · 见习到期倒计时（2026-11-25 新增） */
+export interface WorkbenchTrainee {
+  /** 距见习失效还剩多少天（**北京日历日差**，非毫秒取整） */
+  daysLeft: number;
+  /** 失效日 `YYYY-MM-DD` */
+  deadline: string;
+  /** 是否已进入提醒窗口（`daysLeft <= warnDays`） */
+  warn: boolean;
+  /** 提醒窗口天数（服务端 `TRAINEE_WARN_DAYS`，当前 7） */
+  warnDays: number;
+}
+
 export interface LeaderWorkbenchData {
   today: WorkbenchToday;
   tomorrow: WorkbenchTomorrow;
   pickup: WorkbenchPickup;
+  /**
+   * 见习到期倒计时。
+   *
+   * ⚠️ **可能为 `null`**（非见习 / 已停职 / 已过期 / 起算点缺失）——
+   * 端上必须判空后再渲染，不要给它设默认值造出「还剩 0 天」的假提示。
+   *
+   * ⚠️ 这是**端内提示**，不是订阅消息：订阅消息一次性授权且模板已两次驳回，
+   * 端内横幅才是稳达的那条。
+   */
+  trainee: WorkbenchTrainee | null;
 }
 
 /**

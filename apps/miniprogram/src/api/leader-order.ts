@@ -218,8 +218,8 @@ export interface PickupTodayData {
  *                刷不出来只显示 0）请传 `{ keepAuthState: true }` ——
  *                它无权裁决登录态的有效性，
  *                语义见 `api/request.ts` 的 `RequestOptions.keepAuthState`。
- *                ⚠️ 取餐页 `pages/leader/pickup`、楼宇页 `pages/leader/building`
- *                走主路径，保持默认。
+ *                ⚠️ 取餐页 `pages/leader/pickup` 走主路径，保持默认。
+ *                （楼宇页 `pages/leader/building` 已于 2026-11-25 删除——全仓零跳转的死页。）
  */
 export function fetchPickupToday(
   params: { mealDate?: string } = {},
