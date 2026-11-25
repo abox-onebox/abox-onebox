@@ -43,6 +43,7 @@ import {
   MealMatrixQueryDto,
   SET_MEAL_COMPOSITION_RULE,
   SET_MEAL_REQUIRED_SLOTS,
+  SET_MEAL_STAPLE_REQUIRED_KINDS,
   SET_MEAL_STAPLE_SLOT,
   SetMealItemInputDto,
   SetMealTemplateQueryDto,
@@ -1181,7 +1182,7 @@ export class MealAdminService {
     // ② 商品必须存在且上架
     const dishMap = await this.assertDishesUsable(plan);
 
-    // ③ 饭类套餐强制一饭四菜；快消品套餐不强制（任意档位、任意件数，由 ArrayNotEmpty 保底 ≥1）
+    // ③ 饭类套餐强制「三菜 + 主食」；快消品套餐不强制（任意档位、任意件数，由 ArrayNotEmpty 保底 ≥1）
     this.assertComposition(plan, kind);
 
     return { plan, dishMap };
@@ -1191,11 +1192,12 @@ export class MealAdminService {
    * 「三菜 + 主食」机械判据（M5-15 · 2026-11-26 由「一饭四菜」改）
    *
    * 仅对**饭类套餐**（`kind='meal'`）生效：恰好覆盖 `SET_MEAL_REQUIRED_SLOTS`
-   * （主件 / 辅品 / 素品）**各一道**，另**允许**一个 `SET_MEAL_STAPLE_SLOT`（随附 · 主食）。
+   * （主件 / 辅品 / 素品）**各一道**，另**必须**包含一个 `SET_MEAL_STAPLE_SLOT`
+   * （随附 · 主食）—— 缺了它「一饭」不成立，首页底部主食行会整行不渲染。
    *
    * ⭐ 2026-11-26 用户裁定：菜品套餐与零食套餐**完全同构**——
    *    三张真实商品卡（A/B/o）+ 第四张 x 盲盒（端上合成，不建项）+ 底部一行主食。
-   *    因此主食从「集散中心统一供米、不建商品项」改为**一件可选的商品**，
+   *    因此主食从「集散中心统一供米、不建商品项」改为**一件商品**（饭类必填），
    *    与快消品套餐把饮品放 slot 5 走完全同一条链路 ⇒ 换米饭种类只需换挂的商品。
    *
    * 快消品套餐（`kind='fmcg'`，去餐化 · 2026-10-15）**跳过此判据**：档位仅用于排序展示，
@@ -1217,10 +1219,19 @@ export class MealAdminService {
     const extra = slots.filter(
       (s) => s !== SET_MEAL_STAPLE_SLOT && !SET_MEAL_REQUIRED_SLOTS.includes(s),
     );
-    if (missing.length || extra.length) {
+    // ⭐ 饭类套餐必须带主食：缺了它首页底部主食行整行不渲染，与「三菜 + 主食」文案矛盾。
+    //   快消品套餐不强制（只有零食是合法组合），故按 kind 判定，见共享常量注释。
+    const stapleMissing =
+      SET_MEAL_STAPLE_REQUIRED_KINDS.includes(kind) && !slots.includes(SET_MEAL_STAPLE_SLOT);
+    if (missing.length || extra.length || stapleMissing) {
       const parts: string[] = [];
       if (missing.length) {
         parts.push(`缺少档位 ${missing.map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`);
+      }
+      if (stapleMissing) {
+        parts.push(
+          `缺少随附档位（${SLOT_LABEL[SET_MEAL_STAPLE_SLOT] ?? '主食'}）—— 饭类套餐必须挂一件主食，如米饭`,
+        );
       }
       if (extra.length) {
         parts.push(

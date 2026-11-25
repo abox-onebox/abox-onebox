@@ -14,7 +14,8 @@ import {
  *      全部拦截并给可展示的人话 —— 防判据失效，让脏草稿混进模板库。
  *
  * ⭐ 2026-11-26：构成由「一饭四菜」改为「三菜 + 盲盒 + 主食行」——
- *   slot 4 由必选改为**禁止**，slot 5 由**禁止**改为「可选的主食商品项」。
+ *   slot 4 由必选改为**禁止**，slot 5 由**禁止**改为「主食商品项」：
+ *   **饭类必填**（缺了它首页主食行整行不渲染）、快消可选（只有零食是合法组合）。
  *
  * ⚠️ 必须与 scripts/gen-meal-template.mjs 的 validateTemplateDraft 同源：
  *   脚本管「生成时刻快照」，这里管「确认时刻实时集」。两者判据漂移会被本测试抓出。
@@ -80,6 +81,19 @@ describe('revalidateMealTemplateDraft · 必不报（合法草稿放行）', () 
     );
     expect(r.ok).toBe(true);
   });
+
+  // ⭐ 新约束只落在饭类：快消品「只有零食、没有饮品」是合法组合，不能被误伤
+  it('必不报：快消三件无随附档 → 仍放行', () => {
+    const r = revalidateMealTemplateDraft(
+      fmcg([
+        { itemId: 201, slot: 1 },
+        { itemId: 202, slot: 2 },
+        { itemId: 203, slot: 3 },
+      ]),
+      ctx,
+    );
+    expect(r.ok).toBe(true);
+  });
 });
 
 describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => {
@@ -124,6 +138,24 @@ describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => 
     );
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.blocked.code).toBe('composition');
+  });
+
+  // ⭐ 2026-11-26：饭类缺主食不再放行 —— 首页主食行 `v-if="daily.rice"` 会整行消失，
+  //    用户看到「三张菜卡 + 盲盒」却没有米饭，与「三菜 + 主食」自相矛盾。
+  it('★ 必报：饭类三菜无主食档 → composition', () => {
+    const r = revalidateMealTemplateDraft(
+      meal([
+        { itemId: 101, slot: 1 },
+        { itemId: 102, slot: 2 },
+        { itemId: 103, slot: 3 },
+      ]),
+      ctx,
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.blocked.code).toBe('composition');
+      expect(r.blocked.detail).toContain('随附');
+    }
   });
 
   // ⭐ 2026-11-26 反转：slot=5 由「禁止」改为「可选的主食商品项」，

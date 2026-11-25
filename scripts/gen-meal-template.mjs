@@ -38,6 +38,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REQUIRED_SLOTS = [1, 2, 3];
 const SLOT_LABEL = { 1: '主件', 2: '辅品', 3: '素品', 4: '附品', 5: '随附' };
 const STAPLE_SLOT = 5;
+// 饭类必须带主食档（快消品可选）—— 与共享常量 `stapleRequiredFor` 同源
+const STAPLE_REQUIRED_KINDS = ['meal'];
 
 function parseArgs(argv) {
   const out = {};
@@ -229,10 +231,13 @@ function validateTemplateDraft(input, rawDraft) {
     if (kind === 'meal') {
       const missing = REQUIRED_SLOTS.filter((s) => !slots.includes(s));
       const extra = slots.filter((s) => s !== STAPLE_SLOT && !REQUIRED_SLOTS.includes(s));
-      if (missing.length || extra.length) {
+      const stapleMissing = STAPLE_REQUIRED_KINDS.includes(kind) && !slots.includes(STAPLE_SLOT);
+      if (missing.length || extra.length || stapleMissing) {
         const parts = [];
         if (missing.length)
           parts.push(`缺少档位 ${missing.map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`);
+        if (stapleMissing)
+          parts.push(`缺少随附档位（${SLOT_LABEL[STAPLE_SLOT] ?? '主食'}）—— 饭类必须挂一件主食`);
         if (extra.length)
           parts.push(
             `多了不允许的档位 ${[...new Set(extra)].map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`,
@@ -497,6 +502,38 @@ function selftest() {
   check(
     '判据按新规：多配附品档 slot=4 因「多了不允许的档位」被剔除（不是碰巧被别的原因拦下）',
     bad.dropped.some((x) => String(x.why).includes('多了不允许的档位')),
+  );
+
+  // ⭐ 2026-11-26 新判据自证：饭类三菜**无主食**必须剔除，且理由要说「随附」；
+  //    同一批里的快消三件（无随附档）必须放行 —— 证明约束只落在饭类、没有误伤快消。
+  const noStaple = validateTemplateDraft(input, {
+    drafts: [
+      {
+        name: '三菜无主食',
+        kind: 'meal',
+        items: [
+          { itemId: 101, slot: 1 },
+          { itemId: 102, slot: 2 },
+          { itemId: 103, slot: 3 },
+        ],
+      },
+      {
+        name: '快消三件无饮品',
+        kind: 'fmcg',
+        items: [
+          { itemId: 201, slot: 1 },
+          { itemId: 202, slot: 2 },
+          { itemId: 203, slot: 3 },
+        ],
+      },
+    ],
+  });
+  check(
+    '必报：饭类三菜无主食 → 剔除且理由是「随附」；同批快消无随附档照常放行',
+    noStaple.drafts.length === 1 &&
+      noStaple.drafts[0].name === '快消三件无饮品' &&
+      noStaple.dropped.length === 1 &&
+      String(noStaple.dropped[0].why).includes('随附'),
   );
 
   // 快消：任意档位 ≥1 件即可（slot=3 单品合法）

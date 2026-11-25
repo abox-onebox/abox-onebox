@@ -59,8 +59,11 @@ export interface MealTemplateGenResult {
 }
 
 // 与 @abox/shared-utils SET_MEAL_COMPOSITION 同源（util 侧硬拷贝，避免引 TS 包进纯函数）
-// ⭐ 2026-11-26：必选由 [1,2,3,4] 收为 [1,2,3]，主食档 5 由「禁止」改为「可选商品项」
+// ⭐ 2026-11-26：必选由 [1,2,3,4] 收为 [1,2,3]；主食档 5 由「禁止」改为「商品项」，
+//    且**饭类必填**（快消品仍可选）—— 与共享常量的 `stapleRequiredFor` 逐字同源。
 const REQUIRED_SLOTS = [1, 2, 3];
+/** 必须带主食档的品类：饭类缺主食则「一饭」不成立（首页主食行会整行不渲染） */
+const STAPLE_REQUIRED_KINDS = ['meal'];
 const SLOT_LABEL: Record<number, string> = {
   1: '主件',
   2: '辅品',
@@ -198,12 +201,19 @@ export function revalidateMealTemplateDraft(
   if (kind === 'meal') {
     const slots = normItems.map((p) => p.slot);
     const missing = REQUIRED_SLOTS.filter((s) => !slots.includes(s));
-    // 允许的档位 = 必选三档 + 主食档（主食是可选的商品项，见 SET_MEAL_COMPOSITION 注释）
+    // 允许的档位 = 必选三档 + 主食档（主食作为商品项，见 SET_MEAL_COMPOSITION 注释）
     const extra = slots.filter((s) => s !== STAPLE_SLOT && !REQUIRED_SLOTS.includes(s));
-    if (missing.length || extra.length) {
+    // ⭐ 饭类必须带主食：缺了它首页底部主食行整行不渲染，与「三菜 + 主食」自相矛盾。
+    //   快消品不走本分支（上面 `kind === 'meal'`），故只有饭类受影响。
+    const stapleMissing = STAPLE_REQUIRED_KINDS.includes(kind) && !slots.includes(STAPLE_SLOT);
+    if (missing.length || extra.length || stapleMissing) {
       const parts: string[] = [];
       if (missing.length)
         parts.push(`缺少档位 ${missing.map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`);
+      if (stapleMissing)
+        parts.push(
+          `缺少随附档位（${SLOT_LABEL[STAPLE_SLOT] ?? '主食'}）—— 饭类必须挂一件主食，如米饭`,
+        );
       if (extra.length)
         parts.push(
           `多了不允许的档位 ${[...new Set(extra)]

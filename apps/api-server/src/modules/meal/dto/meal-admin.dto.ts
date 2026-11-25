@@ -54,6 +54,10 @@ export const SET_MEAL_REQUIRED_SLOTS: readonly number[] = SET_MEAL_COMPOSITION.r
 /** 主食档位号：菜品套餐的米饭挂在这里，**允许出现**（作为商品项），与快消品套餐的饮品同一档 */
 export const SET_MEAL_STAPLE_SLOT: number = SET_MEAL_COMPOSITION.stapleSlot;
 
+/** 必须带主食的品类：饭类套餐缺主食就不成立（快消品套餐不强制，见共享常量注释） */
+export const SET_MEAL_STAPLE_REQUIRED_KINDS: readonly string[] =
+  SET_MEAL_COMPOSITION.stapleRequiredFor;
+
 /** 构成判据的**单一人话表述**（错误提示与后台提示条共用，避免两处措辞漂移） */
 export const SET_MEAL_COMPOSITION_RULE: string = SET_MEAL_COMPOSITION.rule;
 
