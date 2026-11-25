@@ -38,7 +38,6 @@
               >来自：{{ it.supplier.name }}</text
             >
           </view>
-          <text class="item__go" @tap="openSupplier(it.supplier.id)">证照</text>
         </view>
 
         <text v-if="!data.items.length" class="card__none">当日暂无出品明细</text>
@@ -54,6 +53,17 @@
       </view>
       <view v-else class="card">
         <text class="card__none">当日没有分配到集散中心（这楼群今天不开团）</text>
+      </view>
+
+      <!-- 平台自身的备案与标签公示
+           ⭐ 2026-11-26：原先每家出品方各挂一个「证照」入口，点进的是供应商执照墙 ——
+              那套是 2026-09 餐饮路线（我方自营、要向用户证明供餐资质）的产物。
+              改预包装零售后，品牌方的营业执照我们**既无权公示也拿不到**，
+              该公示的是我方自己的「仅销售预包装食品备案」⇒ 统一收到「关于我们」。 -->
+      <view class="plat" hover-class="plat--hover" @tap="goCompliance">
+        <text class="abi abi-16 plat__icon">{{ I.shield }}</text>
+        <text class="plat__text">平台资质与标签公示</text>
+        <text class="abi abi-16 plat__arrow">{{ I.chev }}</text>
       </view>
     </template>
   </view>
@@ -105,8 +115,8 @@ async function load(): Promise<void> {
   }
 }
 
-function openSupplier(id: number): void {
-  navigateTo(`/pages/supplier/detail?id=${id}`);
+function goCompliance(): void {
+  navigateTo('/pages/about/about');
 }
 
 function goHome(): void {
@@ -207,11 +217,6 @@ onLoad((query) => {
       color: $c-gold-deep;
     }
   }
-
-  &__go {
-    font-size: $fs-caption;
-    color: $c-gold-deep;
-  }
 }
 
 .dc__name {
@@ -226,5 +231,35 @@ onLoad((query) => {
   margin-top: $space-1;
   font-size: $fs-caption;
   color: $c-text-weak;
+}
+
+// 底部「平台资质与标签公示」入口：整块可点，与上方卡片同宽同圆角
+.plat {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-top: $space-3;
+  padding: $space-3;
+  background: $c-surface;
+  border-radius: $radius-md;
+
+  &__icon {
+    margin-right: $space-2;
+    color: $c-gold-deep;
+  }
+
+  &__text {
+    flex: 1;
+    font-size: $fs-body;
+    color: $c-text;
+  }
+
+  &__arrow {
+    color: $c-text-weak;
+  }
+
+  &--hover {
+    opacity: 0.85;
+  }
 }
 </style>

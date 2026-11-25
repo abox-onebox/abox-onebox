@@ -81,15 +81,14 @@
             </view>
           </view>
 
-          <!-- 查看完整资质 ›（supplierId 缺失时整块不渲染） -->
-          <view
-            v-if="item?.supplierId"
-            class="dp__qual"
-            hover-class="dp__qual--hover"
-            @tap="goQualification"
-          >
+          <!-- 平台资质与标签公示
+               ⭐ 2026-11-26：原先跳「该供应商的执照墙」，那是 2026-09 餐饮路线的产物
+                  （我方自营、需证明供餐资质）。改预包装零售后，品牌方执照不该由我方公示，
+                  该公示的是我方自己的备案 ⇒ 统一收到「关于我们」。
+                  不再依赖 supplierId：平台资质与具体是哪件商品无关。 -->
+          <view class="dp__qual" hover-class="dp__qual--hover" @tap="goCompliance">
             <text class="abi abi-16 dp__qual-icon">{{ I.shield }}</text>
-            <text class="dp__qual-text">查看完整资质</text>
+            <text class="dp__qual-text">平台资质与标签公示</text>
             <text class="abi abi-16 dp__qual-arrow">{{ I.chev }}</text>
           </view>
 
@@ -134,7 +133,7 @@
 import { computed, ref, watch, nextTick } from 'vue';
 import type { MealItemView } from '@abox/shared-types';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
-import { navigateTo, buildUrl } from '@/utils/router';
+import { navigateTo } from '@/utils/router';
 
 interface DishPhoto {
   /** 照片地址（营业执照 / 门头 / 大厅 / 仓库 等，无文字标签） */
@@ -293,10 +292,8 @@ function requestClose(): void {
   emit('close');
 }
 
-function goQualification(): void {
-  const id = props.item?.supplierId;
-  if (!id) return;
-  navigateTo(buildUrl('/pages/supplier/detail', { id }));
+function goCompliance(): void {
+  navigateTo('/pages/about/about');
 }
 
 function openZoom(url: string): void {

@@ -48,7 +48,15 @@
  *   node scripts/check-mp-release.mjs --with-dist # 额外校验编译产物（四件套 + usingComponents）
  *   node scripts/check-mp-release.mjs --selftest  # 只跑自证
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -183,7 +191,12 @@ export function scanPrivacy(srcRoot, declared = DECLARED) {
       let idx = src.indexOf(api);
       while (idx !== -1) {
         if (!declared.has(need)) {
-          hits.push({ file: relative(ROOT, f).replace(/\\/g, '/'), line: lineOf(src, idx), api, need });
+          hits.push({
+            file: relative(ROOT, f).replace(/\\/g, '/'),
+            line: lineOf(src, idx),
+            api,
+            need,
+          });
         }
         idx = src.indexOf(api, idx + api.length);
       }
@@ -211,9 +224,7 @@ export function scanBannedWords(srcRoot, allow = BANNED_ALLOW) {
     ...walkFiles(join(srcRoot, 'pages'), ['.vue']),
     ...walkFiles(join(srcRoot, 'components'), ['.vue']),
     ...(existsSync(agreementTs) ? [agreementTs] : []),
-  ].filter(
-    (p) => !allow.some((pre) => relative(srcRoot, p).replace(/\\/g, '/').startsWith(pre)),
-  );
+  ].filter((p) => !allow.some((pre) => relative(srcRoot, p).replace(/\\/g, '/').startsWith(pre)));
   const hits = [];
   for (const f of files) {
     const src = stripComments(readFileSync(f, 'utf8'));
@@ -251,17 +262,27 @@ export function scanPages(srcRoot, deadAllow = DEAD_PAGE_ALLOW) {
   // C1：注册 → 文件必须存在
   for (const p of registered) {
     if (!existsSync(join(srcRoot, `${p}.vue`))) {
-      problems.push({ kind: 'missingFile', page: p, detail: `pages.json 注册了 ${p}，但磁盘没有 ${p}.vue` });
+      problems.push({
+        kind: 'missingFile',
+        page: p,
+        detail: `pages.json 注册了 ${p}，但磁盘没有 ${p}.vue`,
+      });
     }
   }
 
   // C2：文件 → 必须注册
   const onDisk = walkFiles(join(srcRoot, 'pages'), ['.vue']).map((f) =>
-    relative(srcRoot, f).replace(/\\/g, '/').replace(/\.vue$/, ''),
+    relative(srcRoot, f)
+      .replace(/\\/g, '/')
+      .replace(/\.vue$/, ''),
   );
   for (const p of onDisk) {
     if (!registered.includes(p)) {
-      problems.push({ kind: 'unregistered', page: p, detail: `存在 ${p}.vue 但未在 pages.json 注册（用户永远进不去）` });
+      problems.push({
+        kind: 'unregistered',
+        page: p,
+        detail: `存在 ${p}.vue 但未在 pages.json 注册（用户永远进不去）`,
+      });
     }
   }
 
@@ -281,7 +302,11 @@ export function scanPages(srcRoot, deadAllow = DEAD_PAGE_ALLOW) {
       .map((x) => x.text)
       .join('\n');
     if (blob.includes(`/${p}`)) continue;
-    problems.push({ kind: 'deadPage', page: p, detail: `注册了 ${p}，但全仓无任何跳转/链接引用（死页）` });
+    problems.push({
+      kind: 'deadPage',
+      page: p,
+      detail: `注册了 ${p}，但全仓无任何跳转/链接引用（死页）`,
+    });
   }
 
   return { problems, registered: registered.length, onDisk: onDisk.length };
@@ -295,21 +320,32 @@ export function scanPages(srcRoot, deadAllow = DEAD_PAGE_ALLOW) {
 export const DEAD_PAGE_ALLOW = {
   'pages/leader-invite/leader-invite':
     '扫码/分享卡片落地页，由微信直接打开，代码内不存在 navigateTo 指向它（入口是 onShareAppMessage）',
+  'pages/supplier/detail':
+    '供应商执照墙，2026-11-26 随预包装零售路线废止 —— 品牌方营业执照我方既无权公示也拿不到，' +
+    '该公示的是平台自身的「仅销售预包装食品备案」，入口已统一收敛到「关于我们」' +
+    '（追溯页与商品弹窗均改为跳 pages/about/about）。页面保留注册是为不动 31 页的提审口径；' +
+    '其 DEMO 假执照编号与 AI 生成的空白许可证图已从库中清空，且不提供任何入口。',
 };
 
 // ── 附加：编译产物契约（--with-dist）──────────────────────────────────────
 
 export function scanDist(distRoot) {
   const problems = [];
-  if (!existsSync(join(distRoot, 'app.json'))) return { problems: [{ kind: 'noDist', detail: '未找到产物 app.json' }], pages: 0 };
+  if (!existsSync(join(distRoot, 'app.json')))
+    return { problems: [{ kind: 'noDist', detail: '未找到产物 app.json' }], pages: 0 };
   const app = JSON.parse(readFileSync(join(distRoot, 'app.json'), 'utf8'));
-  if (!existsSync(join(distRoot, 'app.js'))) problems.push({ kind: 'missingFile', detail: 'app.js 缺失' });
-  if (!existsSync(join(distRoot, 'app.wxss'))) problems.push({ kind: 'missingFile', detail: 'app.wxss 缺失' });
+  if (!existsSync(join(distRoot, 'app.js')))
+    problems.push({ kind: 'missingFile', detail: 'app.js 缺失' });
+  if (!existsSync(join(distRoot, 'app.wxss')))
+    problems.push({ kind: 'missingFile', detail: 'app.wxss 缺失' });
 
   for (const p of app.pages) {
     for (const ext of ['.js', '.json', '.wxml']) {
       if (!existsSync(join(distRoot, `${p}${ext}`))) {
-        problems.push({ kind: 'missingPagePart', detail: `产物缺 ${p}${ext}（页面会白屏且不报错）` });
+        problems.push({
+          kind: 'missingPagePart',
+          detail: `产物缺 ${p}${ext}（页面会白屏且不报错）`,
+        });
       }
     }
     const jf = join(distRoot, `${p}.json`);
@@ -320,7 +356,10 @@ export function scanDist(distRoot) {
         const base = resolve(dirname(jf), target);
         for (const ext of ['.js', '.wxml']) {
           if (!existsSync(`${base}${ext}`)) {
-            problems.push({ kind: 'missingComponent', detail: `${p} 引用组件 ${name} → 缺 ${relative(distRoot, base)}${ext}` });
+            problems.push({
+              kind: 'missingComponent',
+              detail: `${p} 引用组件 ${name} → 缺 ${relative(distRoot, base)}${ext}`,
+            });
           }
         }
       }
@@ -341,9 +380,16 @@ export function selfTest() {
   try {
     mkdirSync(join(tmp, 'pages', 'x'), { recursive: true });
     // 自证 A：未声明接口必须报
-    writeFileSync(join(tmp, 'pages', 'x', 'x.vue'), `<template><view /></template>\n<script setup>\nuni.saveImageToPhotosAlbum({ filePath: 'a' });\n</script>\n`, 'utf8');
+    writeFileSync(
+      join(tmp, 'pages', 'x', 'x.vue'),
+      `<template><view /></template>\n<script setup>\nuni.saveImageToPhotosAlbum({ filePath: 'a' });\n</script>\n`,
+      'utf8',
+    );
     const a1 = scanPrivacy(tmp, new Set(['微信昵称、头像']));
-    check(a1.hits.length === 1 && a1.hits[0].api === 'saveImageToPhotosAlbum', 'A·必报：未声明的 saveImageToPhotosAlbum 被抓住');
+    check(
+      a1.hits.length === 1 && a1.hits[0].api === 'saveImageToPhotosAlbum',
+      'A·必报：未声明的 saveImageToPhotosAlbum 被抓住',
+    );
 
     // 自证 A·必不报：已声明接口 + 注释里的接口名都不许报
     writeFileSync(
@@ -361,7 +407,10 @@ export function selfTest() {
       'utf8',
     );
     const b1 = scanBannedWords(tmp);
-    check(b1.hits.length === 2, `B·必报：模板文案 + script 文案各命中一次（实得 ${b1.hits.length}）`);
+    check(
+      b1.hits.length === 2,
+      `B·必报：模板文案 + script 文案各命中一次（实得 ${b1.hits.length}）`,
+    );
 
     writeFileSync(
       join(tmp, 'pages', 'x', 'x.vue'),
@@ -387,7 +436,11 @@ export function selfTest() {
     rmSync(join(tmp, 'constants'), { recursive: true, force: true });
 
     // 自证 C：注册了但没文件 必须报；有文件没注册 也必须报
-    writeFileSync(join(tmp, 'pages.json'), JSON.stringify({ pages: [{ path: 'pages/x/x' }, { path: 'pages/x/ghost' }] }), 'utf8');
+    writeFileSync(
+      join(tmp, 'pages.json'),
+      JSON.stringify({ pages: [{ path: 'pages/x/x' }, { path: 'pages/x/ghost' }] }),
+      'utf8',
+    );
     const c1 = scanPages(tmp, {});
     check(
       c1.problems.some((p) => p.kind === 'missingFile' && p.page === 'pages/x/ghost'),
@@ -402,9 +455,15 @@ export function selfTest() {
 
     // 自证 D：零引用页面必须报，白名单里的不许报
     const d1 = scanPages(tmp, {});
-    check(d1.problems.some((p) => p.kind === 'deadPage' && p.page === 'pages/x/x'), 'D·必报：无任何跳转引用的死页');
+    check(
+      d1.problems.some((p) => p.kind === 'deadPage' && p.page === 'pages/x/x'),
+      'D·必报：无任何跳转引用的死页',
+    );
     const d2 = scanPages(tmp, { 'pages/x/x': '自证白名单' });
-    check(!d2.problems.some((p) => p.kind === 'deadPage' && p.page === 'pages/x/x'), 'D·必不报：白名单页面不报');
+    check(
+      !d2.problems.some((p) => p.kind === 'deadPage' && p.page === 'pages/x/x'),
+      'D·必不报：白名单页面不报',
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -418,7 +477,9 @@ function main() {
   console.log('== 自证（先证明判据抓得住，再看主流程）==');
   const selfFails = selfTest();
   if (selfFails.length) {
-    console.error(`\n[FATAL] 自证失败 ${selfFails.length} 条 —— 判据本身不可信，主流程结果无意义。`);
+    console.error(
+      `\n[FATAL] 自证失败 ${selfFails.length} 条 —— 判据本身不可信，主流程结果无意义。`,
+    );
     selfFails.forEach((f) => console.error('  ·', f));
     process.exit(2);
   }
@@ -442,7 +503,8 @@ function main() {
     console.error('  扫到 0 个文件 ⇒ 判 broken（恒 N/A = 没有检查）');
     process.exit(2);
   }
-  if (priv.hits.length === 0) console.log(`  ✔ 已扫 ${priv.scanned} 个文件，无「未声明」的隐私接口`);
+  if (priv.hits.length === 0)
+    console.log(`  ✔ 已扫 ${priv.scanned} 个文件，无「未声明」的隐私接口`);
   else {
     fail += priv.hits.length;
     console.log(`  ✘ ${priv.hits.length} 处未声明接口（真源：微信后台已提交的指引）`);
@@ -455,8 +517,12 @@ function main() {
       console.log(`    · 缺声明「${need}」× ${list.length}`);
       list.slice(0, 6).forEach((h) => console.log(`        ${h.file}:${h.line}  ${h.api}`));
     }
-    console.log('    ⇒ 修法二选一：① 微信后台「用户隐私保护指引」补勾该项 + 重传补充文档（1–3 工作日）；');
-    console.log('                  ② 移除该功能/改走无需声明的路径。**不要只改文档不改代码，也不要只改代码不改文档。**');
+    console.log(
+      '    ⇒ 修法二选一：① 微信后台「用户隐私保护指引」补勾该项 + 重传补充文档（1–3 工作日）；',
+    );
+    console.log(
+      '                  ② 移除该功能/改走无需声明的路径。**不要只改文档不改代码，也不要只改代码不改文档。**',
+    );
   }
 
   // B
@@ -483,16 +549,20 @@ function main() {
   const pages = scanPages(SRC);
   const c = pages.problems.filter((p) => p.kind === 'missingFile' || p.kind === 'unregistered');
   const d = pages.problems.filter((p) => p.kind === 'deadPage');
-  if (c.length === 0) console.log(`  ✔ 注册 ${pages.registered} 页 / 磁盘 ${pages.onDisk} 页，双向一致`);
+  if (c.length === 0)
+    console.log(`  ✔ 注册 ${pages.registered} 页 / 磁盘 ${pages.onDisk} 页，双向一致`);
   else {
     fail += c.length;
     c.forEach((p) => console.log(`  ✘ [${p.kind}] ${p.detail}`));
   }
-  if (d.length === 0) console.log(`  ✔ 无死页（白名单 ${Object.keys(DEAD_PAGE_ALLOW).length} 条，均带理由）`);
+  if (d.length === 0)
+    console.log(`  ✔ 无死页（白名单 ${Object.keys(DEAD_PAGE_ALLOW).length} 条，均带理由）`);
   else {
     fail += d.length;
     d.forEach((p) => console.log(`  ✘ [deadPage] ${p.detail}`));
-    console.log('    ⇒ 接入入口，或从 pages.json 删除；确属扫码落地页请写进 DEAD_PAGE_ALLOW 并注明理由。');
+    console.log(
+      '    ⇒ 接入入口，或从 pages.json 删除；确属扫码落地页请写进 DEAD_PAGE_ALLOW 并注明理由。',
+    );
   }
 
   // 产物
@@ -502,7 +572,8 @@ function main() {
       console.log('  (跳过) 未找到产物目录 —— 先跑 `gate.mjs build:mp`');
     } else {
       const dist = scanDist(DIST);
-      if (dist.problems.length === 0) console.log(`  ✔ ${dist.pages} 页四件套 + usingComponents 全部就位`);
+      if (dist.problems.length === 0)
+        console.log(`  ✔ ${dist.pages} 页四件套 + usingComponents 全部就位`);
       else {
         fail += dist.problems.length;
         dist.problems.forEach((p) => console.log(`  ✘ [${p.kind}] ${p.detail}`));
