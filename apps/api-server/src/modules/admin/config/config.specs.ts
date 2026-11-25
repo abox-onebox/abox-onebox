@@ -568,7 +568,11 @@ export const CONFIG_SPECS: ConfigSpec[] = [
     type: 'text',
     impact: 'service',
     wiring: 'live',
-    description: '客服页的引导话术（端上不自造文案，一律从此处下发）。',
+    description:
+      '客服页的引导话术（端上不自造文案，一律从此处下发）。' +
+      '⚠️ **三档模式共用同一份文案** ⇒ 不得写「添加客服微信 / 备注姓名」这类' +
+      '只对 `none` 档成立的措辞，否则在 `wechat_kf` 档下等于教用户做一个页面上不存在的动作。' +
+      '改完 `service.cs_mode` 请回来复查本项（2026-11-25 生产库曾因此错配 43 天）。',
     maxLength: 512,
     consumedBy: '`BizConfigService.supportContact()` → U17 客服页',
   },

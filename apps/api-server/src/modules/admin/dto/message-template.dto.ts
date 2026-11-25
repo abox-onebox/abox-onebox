@@ -49,7 +49,7 @@ export class UpdateMessageTemplateDto {
     description:
       '微信群人工通知文案。可含 `{{变量}}`，变量名须在该场景白名单内（未在白名单内会被拒绝）。' +
       '⚠️ 该字段**不改变微信订阅消息的内容**（那由微信侧模板决定）。',
-    example: '【ABox 取餐提醒】{{mealDate}} 的午餐已送达 {{buildingName}} 楼下。',
+    example: '【ABox 交付提醒】{{mealDate}} 的午餐已送达 {{buildingName}} 楼下。',
   })
   @IsOptional()
   @IsString({ message: 'groupContent 必须为字符串' })

@@ -259,9 +259,12 @@ export const MESSAGE_TEMPLATE_SPECS: MessageTemplateSpec[] = [
       '模板 ID 到位前，notify() 的「场景未启用 / 配置不全」闸门会安全跳过，不会误发。',
     note:
       '12-1 启用清单：①微信公众平台申请本场景模板（关键词含 orderNo/statusText/mealDate 对应字段）' +
-      '→ ②后台「通知模板」把本场景 enabled 打开并填 wechatTemplateId → ③在订单状态流转处接 notify() 投递点' +
-      '（支付确认 / 交付确认 / 送达确认）→ ④把 requestSubscribe 改 true 并在下单成功页请求授权。' +
-      '⚠️ 四步缺一不可；未做③之前即便启用也只会在日志里记"配置不全"而跳过。',
+      '→ ②在订单状态流转处接 notify() 投递点（支付确认 / 交付确认 / 送达确认）→ ' +
+      '③把 requestSubscribe 改 true 并在下单成功页请求授权 → ④后台「通知模板」填 wechatTemplateId 并打开 enabled。' +
+      '⚠️ 顺序有讲究：**②③是代码改动（需重新提审），无法靠后台配置完成**；' +
+      '只有④是运营在后台能做的。故若只做了①②③中的申请、没做投递点，' +
+      '2026-11-25 起的启用闸门会**直接拒绝**启用本场景（pending + 订阅渠道），' +
+      '而不是放行后静默失败 —— 这是刻意把「以为开通了、其实一条不发」挡在门外。',
     seed: {
       enabled: 0,
       wechatTemplateId: null,
@@ -314,7 +317,13 @@ export const MESSAGE_TEMPLATE_SPECS: MessageTemplateSpec[] = [
     consumedBy: '—（一期无投递点）',
     wiring: 'pending',
     pendingReason:
-      '供应商端已有 S1/S2/S3 备货确认链路，但**提醒本身尚未接入投递**（一期由运营在群里 @ 商家）。',
+      '供应商端已有 S1/S2/S3 备货确认链路，但**提醒本身尚未接入投递**（一期由运营在群里 @ 商家）。' +
+      '⚠️ 2026-11-25 澄清一个关键事实：**这条不是「等模板下来就能开」** —— ' +
+      '商家不是本小程序的用户身份，没有 openid，微信订阅消息通道**结构上不可达**。' +
+      '即便申请到模板、填上 ID，也发不到任何收件人。' +
+      '若要真发，只有两条路（都属改代码、需重新提审）：①走企业微信应用消息给商家；' +
+      '②让商家以用户身份登录小程序（引入新角色，属产品决策）。' +
+      '在此之前由运营在群里 @ 商家，平台「通知模板」页对应行也**应保持未启用**。',
     seed: {
       enabled: 0,
       wechatTemplateId: null,
@@ -720,7 +729,17 @@ export const MESSAGE_TEMPLATE_SPECS: MessageTemplateSpec[] = [
       '⭐ 30 天未促单会被自动停职，此前没有任何倒计时提醒 —— 这是可救的流失。' +
       '⚠️ 只在「恰好剩 7 天」发一次：最后 7 天每天发会被无视，也违背不打扰原则。' +
       '⚠️ 失效判据的起算点是 `lastOrderAt ?? createdAt`（从未出单者从建档起算），' +
-      '与本通知共用 `expireTrainees()` 的同一算法，不允许此处另算一份。',
+      '与本通知共用 `expireTrainees()` 的同一算法，不允许此处另算一份。' +
+      '⭐ **2026-11-25 决策：本场景的自定义模板不再申请** —— 已两次被驳回且同因：' +
+      '①11-19 前后以「见习资格到期提醒」提交 → 驳回「非行业主营业务 / 标题与类目不对应」' +
+      '（微信建议改投「生活服务-求职/招聘」）+「关键词模糊」；' +
+      '②改名「团长订餐提醒」后 11-23 再驳「行业类目与标题不符」+「【订单状态】应选状态类型」。' +
+      '根因是**名实不符的死循环**：内容讲「资格」只能归 HR 类，标题改食品词又与内容对不上。' +
+      '11-20 既定止损线（「若改名后仍判类目不符即放弃该模板」）据此触发。' +
+      '**替代方案**：端内倒计时横幅（L1 `trainee` 字段，见 workbench.service）' +
+      '＋停职通知 `leader_suspended`（11-23 已过审）＋`wechat_group` 群文案人工发。' +
+      '⚠️ 若日后额度宽裕要重试，**只有彻底换语义**（改成纯业务的「本楼明日份数/截单时间」）才有意义，' +
+      '但那就不是本场景了（本场景发不出那种内容），需另建场景 + 改投递点。',
     seed: {
       enabled: 0,
       wechatTemplateId: null,
@@ -761,7 +780,15 @@ export const MESSAGE_TEMPLATE_SPECS: MessageTemplateSpec[] = [
       '⭐ 停职后端上团长入口直接消失，此前没有任何解释 —— 这是最伤人的一种静默。' +
       '⚠️ 文案必须给出「可重新申请复职」这条出路（`team-leader.service.ts` 的 apply 对' +
       '停职者有复职分支，等级重置为见习），否则等于宣布他出局。' +
-      '⚠️ 落地页是**申请页**而不是工作台：他此刻进不去工作台。',
+      '⚠️ 落地页是**申请页**而不是工作台：他此刻进不去工作台。' +
+      '⭐ **2026-11-25 补齐端上授权入口**：本场景此前只有服务端投递点' +
+      '（见习期满 / 运营停职两处）与已过审的模板，**却没有任何一处向团长请求过授权** ——' +
+      '真投递时微信必回 `43101 用户拒绝接收`，且不报错，属静默失效。' +
+      '现挂在团长工作台的「开启微信提醒」按钮（`workbench.vue` 的 `onSubscribeNotices`）' +
+      '与 `group_open` 同批索权：停职是**被动发生**的，只能在停职**之前**要授权，' +
+      '那一刻他已经进不来工作台了。' +
+      '⚠️ 该按钮原本只在「等待接单」态出现，2026-11-25 一并放宽到「预订已开放」态 ——' +
+      '后者是团长一天里停留最久的状态，否则入口存在但几乎没人看到（同属静默失效）。',
     seed: {
       enabled: 0,
       wechatTemplateId: null,
@@ -902,6 +929,31 @@ export function specState(
  */
 export function missingForEnable(spec: MessageTemplateSpec, state: MessageTemplateState): string[] {
   const missing: string[] = [];
+
+  /**
+   * ⭐ 2026-11-25：**没有代码投递点的场景，不许启用「订阅消息」渠道**
+   *
+   * ## 为什么这条比「缺模板 ID」更该先拦
+   *
+   * 缺模板 ID 时，运营至少能从页面上**看出**缺的是什么、补哪一项。
+   * 而 `wiring='pending'` 是「代码里压根没有调用 `notify()` 的地方」——
+   * 此时填一个模板 ID、把开关打开，页面会显示「已启用」，投递侧也查不出配置问题，
+   * 于是**一条都不会发，且永远查不出原因**（没有报错、没有日志：未投递的事件
+   * 连 `ab_message` 都不留痕）。
+   *
+   * 这正是本项目反复栽的「假开通」：界面绿灯、实际静默。宁可挡住启用并说明原因，
+   * 也不要给一个永远不会响的开关。
+   *
+   * ⚠️ 只拦 `wechat_subscribe`：`wechat_group` 是人工复制文案发群，
+   *    本来就不需要代码投递点（`leader_delivery` 就靠它，且它已启用 —— 不能被误伤）。
+   */
+  if (spec.wiring === 'pending' && spec.channels.includes('wechat_subscribe')) {
+    missing.push(
+      '本场景尚无代码投递点（wiring=pending），即使启用也不会发出：' +
+        (spec.pendingReason ?? '需先在业务代码里接入 notify() 调用'),
+    );
+  }
+
   for (const ch of spec.channels) {
     const req = CHANNEL_REQUIREMENT[ch];
     const value = state[req.field];

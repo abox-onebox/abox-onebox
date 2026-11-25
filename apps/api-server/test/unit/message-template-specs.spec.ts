@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'fs';
+import { join, resolve } from 'path';
+
 import {
   CHANNEL_REQUIREMENT,
   MESSAGE_TEMPLATE_SPECS,
@@ -67,6 +70,72 @@ describe('通知场景声明 · 结构自检（D60++）', () => {
       (s) => s.scene,
     );
     expect(bad).toEqual([]);
+  });
+
+  /**
+   * ⭐ 2026-11-25：**没有代码投递点的场景，不许启用「订阅消息」渠道**
+   *
+   * 这是「假开通」的最后一道闸：pending 场景填个模板 ID 再打开开关，后台会显示
+   * 「已启用」，但代码里没有一处调 `notify()` —— 一条都不会发。更糟的是
+   * 「未投递不落 `ab_message`」，事后**连查都查不到**，只知道用户说没收到。
+   * 故必须在**启用那一刻**就拒绝，而不是放行后静默失败。
+   *
+   * ⚠️ 必不报样本用 `leader_delivery`（真实存在、pending 但只有微信群渠道）——
+   *    凭空构造一个不存在的场景来"证明"不误伤，等于没证明。
+   */
+  describe('启用闸门 · pending 场景不得开通订阅渠道（2026-11-25）', () => {
+    /** 配置「完全齐备」的状态：模板 ID、文案、启用全都有 */
+    const fullyConfigured = {
+      enabled: 1,
+      wechatTemplateId: 'TEMPLATE_ID_PLACEHOLDER',
+      groupContent: '文案齐备',
+    };
+
+    it('pending + 订阅渠道 ⇒ 即便模板 ID 与 enabled 都齐，也必须被拦下', () => {
+      const pending = MESSAGE_TEMPLATE_SPECS.filter(
+        (s) => s.wiring === 'pending' && s.channels.includes('wechat_subscribe'),
+      );
+      // 集合非空自证：若哪天 pending 场景被清空，下面的循环会「全绿」而毫无意义
+      expect(pending.length).toBeGreaterThan(0);
+      for (const spec of pending) {
+        const missing = missingForEnable(spec, fullyConfigured);
+        expect(missing.some((m) => m.includes('尚无代码投递点'))).toBe(true);
+      }
+    });
+
+    it('必不报样本：leader_delivery（pending 但仅微信群）不能被误伤', () => {
+      const spec = MESSAGE_TEMPLATE_SPECS.find((s) => s.scene === 'leader_delivery')!;
+      expect(spec.wiring).toBe('pending');
+      expect(spec.channels).not.toContain('wechat_subscribe');
+      // 人工复制文案发群，不依赖代码投递点 ⇒ 允许启用（种子本身就是 enabled=1）
+      expect(missingForEnable(spec, fullyConfigured)).toEqual([]);
+    });
+
+    it('必不报样本：live 场景配齐后不应有 blocker', () => {
+      const spec = MESSAGE_TEMPLATE_SPECS.find((s) => s.scene === 'refund_result')!;
+      expect(spec.wiring).toBe('live');
+      expect(missingForEnable(spec, fullyConfigured)).toEqual([]);
+    });
+
+    /**
+     * ⭐ 同输入对照 —— 证明判据真的看 `wiring`，而不是别的字段顺带成立
+     *
+     * 取同一个 pending 场景、**只把 `wiring` 改成 `live`**：其余字段（渠道、模板 ID、
+     * 文案）一字不动，blocker 必须消失。若两种输入都报/都不报，说明这条闸要么
+     * 恒真要么恒假 —— 那是「等于没有检查」，而不是通过。
+     */
+    it('同一场景仅把 wiring 改为 live，blocker 必须消失（判据由 wiring 驱动）', () => {
+      const spec = MESSAGE_TEMPLATE_SPECS.find((s) => s.scene === 'user_order_status')!;
+      expect(spec.wiring).toBe('pending');
+      expect(
+        missingForEnable(spec, fullyConfigured).some((m) => m.includes('尚无代码投递点')),
+      ).toBe(true);
+
+      const asLive = { ...spec, wiring: 'live' as const };
+      expect(
+        missingForEnable(asLive, fullyConfigured).some((m) => m.includes('尚无代码投递点')),
+      ).toBe(false);
+    });
   });
 
   /**
@@ -179,6 +248,68 @@ describe('通知场景声明 · 结构自检（D60++）', () => {
       expect(spec?.seed.groupContent).toContain('{{noticeTitle}}');
       expect(spec?.trigger).toContain('驳回');
       expect(spec?.trigger).toContain('打款失败');
+    });
+  });
+
+  /**
+   * ⭐ 2026-11-25：**端上索权覆盖率** —— 防「后端能发、前端没索权」
+   *
+   * ## 这条测试是为哪个 bug 写的
+   *
+   * `leader_suspended` 曾经后端两个投递点齐全、模板也过审了，但端上**没有任何一处**
+   * 调 `requestFor(['leader_suspended'])` ⇒ 服务端真去发时，微信回 `43101 用户拒绝接收`，
+   * 而这条失败只在投递日志里留一行，用户侧表现为「说好会通知我，从来没收到」。
+   *
+   * 这类断链**两侧各自看都正常**：后端测试看不见前端，前端测试也看不见后端。
+   * 只有跨过去比对才暴露 —— 所以判据放在这里：`requestSubscribe=true` +
+   * `wiring='live'` 的场景，端上必须有对应的 `requestFor` 调用。
+   *
+   * ⚠️ 不走「新增一道门禁」而放在单测里：它不需要额外的 CI 配置，
+   *    `npm test` 就会跑到；也不会因为没有更新 `gate.mjs` 而形同虚设。
+   */
+  describe('端上索权覆盖（2026-11-25）', () => {
+    /** 递归收集小程序页面 `.vue`（页面级调用都在这里） */
+    function collectVue(dir: string, out: string[] = []): string[] {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, entry.name);
+        if (entry.isDirectory()) collectVue(p, out);
+        else if (entry.name.endsWith('.vue')) out.push(p);
+      }
+      return out;
+    }
+
+    /** 抽出所有 `requestFor([...])` 里声明的场景键（容忍跨行、单/双引号） */
+    function requestedScenes(files: string[]): Set<string> {
+      const scenes = new Set<string>();
+      for (const f of files) {
+        const src = readFileSync(f, 'utf8');
+        for (const call of src.matchAll(/requestFor\(\s*\[([^\]]*)\]/g)) {
+          for (const lit of call[1].matchAll(/['"]([a-z_]+)['"]/g)) scenes.add(lit[1]);
+        }
+      }
+      return scenes;
+    }
+
+    it('每个「要用户授权且已接线」的场景，端上都真的请求过', () => {
+      // `__dirname` = apps/api-server/test/unit ⇒ 上三级到 apps/
+      const pagesDir = resolve(__dirname, '../../../miniprogram/src/pages');
+      const files = collectVue(pagesDir);
+      // 自证一：扫不到文件时不能让断言"自动通过"
+      expect(files.length).toBeGreaterThan(0);
+
+      const requested = requestedScenes(files);
+      // 自证二：一个场景都没抽出来 = 正则失效，同样不许"自动通过"
+      expect(requested.size).toBeGreaterThan(0);
+
+      const required = MESSAGE_TEMPLATE_SPECS.filter(
+        (s) => s.requestSubscribe && s.wiring === 'live',
+      ).map((s) => s.scene);
+      // 自证三：待覆盖集合非空
+      expect(required.length).toBeGreaterThan(0);
+
+      const missing = required.filter((s) => !requested.has(s));
+      // 红了 = 该场景填了模板 ID 也发不出去（用户从未授权），并非"文案问题"
+      expect(missing).toEqual([]);
     });
   });
 });
