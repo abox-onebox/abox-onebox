@@ -7,6 +7,7 @@ import {
   DeliveryStatus,
   LEADER_LEVEL_META,
   LeaderLevel,
+  LeaderStatus,
   OrderStatus,
 } from '@abox/shared-types';
 
@@ -18,6 +19,7 @@ import { addDays, arrivalAtOf, cutoffAtOf, todayBj, toBjIso } from '../../common
 import { Building } from '../../database/entities/building.entity';
 import { TeamLeader } from '../../database/entities/leader.entity';
 import { DeliveryRecord, Order } from '../../database/entities/order.entity';
+import { TRAINEE_WARN_DAYS, traineeDeadline } from './promotion.service';
 
 /**
  * 团长工作台服务（M2 · 2.3 · 接口 L1）
@@ -165,6 +167,51 @@ export class LeaderWorkbenchService {
         driverPhone: delivery?.driverPhone ?? null,
         plateNo: delivery?.plateNo ?? null,
       },
+      /**
+       * 见习到期倒计时（2026-11-25 新增）
+       *
+       * 非见习 / 已停职 / 已过期 / 起算点缺失 ⇒ `null`，端上不渲染横幅。
+       */
+      trainee: this.traineeCountdown(leader),
+    };
+  }
+
+  /**
+   * 见习到期倒计时（端内横幅数据）
+   *
+   * ## 为什么挂在 L1 而不是新开一个端点
+   * 团长一天里第一眼看的就是工作台；为一条「还剩 N 天」的提示多开端点，端上就多一次
+   * 冷启动 RTT。而且这个值与工作台其余字段同源（都来自 `leader` 实体本身），不需要额外查询。
+   *
+   * ## 为什么必须走 `traineeDeadline()`
+   * 停职跑批（`expireTrainees`）与订阅预警（`warnExpiringTrainees`）用的是同一个函数。
+   * 端上若自己算一份，就会出现「横幅说还剩 5 天、其实今天已经停职」——
+   * 这正是 2026-11-25 把算法从两处内联抽成 `traineeDeadline()` 的原因。
+   *
+   * ## 返回 `null` 的四种情况（端上不显示横幅）
+   * 1. 不是见习团长 —— 正式 / 金牌 / 首席没有「转正」这回事；
+   * 2. 已不是 ACTIVE —— 停职中该看到的是停职原因，不是倒计时；
+   * 3. 起算点缺失（`lastOrderAt` / `createdAt` 都没有）—— 数据异常；
+   * 4. `daysLeft < 0` —— 已过期（正常流程下此时已被停职，不应再出现在 ACTIVE 名单）。
+   *
+   * ⚠️ `warn` 只表示「已进入提醒窗口（≤ `TRAINEE_WARN_DAYS`）」，**不代表会发订阅消息**：
+   *    订阅消息是一次性授权 + 模板额度受限（本月已两次驳回该模板），端内横幅才是必达的那条。
+   */
+  private traineeCountdown(leader: TeamLeader): {
+    daysLeft: number;
+    deadline: string;
+    warn: boolean;
+    warnDays: number;
+  } | null {
+    if (leader.level !== LeaderLevel.TRAINEE) return null;
+    if (leader.status !== LeaderStatus.ACTIVE) return null;
+    const dl = traineeDeadline(leader);
+    if (!dl || dl.daysLeft < 0) return null;
+    return {
+      daysLeft: dl.daysLeft,
+      deadline: dl.deadline,
+      warn: dl.daysLeft <= TRAINEE_WARN_DAYS,
+      warnDays: TRAINEE_WARN_DAYS,
     };
   }
 

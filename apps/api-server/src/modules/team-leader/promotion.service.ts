@@ -62,6 +62,64 @@ export const TRAINEE_EXPIRE_DAYS = 30;
 export const TRAINEE_WARN_DAYS = 7;
 
 /**
+ * 见习到期基准（起算日 → 到期日 → 剩余天数）—— **全仓唯一算法**
+ *
+ * ## 为什么必须抽出来（2026-11-25）
+ *
+ * 此前这套算法在 `expireTrainees()`（停职）和 `warnExpiringTrainees()`（预警）里
+ * **各写了一遍**，靠注释约束「两处必须同源」。2026-11-25 要给团长端加「见习还剩几天」
+ * 倒计时横幅时，如果端上再算一遍，就是**第三份**——三份里的任何一份漂移，都会变成
+ * 「横幅说还剩 5 天、其实今天已经停职」这种谁也解释不清的分裂。
+ *
+ * 故收为一个模块级纯函数：**不依赖 DI、不计时区**，服务与控制器都能直接调用。
+ *
+ * ## 起算点
+ * `lastOrderAt ?? createdAt` —— 从未出单者从建档起算。⚠️ 这是 C2 的既定口径，
+ * 不能改成「加入当天」或「首次出单日」。
+ *
+ * ## 为什么用北京日历日差而不是毫秒
+ * 见 `common/utils/time.ts::daysBetween` 的注释：`lastOrderAt` 是 23:50 还是 00:10
+ * 对「还剩几天」没有区别，按毫秒算会让同一个人在第 7 天某些小时算 6 天、另一些算 7 天。
+ */
+export interface TraineeDeadline {
+  /** 起算日（北京日期 `YYYY-MM-DD`）= 最近出单日，从未出单则取建档日 */
+  anchorDate: string;
+  /** 到期日（北京日期） */
+  deadline: string;
+  /**
+   * 剩余天数 = `deadline − 今天`（北京日历日差）
+   * - `> 0`：还有这么多天
+   * - `= 0`：今天就是最后一天（下一次 03:00 跑批会停职）
+   * - `< 0`：已过期（正常流程下此时已被停职，不应再出现在 ACTIVE 名单里）
+   */
+  daysLeft: number;
+}
+
+/**
+ * @param leader 需要至少含 `lastOrderAt` / `createdAt`（实体或任意形状均可）
+ * @param at     参照时刻（默认当前时刻；单测可构造任意时间轴）
+ * @param expireDays 见习期长度（默认 `TRAINEE_EXPIRE_DAYS`；跑批测试会传短周期）
+ */
+export function traineeDeadline(
+  leader: { lastOrderAt?: Date | string | null; createdAt?: Date | string | null },
+  at: Date = now(),
+  expireDays: number = TRAINEE_EXPIRE_DAYS,
+): TraineeDeadline | null {
+  const raw = leader.lastOrderAt ?? leader.createdAt;
+  if (!raw) return null;
+  const anchor = new Date(raw);
+  // ⚠️ `toBjIso()` 内部调 `toISOString()`，对 **Invalid Date 会抛 RangeError**（不是返回 null）。
+  //    库里 `created_at` 理应非空，但这个函数还会被端上倒计时路径调用 ——
+  //    一条脏数据不该让整个工作台 500，故显式挡掉。
+  if (Number.isNaN(anchor.getTime())) return null;
+  const anchorIso = toBjIso(anchor);
+  if (!anchorIso) return null;
+  const anchorDate = anchorIso.slice(0, 10);
+  const deadline = addDays(anchorDate, expireDays);
+  return { anchorDate, deadline, daysLeft: daysBetween(todayBj(at), deadline) };
+}
+
+/**
  * 团长晋级审计（C2 · M2-2.9「推荐裂变与晋级审计」）
  *
  * 【为什么需要它】
@@ -295,19 +353,18 @@ export class LeaderPromotionService {
     //    旧实现是 `anchor < now - 30*24h`：同一天 23:50 出的单，在次日 03:00 会被
     //    多留一天（日期差 30 但毫秒差只有 27h），而预警按日期算「恰好剩 7 天」
     //    已在 7 天前发出 —— 用户被告知 11-18 失效，实际 11-19 才停职。
-    const today = todayBj(at);
-
     const trainees = await this.leaderRepo.find({
       where: { status: LeaderStatus.ACTIVE, level: LeaderLevel.TRAINEE },
     });
 
     const expiredIds: number[] = [];
     for (const t of trainees) {
-      const anchor = t.lastOrderAt ? new Date(t.lastOrderAt) : new Date(t.createdAt);
-      const anchorIso = toBjIso(anchor);
-      if (!anchorIso) continue;
-      const anchorDate = anchorIso.slice(0, 10);
-      if (daysBetween(anchorDate, today) < days) continue;
+      // ⚠️ 与 warnExpiringTrainees **同一函数**（`traineeDeadline`）：旧实现各写一遍，
+      //    靠注释约束同源；抽成纯函数后，改一处即两处一起改。
+      const dl = traineeDeadline(t, at, days);
+      if (!dl) continue;
+      // `daysLeft > 0` 等价于旧判据 `daysBetween(anchorDate, today) < days`
+      if (dl.daysLeft > 0) continue;
 
       await this.leaderRepo.save({ ...t, status: LeaderStatus.SUSPENDED });
       expiredIds.push(Number(t.id));
@@ -353,14 +410,14 @@ export class LeaderPromotionService {
 
     let sent = 0;
     for (const t of trainees) {
-      const anchor = t.lastOrderAt ? new Date(t.lastOrderAt) : new Date(t.createdAt);
-      const anchorIso = toBjIso(anchor);
-      if (!anchorIso) continue;
-      // `toBjIso` 已换算成北京时间，取前 10 位即「北京日期」
-      const anchorDate = anchorIso.slice(0, 10);
+      // ⚠️ 与 `expireTrainees` **同一函数**：判据「恰好剩 N 天」与「已满 N 天停职」
+      //    必须由同一份起算点 / 到期日算出，否则会出现「预警说还有 7 天、失效判据
+      //    说已经过期」这种谁也解释不清的分裂。
+      const dl = traineeDeadline(t, at);
+      if (!dl) continue;
+      if (dl.daysLeft !== withinDays) continue;
 
-      const deadline = addDays(anchorDate, TRAINEE_EXPIRE_DAYS);
-      if (daysBetween(today, deadline) !== withinDays) continue;
+      const { anchorDate, deadline } = dl;
 
       /**
        * 文案要说「多久没出单」，**不能说「还差几单」** ——
