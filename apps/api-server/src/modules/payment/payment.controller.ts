@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Headers, Param, Post, Req, UseInterceptors } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Param,
+  Post,
+  Req,
+  UseInterceptors,
+} from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
@@ -6,6 +16,7 @@ import type { Request } from 'express';
 import { HEADER } from '@abox/shared-types';
 
 import { CurrentUser, JwtPayload, Public } from '../../common/decorators/auth.decorator';
+import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
 import { IdempotentInterceptor } from '../../common/interceptors/idempotent.interceptor';
 import { MockPaidDto, PayOrderNoParamDto } from './dto/payment.dto';
@@ -60,6 +71,19 @@ export class PayNotifyController {
 
   @Public()
   @Post('notify')
+  /**
+   * ⭐ 2026-11-25：**应答必须是 HTTP 200 + 裸 `{"code":"SUCCESS","message":"成功"}`**。
+   *
+   * 改造前实测返回 `HTTP 201` + `{"code":0,"message":"ok","data":{"code":"FAIL",…}}`：
+   *   · `201` 不在微信认可的 `200/204` 之内；
+   *   · body 又被 `ResponseInterceptor` 包了一层，微信读不到顶层 `code`。
+   * 两者任一都会让微信判定「通知失败」并按退避策略**重推最多 8 次** ——
+   * 业务虽幂等不至于错账，但会形成重推风暴，商户平台还会挂一条「通知失败」。
+   *
+   * `@HttpCode(200)` 管状态码，`@RawResponse()` 管 body 不被包装（见该装饰器头注）。
+   */
+  @HttpCode(200)
+  @RawResponse()
   @ApiOperation({ summary: 'W1 微信支付结果通知（免 JWT；一律回 SUCCESS）' })
   notify(@Headers() headers: Record<string, unknown>, @Req() req: RawBodyRequest<Request>) {
     // real 模式必须用**原始报文**验签，故 main.ts 已开启 rawBody

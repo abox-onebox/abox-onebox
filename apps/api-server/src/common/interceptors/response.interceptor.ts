@@ -1,7 +1,9 @@
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { Observable, map } from 'rxjs';
 
+import { RAW_RESPONSE_KEY } from '../decorators/raw-response.decorator';
 import { ApiResponseDto } from '../dto/api-response.dto';
 
 /**
@@ -21,8 +23,23 @@ import { ApiResponseDto } from '../dto/api-response.dto';
  * 逻辑（LEGACY_KEY_MAP + mirrorLegacyKeys 调用）即可，无需改任何接口。
  */
 @Injectable()
-export class ResponseInterceptor<T> implements NestInterceptor<T, ApiResponseDto<T>> {
-  intercept(context: ExecutionContext, next: CallHandler<T>): Observable<ApiResponseDto<T>> {
+export class ResponseInterceptor<T> implements NestInterceptor<T, ApiResponseDto<T> | T> {
+  constructor(private readonly reflector: Reflector) {}
+
+  intercept(context: ExecutionContext, next: CallHandler<T>): Observable<ApiResponseDto<T> | T> {
+    /**
+     * ⭐ 2026-11-25：`@RawResponse()` 标记的接口**原样返回**，不做统一包装。
+     *
+     * 唯一在用的是 `POST /pay/notify`：微信支付 v3 要求应答 200/204 + 裸
+     * `{"code":"SUCCESS","message":"成功"}`。改造前它被包成 201 + `{code:0,…,data:{…}}`，
+     * 微信会判通知失败并重推最多 8 次（详见 `raw-response.decorator.ts` 头注）。
+     */
+    const raw = this.reflector.getAllAndOverride<boolean>(RAW_RESPONSE_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (raw) return next.handle();
+
     const req = context.switchToHttp().getRequest<Request>();
     const requestId = req.requestId ?? '';
 
