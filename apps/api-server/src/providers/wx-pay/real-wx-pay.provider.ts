@@ -181,7 +181,28 @@ export class RealWxPayProvider extends WxPayProvider {
     });
 
     // ⚠️ `Output.status` 是 **HTTP 状态码**，`data.status`（退款才有）才是业务状态 —— 别混
-    if (res.status !== 200 || !res.data?.prepay_id) {
+    //
+    // ⚠️⚠️ 成功响应**没有顶层 `prepay_id`**：SDK 2.2.1 在 200 时把整个 `result.data`
+    //   替换成小程序调起支付参数，`prepay_id` 被拼进 `package: "prepay_id=wx..."`。
+    //   （见 node_modules/wechatpay-node-v3/dist/index.js · transactions_jsapi）
+    //   ⇒ 只认 `res.data.prepay_id` 会让**每一笔** JSAPI 下单在微信已受理后仍被判失败，
+    //     端上表现为「支付单创建失败，请稍后重试」，而服务端日志里 HTTP 明明是 200。
+    //     2026-11-25 22:52 生产首笔试付即栽在这里。
+    const d = res.data as
+      | {
+          prepay_id?: string;
+          timeStamp?: string;
+          nonceStr?: string;
+          package?: string;
+          paySign?: string;
+        }
+      | undefined;
+
+    const pkgPrepayId =
+      typeof d?.package === 'string' ? /^prepay_id=(.+)$/.exec(d.package.trim())?.[1] : undefined;
+    const prepayId = d?.prepay_id ?? pkgPrepayId;
+
+    if (res.status !== 200 || !prepayId) {
       const detail = res.errRaw ?? res.error ?? res.data;
       this.logger.error(
         `微信统一下单失败 orderNo=${input.orderNo} HTTP=${res.status} detail=${JSON.stringify(detail)?.slice(0, 300)}`,
@@ -189,26 +210,29 @@ export class RealWxPayProvider extends WxPayProvider {
       throw new BizException(ErrorCode.PAY_CREATE_FAILED);
     }
 
-    const d = res.data as {
-      prepay_id: string;
-      timeStamp: string;
-      nonceStr: string;
-      package: string;
-      paySign: string;
-    };
+    // 200 且拿得到 prepay_id，但调起支付参数不全 ⇒ 同样不能交给端上（否则 wx.requestPayment 报参数错误）
+    if (!d?.timeStamp || !d.nonceStr || !d.package || !d.paySign) {
+      this.logger.error(
+        `微信统一下单返回缺调起参数 orderNo=${input.orderNo} keys=${Object.keys(d ?? {}).join(',')}`,
+      );
+      throw new BizException(ErrorCode.PAY_CREATE_FAILED);
+    }
 
     this.logger.log(
-      `[real] 统一下单成功 orderNo=${input.orderNo} 金额=${input.amountFen}分 prepayId=${d.prepay_id}`,
+      `[real] 统一下单成功 orderNo=${input.orderNo} 金额=${input.amountFen}分 prepayId=${prepayId}`,
     );
 
+    // 上面两段已把「拿不到 prepayId」与「缺调起参数」都挡掉了，此处可安全取值
+    const d2 = d as Required<NonNullable<typeof d>>;
+
     return {
-      prepayId: d.prepay_id,
+      prepayId,
       payParams: {
-        timeStamp: d.timeStamp,
-        nonceStr: d.nonceStr,
-        package: d.package,
+        timeStamp: d2.timeStamp,
+        nonceStr: d2.nonceStr,
+        package: d2.package,
         signType: 'RSA',
-        paySign: d.paySign,
+        paySign: d2.paySign,
       },
     };
   }
