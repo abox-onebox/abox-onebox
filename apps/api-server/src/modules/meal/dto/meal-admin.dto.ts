@@ -41,7 +41,7 @@ export const TEMPLATE_MAX_ITEMS = 8;
  *
  * 业务口径（品牌物料与《里程碑计划》的同一句话）：**¥25.80/份 · 一饭四菜**。
  * 四个菜位 = 主荤 / 半荤 / 素菜 / 汤，**各一份，不缺不重**；
- * 主食（米饭）由集散中心统一供米，**不作为商品项**（见共享常量的注释）。
+ * 主食（米饭）自 2026-11-26 起改为**可选的商品项**，挂在随附档位（见共享常量的注释）。
  *
  * ⚠️ 为什么必须**机械强制**而不是只写文案：此前接口没有任何下界 ——
  *    一个只有 1–2 项的套餐也能建成、能上架，而用户端横幅照旧写「一饭四菜」。
@@ -50,6 +50,9 @@ export const TEMPLATE_MAX_ITEMS = 8;
  *    规则一直都在，只是没落在代码上。
  */
 export const SET_MEAL_REQUIRED_SLOTS: readonly number[] = SET_MEAL_COMPOSITION.requiredSlots;
+
+/** 主食档位号：菜品套餐的米饭挂在这里，**允许出现**（作为商品项），与快消品套餐的饮品同一档 */
+export const SET_MEAL_STAPLE_SLOT: number = SET_MEAL_COMPOSITION.stapleSlot;
 
 /** 构成判据的**单一人话表述**（错误提示与后台提示条共用，避免两处措辞漂移） */
 export const SET_MEAL_COMPOSITION_RULE: string = SET_MEAL_COMPOSITION.rule;

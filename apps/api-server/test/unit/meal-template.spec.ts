@@ -9,9 +9,12 @@ import {
  * #A 供给侧 AI 建模板 · 确认前「实时复核」判据
  *
  * 钉死两件事：
- *   ① 必不报：合法的饭类一饭四菜 / 快消单品一律放行 —— 防判据恒假，把真草稿也拦掉。
- *   ② 必报：编造 id / 已下架 / 重复商品 / 缺档位 / 含主食档 / 重名 / 空项，
+ *   ① 必不报：合法的饭类「三菜 + 主食」/ 快消单品一律放行 —— 防判据恒假，把真草稿也拦掉。
+ *   ② 必报：编造 id / 已下架 / 重复商品 / 缺档位 / 多配档位 / 重名 / 空项，
  *      全部拦截并给可展示的人话 —— 防判据失效，让脏草稿混进模板库。
+ *
+ * ⭐ 2026-11-26：构成由「一饭四菜」改为「三菜 + 盲盒 + 主食行」——
+ *   slot 4 由必选改为**禁止**，slot 5 由**禁止**改为「可选的主食商品项」。
  *
  * ⚠️ 必须与 scripts/gen-meal-template.mjs 的 validateTemplateDraft 同源：
  *   脚本管「生成时刻快照」，这里管「确认时刻实时集」。两者判据漂移会被本测试抓出。
@@ -48,13 +51,13 @@ function fmcg(
 describe('revalidateMealTemplateDraft · 必不报（合法草稿放行）', () => {
   const ctx = { dishes: LIVE, existingNames: new Set<string>() };
 
-  it('饭类一饭四菜全放行', () => {
+  it('饭类三菜 + 主食档 5 全放行', () => {
     const r = revalidateMealTemplateDraft(
       meal([
         { itemId: 101, slot: 1 },
         { itemId: 102, slot: 2 },
         { itemId: 103, slot: 3 },
-        { itemId: 104, slot: 4 },
+        { itemId: 104, slot: 5 },
       ]),
       ctx,
     );
@@ -71,7 +74,7 @@ describe('revalidateMealTemplateDraft · 必不报（合法草稿放行）', () 
       fmcg([
         { itemId: 201, slot: 1 },
         { itemId: 202, slot: 2 },
-        { itemId: 203, slot: 4 },
+        { itemId: 203, slot: 5 },
       ]),
       ctx,
     );
@@ -88,7 +91,7 @@ describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => 
         { itemId: 999, slot: 1 },
         { itemId: 102, slot: 2 },
         { itemId: 103, slot: 3 },
-        { itemId: 104, slot: 4 },
+        { itemId: 104, slot: 5 },
       ]),
       ctx,
     );
@@ -102,7 +105,7 @@ describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => 
         { itemId: 101, slot: 1 },
         { itemId: 199, slot: 2 },
         { itemId: 103, slot: 3 },
-        { itemId: 104, slot: 4 },
+        { itemId: 104, slot: 5 },
       ]),
       ctx,
     );
@@ -115,20 +118,6 @@ describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => 
       meal([
         { itemId: 101, slot: 1 },
         { itemId: 102, slot: 2 },
-        { itemId: 104, slot: 4 },
-      ]),
-      ctx,
-    );
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.blocked.code).toBe('composition');
-  });
-
-  it('饭类含主食档 slot=5 → composition', () => {
-    const r = revalidateMealTemplateDraft(
-      meal([
-        { itemId: 101, slot: 1 },
-        { itemId: 102, slot: 2 },
-        { itemId: 103, slot: 3 },
         { itemId: 104, slot: 5 },
       ]),
       ctx,
@@ -137,13 +126,33 @@ describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => 
     if (!r.ok) expect(r.blocked.code).toBe('composition');
   });
 
+  // ⭐ 2026-11-26 反转：slot=5 由「禁止」改为「可选的主食商品项」，
+  //    这条例原先断言 slot=5 被 composition 拦下，现在它必须放行；
+  //    改由「多配了一个附品档 slot=4」来守住「三菜 + 主食」的上界。
+  it('饭类多配附品档 slot=4 → composition', () => {
+    const r = revalidateMealTemplateDraft(
+      meal([
+        { itemId: 101, slot: 1 },
+        { itemId: 102, slot: 2 },
+        { itemId: 103, slot: 3 },
+        { itemId: 104, slot: 4 },
+      ]),
+      ctx,
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.blocked.code).toBe('composition');
+      expect(r.blocked.detail).toContain('附品');
+    }
+  });
+
   it('重复商品项 → dup_item', () => {
     const r = revalidateMealTemplateDraft(
       meal([
         { itemId: 101, slot: 1 },
         { itemId: 101, slot: 2 },
         { itemId: 103, slot: 3 },
-        { itemId: 104, slot: 4 },
+        { itemId: 104, slot: 5 },
       ]),
       ctx,
     );
@@ -157,7 +166,7 @@ describe('revalidateMealTemplateDraft · 必报（违规草稿拦截）', () => 
         { itemId: 101, slot: 1 },
         { itemId: 102, slot: 9 },
         { itemId: 103, slot: 3 },
-        { itemId: 104, slot: 4 },
+        { itemId: 104, slot: 5 },
       ]),
       ctx,
     );
@@ -216,7 +225,7 @@ describe('品类隔离 · 必报 / 必不报（2026-11-10）', () => {
         { itemId: 101, slot: 1 },
         { itemId: 102, slot: 2 },
         { itemId: 103, slot: 3 },
-        { itemId: 201, slot: 4 },
+        { itemId: 201, slot: 5 },
       ]),
       ctx,
     );
@@ -236,13 +245,13 @@ describe('品类隔离 · 必报 / 必不报（2026-11-10）', () => {
     expect(r.ok).toBe(true);
   });
 
-  it('必不报：纯现做菜饭类一饭四菜照常放行 —— 将来开盒饭不用改判据', () => {
+  it('必不报：纯现做菜三菜 + 主食照常放行 —— 将来开盒饭不用改判据', () => {
     const r = revalidateMealTemplateDraft(
       meal([
         { itemId: 101, slot: 1 },
         { itemId: 102, slot: 2 },
         { itemId: 103, slot: 3 },
-        { itemId: 104, slot: 4 },
+        { itemId: 104, slot: 5 },
       ]),
       ctx,
     );
@@ -260,7 +269,7 @@ describe('revalidateMealTemplateDraft · 重名检测', () => {
           { itemId: 101, slot: 1 },
           { itemId: 102, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
         '牛肉双拼',
       ),
@@ -277,7 +286,7 @@ describe('revalidateMealTemplateDraft · 重名检测', () => {
           { itemId: 101, slot: 1 },
           { itemId: 102, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
         ' 牛肉双拼 ',
       ),

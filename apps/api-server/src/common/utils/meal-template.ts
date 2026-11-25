@@ -59,7 +59,8 @@ export interface MealTemplateGenResult {
 }
 
 // 与 @abox/shared-utils SET_MEAL_COMPOSITION 同源（util 侧硬拷贝，避免引 TS 包进纯函数）
-const REQUIRED_SLOTS = [1, 2, 3, 4];
+// ⭐ 2026-11-26：必选由 [1,2,3,4] 收为 [1,2,3]，主食档 5 由「禁止」改为「可选商品项」
+const REQUIRED_SLOTS = [1, 2, 3];
 const SLOT_LABEL: Record<number, string> = {
   1: '主件',
   2: '辅品',
@@ -197,18 +198,24 @@ export function revalidateMealTemplateDraft(
   if (kind === 'meal') {
     const slots = normItems.map((p) => p.slot);
     const missing = REQUIRED_SLOTS.filter((s) => !slots.includes(s));
-    const extra = slots.filter((s) => s === STAPLE_SLOT);
+    // 允许的档位 = 必选三档 + 主食档（主食是可选的商品项，见 SET_MEAL_COMPOSITION 注释）
+    const extra = slots.filter((s) => s !== STAPLE_SLOT && !REQUIRED_SLOTS.includes(s));
     if (missing.length || extra.length) {
       const parts: string[] = [];
       if (missing.length)
         parts.push(`缺少档位 ${missing.map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`);
-      if (extra.length) parts.push('含不允许的主食档位 slot=5（米饭由集散中心统一供，不建商品项）');
+      if (extra.length)
+        parts.push(
+          `多了不允许的档位 ${[...new Set(extra)]
+            .map((s) => SLOT_LABEL[s] ?? s)
+            .join(' / ')}（菜品套餐为「三菜 + 盲盒 + 主食行」，主食请放随附档位）`,
+        );
       return {
         ok: false,
         blocked: {
           name,
           code: 'composition',
-          detail: `模板「${name}」不满足一饭四菜：${parts.join('；')}`,
+          detail: `模板「${name}」不满足三菜 + 主食结构：${parts.join('；')}`,
         },
       };
     }

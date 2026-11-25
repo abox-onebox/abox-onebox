@@ -120,19 +120,17 @@ export class MealService {
      */
     const availability = await this.availability.forBuilding(targetDate, Number(building.id));
 
-    // 快消品套餐（fmcg）：主食位展示品牌饮品——
-    //   把 slot 5 的商品名与其品牌（供应商展示名）分别填进 `rice` / `riceFrom`
-    //   （端上按商品口径展示「来自：品牌」，不再写「随附饮品/开袋即食」，2026-10-24 整改），
-    //   其余 1~4 档位进 `items` 网格。meal 饭类套餐仍走统一供米文案。
-    let items = rawItems;
-    let rice: string | null = '东北长粒香米饭（集散中心统一供米）';
-    let riceFrom: string | null = null;
-    if (setMeal?.kind === 'fmcg') {
-      const beverage = rawItems.find((i) => i.slot === 5);
-      rice = beverage ? beverage.name : null;
-      riceFrom = beverage ? beverage.supplierName : null;
-      items = rawItems.filter((i) => i.slot !== 5);
-    }
+    // 底部那一行（零食=饮品 · 菜品=米饭）：**两类套餐走同一条链路**
+    //   把 slot 5 的商品名与其品牌（供应商展示名）分别填进 `rice` / `riceFrom`，
+    //   其余档位进 `items` 网格。
+    // ⭐ 2026-11-26 用户裁定：菜品套餐与零食套餐完全同构，米饭**不得写死**——
+    //   它改为一件事实的商品（挂在随附档位），换米饭种类只需换挂的商品，
+    //   端上与接口都不用改。旧口径「集散中心统一供米、不建商品项」已作废。
+    //   ⚠️ 没有随附档位时 `rice=null`，端上 `v-if="daily.rice"` 整行不渲染（兼容无主食的历史套餐）。
+    const staple = rawItems.find((i) => i.slot === 5);
+    const rice: string | null = staple ? staple.name : null;
+    const riceFrom: string | null = staple ? staple.supplierName : null;
+    const items = rawItems.filter((i) => i.slot !== 5);
 
     return {
       mealDate: targetDate,

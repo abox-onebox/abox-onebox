@@ -104,15 +104,11 @@
             </view>
           </view>
 
-          <!-- x 盲盒：fmcg 套餐的第 4 张卡。⭐ 2026-10-24 整改（用户要求）：
+          <!-- x 盲盒：第 4 张卡（菜品 / 零食都有）。⭐ 2026-10-24 整改（用户要求）：
                盲盒是**付费**套餐内的一件（不是附赠），与餐饮套餐一样给用户「送达揭晓」的惊喜；
-               媒体区弃用 low 的 gift 字形，改用品牌级盲盒插画 -->
-          <view
-            v-if="isFmcg"
-            class="dish-card dish-card--blind"
-            hover-class="dish-card--hover"
-            @tap="openBlind"
-          >
+               媒体区弃用 low 的 gift 字形，改用品牌级盲盒插画。
+               ⭐ 2026-11-26：取消原来的 `v-if="isFmcg"` —— 菜品套餐同样带盲盒，两类套餐版式一致 -->
+          <view class="dish-card dish-card--blind" hover-class="dish-card--hover" @tap="openBlind">
             <view class="dish-card__media dish-card__media--blind">
               <text class="dish-card__mark dish-card__mark--x">x</text>
               <image class="dish-card__blind-img" :src="BLIND_BOX_IMG" mode="aspectFill" />
@@ -123,20 +119,18 @@
             </view>
           </view>
         </view>
-        <!-- 饮品行（fmcg 为品牌饮品 · 来自：品牌；meal 为米饭 · 统一供米）。
-             ⭐ 2026-10-24 整改（用户要求）：不再写「随附饮品/开袋即食」——
-             饮品是套餐内的一件商品，按商品口径展示品牌来源 -->
+        <!-- 底部那一行（零食 = 品牌饮品 · 菜品 = 米饭）。两类套餐**都**按商品口径展示：
+             名字取随附档位的商品名，来源取该商品的供应商展示名。
+             ⭐ 2026-11-26：菜品套餐的米饭不再写死「集散中心统一供米」，改为真实商品，
+                换米饭种类只需换挂的商品 ⇒ 来源行统一走「来自：X」，不再按 kind 分叉。
+             无随附档位时 `daily.rice` 为 null，整行不渲染（兼容无主食的历史套餐）。 -->
         <view v-if="daily.rice" class="dish-row">
           <view class="dish-row__ico">
             <text class="abi abi-deco-34">{{ isFmcg ? I.cup : I.rice }}</text>
           </view>
           <view class="dish-row__info">
             <text class="dish-row__name">{{ daily.rice }}</text>
-            <!-- ⭐ 与餐饮套餐「米饭行」同款结构：图标 + 名字 + 来源两行，自然填满横条。
-                 旧版 API 未下发 riceFrom 时降级为不显示来源行，避免出现「来自：」空尾巴 -->
-            <text v-if="!isFmcg || daily.riceFrom" class="dish-row__from">{{
-              isFmcg ? '来自：' + daily.riceFrom : '集散中心统一供应'
-            }}</text>
+            <text v-if="daily.riceFrom" class="dish-row__from">来自：{{ daily.riceFrom }}</text>
           </view>
         </view>
       </view>
@@ -332,24 +326,23 @@ function initial(name: string | null | undefined): string {
 }
 
 /**
- * 首页网格项类型：在 `MealItemView` 基础上补一个 fmcg 专属的 A/B/o 小标识位
+ * 首页网格项类型：在 `MealItemView` 基础上补一个 A/B/o 小标识位
  *
  * ⭐ 2026-10-24 整改（用户要求）：首页四张图须带 **A / B / o / x** 小标识。
- *   其中 A/B/o 对应每天 3 个**不同品牌**的零食（slot1-3），第 4 张 **x** 是盲盒
- *   （端上合成，不在库中建项）。饭类套餐（meal）仍走原 4 道菜、无此标识。
+ * ⭐ 2026-11-26 用户裁定：**菜品套餐与零食套餐完全同构** —— 三张真实商品卡
+ *   （A/B/o，取 slot 1~3）+ 第四张 **x** 盲盒（端上合成，不在库中建项）+ 底部一行主食。
+ *   两类套餐唯一区别只剩底部那行的图标（杯 / 碗）。
  */
 type GridItem = MealItemView & { mark?: string };
 
-/** 是否快消品（零食）套餐 —— 决定网格是否带 A/B/o/x 标识 + 第 4 张盲盒卡 */
+/** 是否快消品（零食）套餐 —— 只用于切换图标字形（杯 / 碗），**不再影响版式** */
 const isFmcg = computed(() => daily.value?.kind === 'fmcg');
 
-/** 网格展示项：fmcg 取前 3 个真实零食并补 A/B/o 标识；饭类原样返回 4 道菜 */
+/** 网格展示项：取前 3 个真实商品并补 A/B/o 标识（菜品 / 零食同一套） */
 const SLOT_MARKS = ['A', 'B', 'o'] as const;
-const gridItems = computed<GridItem[]>(() => {
-  const items = daily.value?.items ?? [];
-  if (!isFmcg.value) return items;
-  return items.slice(0, 3).map((d, i) => ({ ...d, mark: SLOT_MARKS[i] ?? '' }));
-});
+const gridItems = computed<GridItem[]>(() =>
+  (daily.value?.items ?? []).slice(0, 3).map((d, i) => ({ ...d, mark: SLOT_MARKS[i] ?? '' })),
+);
 
 /**
  * 「来自：X」→ 今日这盒 · 商家溯源

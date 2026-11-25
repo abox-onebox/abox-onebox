@@ -43,6 +43,7 @@ import {
   MealMatrixQueryDto,
   SET_MEAL_COMPOSITION_RULE,
   SET_MEAL_REQUIRED_SLOTS,
+  SET_MEAL_STAPLE_SLOT,
   SetMealItemInputDto,
   SetMealTemplateQueryDto,
   UpdateAssignmentDto,
@@ -1187,15 +1188,18 @@ export class MealAdminService {
   }
 
   /**
-   * 「一饭四菜」机械判据（M5-15 · 此前**只写在文案与种子数据里**）
+   * 「三菜 + 主食」机械判据（M5-15 · 2026-11-26 由「一饭四菜」改）
    *
    * 仅对**饭类套餐**（`kind='meal'`）生效：恰好覆盖 `SET_MEAL_REQUIRED_SLOTS`
-   * （主件 / 辅品 / 素品 / 附品）**各一道**，且**不得**出现 `slot=5`
-   * （主食米饭由集散中心统一供米，不建商品项 —— 建了会把 ¥2 重复计进成本）。
+   * （主件 / 辅品 / 素品）**各一道**，另**允许**一个 `SET_MEAL_STAPLE_SLOT`（随附 · 主食）。
    *
-   * 快消品套餐（`kind='fmcg'`，去餐化 · 2026-10-15）**跳过此判据**：泡面 / 零食 /
-   * 饮品组合不需要「一饭四菜」结构，只要 ≥1 件（由入参 `@ArrayNotEmpty` 保底）即可，
-   * 档位仅用于排序展示，不强制覆盖。
+   * ⭐ 2026-11-26 用户裁定：菜品套餐与零食套餐**完全同构**——
+   *    三张真实商品卡（A/B/o）+ 第四张 x 盲盒（端上合成，不建项）+ 底部一行主食。
+   *    因此主食从「集散中心统一供米、不建商品项」改为**一件可选的商品**，
+   *    与快消品套餐把饮品放 slot 5 走完全同一条链路 ⇒ 换米饭种类只需换挂的商品。
+   *
+   * 快消品套餐（`kind='fmcg'`，去餐化 · 2026-10-15）**跳过此判据**：档位仅用于排序展示，
+   * 不强制覆盖（只要 ≥1 件，由入参 `@ArrayNotEmpty` 保底）。
    *
    * ⚠️ 本方法必须排在「重复菜」与「商品存在性」**之后**调用
    *    （顺序契约写在 `resolvePlanAndDishes` 的注释里）。
@@ -1204,12 +1208,15 @@ export class MealAdminService {
     plan: Array<{ itemId: number; slot: number }>,
     kind: string = 'meal',
   ): void {
-    // 快消品套餐：不强制一饭四菜结构
+    // 快消品套餐：不强制结构
     if (kind === 'fmcg') return;
 
     const slots = plan.map((p) => p.slot);
     const missing = SET_MEAL_REQUIRED_SLOTS.filter((s) => !slots.includes(s));
-    const extra = slots.filter((s) => !SET_MEAL_REQUIRED_SLOTS.includes(s));
+    // 主食档是合法档位，不算「多了」；其余未声明档位一律拒绝
+    const extra = slots.filter(
+      (s) => s !== SET_MEAL_STAPLE_SLOT && !SET_MEAL_REQUIRED_SLOTS.includes(s),
+    );
     if (missing.length || extra.length) {
       const parts: string[] = [];
       if (missing.length) {
@@ -1219,7 +1226,7 @@ export class MealAdminService {
         parts.push(
           `多了不允许的档位 ${[...new Set(extra)]
             .map((s) => SLOT_LABEL[s] ?? s)
-            .join(' / ')}（主食米饭由集散中心统一供，不建商品项）`,
+            .join(' / ')}（菜品套餐为「三菜 + 盲盒 + 主食行」，主食请放随附档位）`,
         );
       }
       throw new BizException(
