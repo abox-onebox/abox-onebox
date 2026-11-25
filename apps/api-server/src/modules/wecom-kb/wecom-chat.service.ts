@@ -1578,7 +1578,13 @@ export class WecomChatService {
       templates: templates.map((t) => ({
         id: Number(t.id),
         name: t.name || `套餐#${t.id}`,
-        kind: 'meal',
+        /**
+         * ⚠️ 这里必须用模板**真实**的类型，不能写死 'meal'（2026-11-26 复查发现）。
+         *    上游 `templates` 已用 `isActiveTemplate(t, activeKinds)` 按真实 kind 过滤过，
+         *    但喂给脚本时写死 'meal'，会让 AI 把快消套餐也说成饭类，提案文案与事实不符。
+         *    未知取值回落 'meal'，与 `isActiveTemplate` 的缺省判据保持一致。
+         */
+        kind: t.kind === 'fmcg' ? 'fmcg' : 'meal',
         price: typeof t.priceFen === 'number' ? (t.priceFen / 100).toFixed(2) : '',
         usedCount: typeof t.usedCount === 'number' ? t.usedCount : 0,
         items: (t.items ?? []).map((i) => (typeof i.name === 'string' ? i.name : `#${i.itemId}`)),

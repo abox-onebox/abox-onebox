@@ -35,7 +35,7 @@ import { callLLM, extractJson } from './lib/cloud-llm.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // 与 @abox/shared-utils SET_MEAL_COMPOSITION 同源（脚本侧硬拷贝，避免引 TS 包）
-const REQUIRED_SLOTS = [1, 2, 3, 4];
+const REQUIRED_SLOTS = [1, 2, 3];
 const SLOT_LABEL = { 1: '主件', 2: '辅品', 3: '素品', 4: '附品', 5: '随附' };
 const STAPLE_SLOT = 5;
 
@@ -228,14 +228,16 @@ function validateTemplateDraft(input, rawDraft) {
     }
     if (kind === 'meal') {
       const missing = REQUIRED_SLOTS.filter((s) => !slots.includes(s));
-      const extra = slots.filter((s) => s === STAPLE_SLOT);
+      const extra = slots.filter((s) => s !== STAPLE_SLOT && !REQUIRED_SLOTS.includes(s));
       if (missing.length || extra.length) {
         const parts = [];
         if (missing.length)
           parts.push(`缺少档位 ${missing.map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`);
         if (extra.length)
-          parts.push('含不允许的主食档位 slot=5（米饭由集散中心统一供，不建商品项）');
-        dropped.push({ draft: d, why: `模板「${name}」不满足一饭四菜：${parts.join('；')}` });
+          parts.push(
+            `多了不允许的档位 ${[...new Set(extra)].map((s) => SLOT_LABEL[s] ?? s).join(' / ')}`,
+          );
+        dropped.push({ draft: d, why: `模板「${name}」不满足三菜 + 主食结构：${parts.join('；')}` });
         continue;
       }
     }
@@ -271,13 +273,13 @@ function buildSystemPrompt(input) {
     .join('\n');
   const ruleText =
     kind === 'meal'
-      ? '饭类套餐：必须恰好包含档位 1=主件、2=辅品、3=素品、4=附品 各一道（共 4 项，禁止 slot=5 主食档）。'
+      ? '饭类套餐：必须包含档位 1=主件、2=辅品、3=素品 各一道；随附档位 5 可放一件主食（米饭）商品（不配则不显示主食行）；档位 4 等其他档位一律禁止。'
       : '快消品套餐：任意档位 1–5、至少 1 项，不强制一饭四菜。';
   return `你是「ABox 一盒」的套餐模板编排助理，任务是把选品提案落成「套餐模板草稿（草稿，供人工确认入库，绝不直接改库）」。
 
 本次模板类型：${kind}
 构成规则：${ruleText}
-档位含义：1=主件 2=辅品 3=素品 4=附品 5=随附（饭类禁用 5）。
+档位含义：1=主件 2=辅品 3=素品 4=附品 5=随附（饭类把米饭等主食放 5，禁用 4）。
 
 【候选菜品库】（itemId 只能从这里选，且只要 status=在售 的；禁止编造 id，禁止选下架菜）
 ${dishLines || '（空）'}
@@ -296,22 +298,25 @@ function buildUserPrompt(input) {
   return `【选品提案原文 / 业务目标】\n${input.proposalText || '（无，暂缺）'}\n\n请据此产出 1–3 个符合构成规则的套餐模板草稿，输出严格 JSON。`;
 }
 
-/** --no-llm 确定性 stub：给饭类挑 4 个在售菜分slot 1–4；快消挑最多 3 个分slot 1–3（跑通链路用，不代表真实决策） */
+/** --no-llm 确定性 stub：给饭类挑 3 个在售菜分 slot 1–3，第 4 个（若有）放随附档 5 当主食；快消挑最多 3 个分 slot 1–3（跑通链路用，不代表真实决策） */
 function stubDraft(input) {
   const kind = input.kind === 'fmcg' ? 'fmcg' : 'meal';
   const onSale = filterDishesByKind(input.dishes, kind).filter((d) => d.status === 1);
   if (onSale.length === 0) return { drafts: [], notes: ['候选菜品库为空，stub 无法生成'] };
   if (kind === 'meal') {
-    if (onSale.length < 4)
-      return { drafts: [], notes: ['在售菜品不足 4 个，stub 无法凑齐一饭四菜'] };
-    const items = onSale.slice(0, 4).map((d, i) => ({ itemId: Number(d.id), slot: i + 1 }));
+    if (onSale.length < 3)
+      return { drafts: [], notes: ['在售菜品不足 3 个，stub 无法凑齐三菜'] };
+    // 前 3 个进必选档 1–3；第 4 个（若有）进随附档 5 当主食 —— 与线上判据一致
+    const items = onSale
+      .slice(0, 4)
+      .map((d, i) => ({ itemId: Number(d.id), slot: i < 3 ? i + 1 : STAPLE_SLOT }));
     return {
       drafts: [
         {
-          name: `AI草稿-四菜套餐(${onSale[0].name})`,
+          name: `AI草稿-三菜套餐(${onSale[0].name})`,
           kind,
           items,
-          reason: 'stub：取前 4 个在售菜',
+          reason: 'stub：前 3 个进 1–3 档，第 4 个（若有）进随附档',
         },
       ],
       notes: [],
@@ -410,7 +415,7 @@ function selftest() {
     structured: true,
   };
 
-  // 必不报：饭类一饭四菜全部合法 + 快消合法
+  // 必不报：饭类「三菜 + 主食」全部合法 + 快消合法
   const ok = validateTemplateDraft(input, {
     drafts: [
       {
@@ -420,7 +425,7 @@ function selftest() {
           { itemId: 101, slot: 1 },
           { itemId: 102, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
       },
       {
@@ -432,7 +437,7 @@ function selftest() {
   });
   check('必不报：合法饭类+合法快消全放行', ok.drafts.length === 2 && ok.dropped.length === 0);
 
-  // 必报：编造 id / 下架菜 / 缺档位(少素品) / 含主食档位5 / 重名
+  // 必报：编造 id / 下架菜 / 缺档位(少素品) / 多配附品档4 / 重名
   const bad = validateTemplateDraft(input, {
     drafts: [
       {
@@ -442,7 +447,7 @@ function selftest() {
           { itemId: 999, slot: 1 },
           { itemId: 102, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
       },
       {
@@ -452,7 +457,7 @@ function selftest() {
           { itemId: 101, slot: 1 },
           { itemId: 199, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
       },
       {
@@ -461,17 +466,17 @@ function selftest() {
         items: [
           { itemId: 101, slot: 1 },
           { itemId: 102, slot: 2 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
       },
       {
-        name: '含主食档',
+        name: '多配附品档',
         kind: 'meal',
         items: [
           { itemId: 101, slot: 1 },
           { itemId: 102, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 5 },
+          { itemId: 104, slot: 4 },
         ],
       },
       {
@@ -481,12 +486,16 @@ function selftest() {
           { itemId: 101, slot: 1 },
           { itemId: 102, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
       },
     ],
   });
   check('必报：5 条违规全剔除', bad.drafts.length === 0 && bad.dropped.length === 5);
+  check(
+    '判据按新规：多配附品档 slot=4 因「多了不允许的档位」被剔除（不是碰巧被别的原因拦下）',
+    bad.dropped.some((x) => String(x.why).includes('多了不允许的档位')),
+  );
 
   // 快消：任意档位 ≥1 件即可（slot=3 单品合法）
   const fmcgOk = validateTemplateDraft(
@@ -505,7 +514,7 @@ function selftest() {
           { itemId: 101, slot: 1 },
           { itemId: 101, slot: 2 },
           { itemId: 103, slot: 3 },
-          { itemId: 104, slot: 4 },
+          { itemId: 104, slot: 5 },
         ],
       },
     ],
@@ -548,7 +557,7 @@ function selftest() {
             { itemId: 101, slot: 1 },
             { itemId: 102, slot: 2 },
             { itemId: 103, slot: 3 },
-            { itemId: 201, slot: 4 },
+            { itemId: 201, slot: 5 },
           ],
         },
       ],

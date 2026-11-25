@@ -12,6 +12,8 @@ import type {
 import { OrderStatus } from '@abox/shared-types';
 import { LeaderStatus } from '@abox/shared-types';
 import { normalizeLabelInfo } from '../../common/utils/label-info';
+import { displayCategory } from '../../common/utils/dish-category';
+import { splitStapleRow } from '../../common/utils/staple-row';
 
 import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
@@ -127,10 +129,8 @@ export class MealService {
     //   它改为一件事实的商品（挂在随附档位），换米饭种类只需换挂的商品，
     //   端上与接口都不用改。旧口径「集散中心统一供米、不建商品项」已作废。
     //   ⚠️ 没有随附档位时 `rice=null`，端上 `v-if="daily.rice"` 整行不渲染（兼容无主食的历史套餐）。
-    const staple = rawItems.find((i) => i.slot === 5);
-    const rice: string | null = staple ? staple.name : null;
-    const riceFrom: string | null = staple ? staple.supplierName : null;
-    const items = rawItems.filter((i) => i.slot !== 5);
+    // 拆分实现收口到 `splitStapleRow`（纯函数 · 有单测）：判定只看 slot 5，不看 kind。
+    const { items, rice, riceFrom } = splitStapleRow(rawItems);
 
     return {
       mealDate: targetDate,
@@ -356,7 +356,16 @@ export class MealService {
       return {
         name: dish?.name ?? `商品 ${i.itemId}`,
         slot: i.slot,
-        category: dish?.category ?? SLOT_LABEL[i.slot] ?? null,
+        /**
+         * ⚠️ `category` 会**直接显示**在商品弹窗角标（`ab-dish-popup` 的 `dp__badge`），
+         *    卡片上那处被 A/B/o 角标挡住、不显示。所以这里下发的必须是中文。
+         *
+         * 现做菜的 `ab_item.category` 是**英文枚举**（main / half / veg / soup / staple），
+         * 直接下发会让用户看到角标写着 "main" ⇒ 统一经 `DISH_CATEGORY_LABEL` 转中文；
+         * 未知取值原样保留（宁可露出原文，也不静默吞成一个错的中文）。
+         * 快消单品 `category` 为 NULL ⇒ 回落槽位标签（主件/辅品/素品/随附），与旧口径一致。
+         */
+        category: displayCategory(dish?.category, SLOT_LABEL[i.slot] ?? null),
         imageUrl: dish?.imageUrl ?? null,
         description: dish?.description ?? null,
         labelInfo: normalizeLabelInfo(dish?.labelInfo),
