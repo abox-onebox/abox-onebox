@@ -23,6 +23,7 @@ import { OrderAvailabilityService } from '../../common/services/order-availabili
 import { UserPayeeService } from '../../common/services/user-payee.service';
 import { blindBoxView } from '../../common/utils/blind-box';
 import { maskPhone } from '../../common/utils/crypto';
+import { leaderServesBuilding } from '../../common/utils/leader-scope';
 // ⚠️ M4-3：`genRefundNo` 已随「退款单建单下沉到 `RefundService.buildRefundRow`」一并移除
 //    —— 本模块不再自己造退款单号（第二份实现必然漂移）
 import { genOrderNo } from '../../common/utils/order-no';
@@ -1807,15 +1808,38 @@ export class OrderService {
     leaderCode: string | undefined,
     user: User,
   ): Promise<TeamLeader | null> {
+    /**
+     * ⭐ 2026-11-29 追加「**团长只服务本楼**」这条硬口径（用户当面确认）
+     *
+     * 为什么必须有：`user.building_id` 与 `user.team_leader_id` 是**两个互不校验的事实** ——
+     * `AuthService.bindInvite` 的规则是「换团长不换楼」，于是完全可能出现
+     * 「楼还在 D 座、团长已是 A 座的大路」。此时排期与交付按 D 座
+     * （下单写的是 `buildingId: user.buildingId`），佣金却归 A 座团长
+     * ⇒ **货由 D 座团长送、钱进 A 座团长口袋**，而 D 座团长连这单都看不到
+     * （它不是「无归属」，是明确挂了别人）。
+     */
     if (leaderCode) {
-      return this.leaderLookup.requireActiveByCode(leaderCode);
+      const byCode = await this.leaderLookup.requireActiveByCode(leaderCode);
+      if (leaderServesBuilding(byCode.buildingId, user.buildingId)) return byCode;
+      // 显式点了不服务本楼的团长 ⇒ 明确报错，不静默改归属（用户要看得见原因）
+      throw new BizException(
+        ErrorCode.LEADER_NOT_FOUND,
+        '该团长不服务你所在的办公楼，请选择本楼的团长',
+      );
     }
 
     const own = user.teamLeaderId
       ? await this.leaderRepo.findOne({ where: { id: user.teamLeaderId } })
       : null;
-    if (own && own.status === LeaderStatus.ACTIVE) return own;
+    if (!own || own.status !== LeaderStatus.ACTIVE) return null;
 
+    if (leaderServesBuilding(own.buildingId, user.buildingId)) return own;
+
+    // 历史跨楼绑定 ⇒ 视为未绑定（落 NULL，不猜、不拦下单），留一条可追的告警
+    this.logger.warn(
+      `用户#${user.id} 绑定的团长#${own.id}（楼#${own.buildingId}）` +
+        `与用户所在楼#${user.buildingId} 不一致 ⇒ 本单按无归属处理，需用户重选本楼团长`,
+    );
     return null;
   }
 

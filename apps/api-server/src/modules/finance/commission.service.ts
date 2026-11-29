@@ -12,6 +12,7 @@ import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { UserPayeeService } from '../../common/services/user-payee.service';
 import { QueueService } from '../../common/queue/queue.service';
 import { monthRangeOf, todayBj } from '../../common/utils/time';
+import { isSelfPurchase } from '../../common/utils/leader-scope';
 import { money, round2 } from '../../common/utils/money';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { Balance, BalanceLog, Commission } from '../../database/entities/finance.entity';
@@ -472,16 +473,39 @@ export class CommissionService {
     orders: Order[],
     channel = 'FLEX_MANUAL',
     manager?: EntityManager,
-  ): Promise<{ count: number; quantity: number; amountFen: number; orderNos: string[] }> {
+  ): Promise<{
+    count: number;
+    quantity: number;
+    amountFen: number;
+    orderNos: string[];
+    /** 因「团长自购」被跳过计佣的单数（钱不记，订单照常收口） */
+    selfSkipped: number;
+  }> {
     /** ⚠️ 入账代码**只有一处**（`creditCommissions`）—— 本方法不再调用它，勿在此另写。 */
     const run = async (m: EntityManager) => {
       const rate = Number(leader.commissionRate);
+      const selfUserId = Number(leader.userId);
       let count = 0;
       let quantity = 0;
       let amountSum = 0;
+      let selfSkipped = 0;
       const orderNos: string[] = [];
 
       for (const order of orders) {
+        /**
+         * ⭐ 2026-11-29（用户口径）：**团长自购不计佣**
+         *
+         * 不加这条会怎样：团长用自己账号下单，佣金照发给自己 ⇒ 等于永久
+         * 8~12% 折扣；更糟的是晋级按月单/金额算（`promotion.audit` 读 `ab_commission`），
+         * 自购能把等级刷上去，费率再从 8% 升到 12%，越刷越划算。
+         *
+         * 只跳过「钱」，订单本身照常收口 —— 货已经送到，事实必须照记。
+         */
+        if (isSelfPurchase(order.userId, selfUserId)) {
+          selfSkipped += 1;
+          continue;
+        }
+
         const exist = await m.findOne(Commission, {
           where: { orderId: Number(order.id), type: 'normal' },
         });
@@ -530,12 +554,19 @@ export class CommissionService {
           .execute();
       }
 
+      if (selfSkipped > 0) {
+        this.logger.log(
+          `团长#${leader.id}（用户#${selfUserId}）自购 ${selfSkipped} 单：已跳过计佣（按口径不计自购）`,
+        );
+      }
+
       return {
         count,
         quantity,
         /** ⚠️ = **本次计佣金额**（非到账金额），见方法头注释 */
         amountFen: Math.round(amountSum * 100),
         orderNos,
+        selfSkipped,
       };
     };
 
