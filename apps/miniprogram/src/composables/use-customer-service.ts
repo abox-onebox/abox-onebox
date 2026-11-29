@@ -59,7 +59,7 @@ type OpenCustomerServiceChatFn = (options: OpenCustomerServiceChatOptions) => vo
 const KF_PATH_SUFFIX = '.html';
 
 /** 卡片标题里透传的身份前缀（客服看到的第一眼信息） */
-function cardTitle(orderNo?: string, userId?: number): string {
+export function cardTitle(orderNo?: string, userId?: number): string {
   const who = userId ? `用户${userId}` : '用户';
   return orderNo ? `${who} · 订单 ${orderNo}` : `${who} 的咨询`;
 }
@@ -73,6 +73,22 @@ function cardTitle(orderNo?: string, userId?: number): string {
 export function buildCardPath(orderNo?: string): string {
   const base = `/pages/order-detail/order-detail${KF_PATH_SUFFIX}`;
   return orderNo ? `${base}?orderNo=${encodeURIComponent(orderNo)}` : base;
+}
+
+/**
+ * `contact` 模式（`<button open-type="contact">`）的 `send-message-path`
+ *
+ * ⛔ **与 `buildCardPath` 口径相反，不许合并成一个函数**：
+ *   · `button` 的 `send-message-path` 是**小程序页面路径本体**（官方示例 `/pages/index/index`），
+ *     带 `.html` 用户点卡片会白屏「页面不存在」；
+ *   · `wx.openCustomerServiceChat` 的 `sendMessagePath` 反而**必须**带 `.html`。
+ *   两处都调过真机，别凭“看起来一样”把它们合成一个。
+ *
+ * 无订单号时回首页 —— 卡片上有个能点的地方，比点了报错好。
+ */
+export function buildMpPagePath(orderNo?: string): string {
+  if (!orderNo) return '/pages/index/index';
+  return `/pages/order-detail/order-detail?orderNo=${encodeURIComponent(orderNo)}`;
 }
 
 /**

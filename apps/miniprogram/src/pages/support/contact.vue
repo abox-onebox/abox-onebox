@@ -33,12 +33,24 @@
         </button>
 
         <!-- ② 小程序原生客服消息：⚠️ 只能由真实按钮触发，无法用 JS 调起 -->
+        <!--
+          ⭐ `show-message-card` 官方默认 **false** ⇒ 不显式置 true，会话右下角
+             「可能要发送的小程序」那个提示**永远不会出现**，用户也就发不出卡片。
+             这正是 2026-11-29 实测「客服里没有卡片」的直接原因。
+          ⚠️ `send-message-path` 走 `buildMpPagePath`（**不带 .html**），
+             与 `openCustomerServiceChat` 的 `sendMessagePath` 口径相反，别混用。
+          ⚠️ `send-message-img` 刻意不传：官方默认取**当前页面截图**，正好是客服页本身，
+             比硬编码一个域名图片稳（换域名/换图都不用发版）。
+        -->
         <button
           v-else-if="isContactButton"
           class="btn"
           hover-class="btn--hover"
           open-type="contact"
           :session-from="sessionFrom"
+          :show-message-card="true"
+          :send-message-title="cardTitleText"
+          :send-message-path="cardPathText"
         >
           {{ actionLabel }}
         </button>
@@ -137,7 +149,9 @@ import { CustomerServiceMode } from '@abox/shared-types';
 import { fetchSupportContact } from '@/api/support';
 import type { SupportContact } from '@/api/support';
 import {
+  buildMpPagePath,
   buildSessionFrom,
+  cardTitle,
   csActionLabel,
   openCustomerServiceChat,
 } from '@/composables/use-customer-service';
@@ -175,6 +189,9 @@ const isContactButton = computed(() => csMode.value === 'contact');
 const sessionFrom = computed(() =>
   buildSessionFrom(orderNo.value || undefined, userStore.info?.id),
 );
+/** 会话内消息卡片（`contact` 档的「可能要发送的小程序」）的标题与落地路径 */
+const cardTitleText = computed(() => cardTitle(orderNo.value || undefined, userStore.info?.id));
+const cardPathText = computed(() => buildMpPagePath(orderNo.value || undefined));
 
 /** 兜底区是否展开：`none` 档它就是主通道，其余档位只有失败后才展开 */
 const showFallback = computed(() => csMode.value === 'none' || fallbackOpen.value);
@@ -193,7 +210,8 @@ const primaryLabel = computed(() => {
 const primaryHint = computed(() => {
   if (csMode.value === 'wechat_kf')
     return '点上方按钮进入客服会话，我们会看到你的用户编号与订单信息（无需加好友）。';
-  if (csMode.value === 'contact') return '点上方按钮进入客服会话，直接说明遇到的问题即可。';
+  if (csMode.value === 'contact')
+    return '点上方按钮进入客服会话，直接说明遇到的问题即可；会话右下角可一键发送本单卡片，我们点开就能看到订单。';
   return '打开微信 → 点右上角「+」→ 添加朋友 → 粘贴搜索，即可添加客服。';
 });
 
