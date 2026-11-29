@@ -765,12 +765,24 @@ async function run() {
       `source=${before?.leader?.source} id=${before?.leader?.id}`,
     );
 
-    // 用户 1001：`team_leader_id = null` → 属「未走邀请流程、被自动挂靠」
+    // 用户 1001：`team_leader_id = null` → **不再**被自动挂靠本楼团长
+    //（⭐ 2026-11-29：`building_default` 已永久废止 —— 它把订单记给了种子假团长，
+    //  真团长查不到、佣金发不出去。现在未选就是 null，端上给「选择团长」入口。）
     const d1001 = (await call('GET', '/home/daily', { token })).body?.data;
     assert(
-      d1001?.leader?.source === 'building_default' && !!d1001?.leader?.id,
-      'M5-17 U1 `leader.source=building_default`：未绑定用户（1001）被明示自动挂靠（而非静默替他决定）',
-      `source=${d1001?.leader?.source} id=${d1001?.leader?.id} name=${d1001?.leader?.name}`,
+      d1001 && d1001.leader === null,
+      'U1 未选团长的用户 `leader` 为 null（不按楼猜人，旧的 building_default 已废止）',
+      `leader=${JSON.stringify(d1001?.leader)}`,
+    );
+    assert(
+      Array.isArray(d1001?.leaders) && d1001.leaders.length > 0,
+      'U1 同时下发本楼可选团长 `leaders[]`（首页「选择团长」候选池）',
+      `leaders=${JSON.stringify(d1001?.leaders)}`,
+    );
+    assert(
+      (d1001?.leaders ?? []).every((x) => Number.isInteger(x.id) && x.id > 0),
+      'U1 `leaders[].id` 恒为正整数（端上据此写 `PUT /me/leader`）',
+      `ids=${(d1001?.leaders ?? []).map((x) => x.id).join(',')}`,
     );
     assert(
       (d1001?.items ?? []).every((x) => Number.isInteger(x.supplierId) && x.supplierId > 0),
@@ -788,19 +800,14 @@ async function run() {
       const oracle = resolveLeaderByU6Rule(1002);
 
       assert(
-        after?.leader?.id !== 1,
-        '缺陷⑫ U1 不再把**已停职**的绑定团长当作归属（「显示 A / 钱记 B」的旧形状已修）',
-        `leader.id=${after?.leader?.id} source=${after?.leader?.source}`,
+        after?.leader === null,
+        '缺陷⑫ 绑定团长停职 ⇒ U1 `leader` 为 null，**不回落**本楼其他团长（不猜）',
+        `leader=${JSON.stringify(after?.leader)} source=${after?.leader?.source}`,
       );
       assert(
         (after?.leader?.id ?? null) === oracle,
         '缺陷⑫ 显示即归属：U1 的 `leader.id` 与**独立复算**的 U6 判据结果一致',
-        `U1=${after?.leader?.id} U6判据=${oracle}`,
-      );
-      assert(
-        after?.leader?.id === 2 && after?.leader?.source === 'building_default',
-        '缺陷⑫ 回落到**本楼（4 号楼）在任团长**（王芳 #2），并如实标注为自动挂靠',
-        `id=${after?.leader?.id} name=${after?.leader?.name} source=${after?.leader?.source}`,
+        `U1=${after?.leader?.id ?? null} U6判据=${oracle}`,
       );
     } finally {
       // 复位（断言失败也必须执行）
@@ -893,9 +900,7 @@ async function run() {
       // ---- 9c. 闸门②：有未终态订单 ----
       // 全新账号没有楼 → 先挂一栋（与第 8 段「直改库构造样本」同一手法）。
       // 不挂楼的话下单会先在「无分配/无楼」那一步就失败，测到的是别的东西。
-      const assigned = cdb
-        .prepare('UPDATE ab_user SET building_id = 1 WHERE id = ?')
-        .run(fId);
+      const assigned = cdb.prepare('UPDATE ab_user SET building_id = 1 WHERE id = ?').run(fId);
       assert(
         assigned.changes === 1,
         'U19 构造样本：给干净账号挂楼（`building_id = 1`）',
@@ -1265,8 +1270,9 @@ function mealDateYMD(dateStr, days) {
  * ⚠️ 判据必须与 `apps/api-server/src/modules/order/order.service.ts` 的 `resolveLeader`
  *    同步：那边改规则，这里要一起改，否则会造出**第三份**判据。
  *
- * ⚠️ 排序刻意定死 `ORDER BY id ASC`，对齐服务端的 `order: { id: 'ASC' }` ——
- *    随机取一位在任团长会让「显示 == 归属」在有多位团长的楼上偶发假红。
+ * ⚠️ 2026-11-29：原第二条「否则取本楼 id 最小的在任团长」**已删除**
+ *    （服务端也删了 —— 生产实测把订单记给了种子假团长）。现在「没有有效绑定」
+ *    就是 `null`，没有兜底可复刻。别再往这里加「按楼挑一个」。
  */
 function resolveLeaderByU6Rule(userId) {
   const db = openFixtureDb();
@@ -1274,25 +1280,18 @@ function resolveLeaderByU6Rule(userId) {
     const u = db
       .prepare('SELECT building_id, team_leader_id FROM ab_user WHERE id = ?')
       .get(userId);
-    if (!u) return null;
+    if (!u || !u.team_leader_id) return null;
 
     // ① 绑定的团长**在职**才用（这正是 U1 此前漏掉的那一步）
-    if (u.team_leader_id) {
-      const own = db
-        .prepare('SELECT id, status FROM ab_team_leader WHERE id = ?')
-        .get(u.team_leader_id);
-      if (own && Number(own.status) === 1) return Number(own.id);
-    }
-    // ② 否则回落到本楼 id 最小的在任团长
-    if (u.building_id) {
-      const fb = db
-        .prepare(
-          'SELECT id FROM ab_team_leader WHERE building_id = ? AND status = 1 ORDER BY id ASC LIMIT 1',
-        )
-        .get(u.building_id);
-      if (fb) return Number(fb.id);
-    }
-    return null;
+    const own = db
+      .prepare('SELECT id, status, building_id FROM ab_team_leader WHERE id = ?')
+      .get(u.team_leader_id);
+    if (!own || Number(own.status) !== 1) return null;
+
+    // ② 团长只服务本楼：跨楼绑定视为未绑定（2026-11-29 口径）
+    if (u.building_id && Number(own.building_id) !== Number(u.building_id)) return null;
+
+    return Number(own.id);
   } finally {
     db.close();
   }

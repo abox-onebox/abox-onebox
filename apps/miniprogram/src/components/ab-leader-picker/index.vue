@@ -1,0 +1,327 @@
+<template>
+  <view v-if="rendered" class="lp">
+    <view class="lp__mask" :style="maskStyle" @tap="close" />
+
+    <view class="lp__sheet" :style="sheetStyle">
+      <view class="lp__head">
+        <view class="lp__head-main">
+          <text class="lp__title">选择团长</text>
+          <text v-if="buildingName" class="lp__sub">{{ buildingName }}</text>
+        </view>
+        <text class="lp__close" @tap="close">关闭</text>
+      </view>
+
+      <!-- 有候选：逐个可选；当前跟随的那位打「当前」标 -->
+      <scroll-view v-if="leaders.length" class="lp__list" scroll-y :show-scrollbar="false">
+        <view
+          v-for="l in leaders"
+          :key="l.id"
+          class="lp__item"
+          :class="{ 'lp__item--current': l.id === currentId }"
+          hover-class="lp__item--hover"
+          @tap="onPick(l.id)"
+        >
+          <view class="lp__avatar">
+            <text class="lp__avatar-letter">{{ initial(l.name) }}</text>
+          </view>
+          <view class="lp__body">
+            <text class="lp__name">{{ l.name || '本楼团长' }}</text>
+            <text class="lp__meta"> {{ l.level ? `${levelLabel(l.level)} · ` : '' }}团长 </text>
+          </view>
+          <text v-if="l.id === currentId" class="lp__tag">当前</text>
+          <text v-else class="lp__go">选择</text>
+        </view>
+      </scroll-view>
+
+      <!-- 空态：本楼无在职团长（正常业务状态，不是错误） -->
+      <view v-else class="lp__empty">
+        <text class="lp__empty-text">本楼暂无可选团长</text>
+        <text class="lp__empty-sub">开团后由平台统一安排配送；你也可以申请成为本楼团长。</text>
+      </view>
+
+      <!-- 佣金归属说明：这是钱的事，必须在选中之前说清楚 -->
+      <view class="lp__foot">
+        <text class="lp__foot-text">
+          团长只服务本楼。你选择的团长将负责本楼配送，之后下单的佣金归 TA；已成交订单的归属不变。
+        </text>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+/**
+ * leader-picker —— 首页「选择 / 更换跟随团长」底部弹层（2026-11-29 新增）
+ *
+ * ## 为什么要有「选」，而不是系统替他挑
+ *
+ * 旧实现里未绑定用户的订单会被**按楼取 id 最小的在职团长**兜底归属。
+ * 生产实测后果：订单挂给了种子假团长，真团长查不到、佣金发不出去。
+ * 归属只能由用户自己决定 —— 扫邀请码，或在这里点一位。
+ *
+ * ## 候选池从哪来
+ *
+ * 由父组件传入，数据来自 `GET /home/daily` 的 `leaders[]`（本楼在职团长全量）。
+ * 本组件**不自己请求、也不自己过滤**：候选与写侧校验（`PUT /me/leader`）必须
+ * 同源，否则会出现「列表里有他、点了报错」。
+ *
+ * ## 文案纪律
+ *
+ * 不用「出餐 / 取餐 / 自提」；这里是「配送」与「工位」。
+ * 佣金归属必须在**选中之前**说明（`lp__foot`），不是选完再解释。
+ */
+import type { HomeLeaderBrief } from '@abox/shared-types';
+import { computed, nextTick, ref, watch } from 'vue';
+
+const props = defineProps<{
+  /** 是否可见 */
+  visible: boolean;
+  /** 本楼在职团长（来自 `daily.leaders`） */
+  leaders: HomeLeaderBrief[];
+  /** 当前跟随的团长 id（无绑定为 null） */
+  currentId: number | null;
+  /** 楼名（弹层副标题，可空） */
+  buildingName?: string | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'close'): void;
+  (e: 'pick', leaderId: number): void;
+}>();
+
+/** 团长等级 → 中文（与团长端 `LEADER_LEVEL_META` 保持同一套词，未收录的原样显示） */
+const LEVEL_TEXT: Record<string, string> = {
+  trainee: '实习团长',
+  junior: '初级团长',
+  senior: '高级团长',
+  director: '总监',
+};
+
+function levelLabel(level: string): string {
+  return LEVEL_TEXT[level] ?? level;
+}
+
+function initial(name: string | null): string {
+  return (name?.trim().charAt(0) ?? '').toUpperCase() || '团';
+}
+
+// ---- 进出动画（与 ab-dish-popup 同一手感：挂载未激活 → 下一帧激活） ----
+const rendered = ref(false);
+const active = ref(false);
+
+watch(
+  () => props.visible,
+  (v) => {
+    if (v) {
+      rendered.value = true;
+      nextTick(() => {
+        setTimeout(() => {
+          active.value = true;
+        }, 20);
+      });
+    } else if (rendered.value) {
+      active.value = false;
+      setTimeout(() => {
+        rendered.value = false;
+      }, 260);
+    }
+  },
+);
+
+const sheetStyle = computed(() => ({
+  transform: active.value ? 'translateY(0)' : 'translateY(100%)',
+  transition: 'transform .26s ease',
+}));
+
+const maskStyle = computed(() => ({
+  opacity: active.value ? 0.5 : 0,
+  transition: 'opacity .26s ease',
+}));
+
+function close(): void {
+  emit('close');
+}
+
+function onPick(leaderId: number): void {
+  // 选当前那位：只关闭，不产生一次无意义的写请求
+  if (leaderId === props.currentId) {
+    close();
+    return;
+  }
+  emit('pick', leaderId);
+}
+</script>
+
+<style lang="scss" scoped>
+.lp {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 210;
+}
+
+.lp__mask {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: #000000;
+}
+
+.lp__sheet {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 78vh;
+  padding-bottom: env(safe-area-inset-bottom);
+  background: $c-surface;
+  border-radius: 36rpx 36rpx 0 0;
+  box-shadow: 0 -16rpx 48rpx rgba(110, 84, 53, 0.28);
+  will-change: transform;
+}
+
+.lp__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: $space-4 $space-4 $space-2;
+}
+
+.lp__head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+}
+
+.lp__title {
+  font-size: $fs-h2;
+  font-weight: bold;
+  color: $c-text;
+}
+
+.lp__sub {
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.lp__close {
+  padding: 8rpx 4rpx 8rpx 24rpx;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.lp__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 52vh;
+}
+
+.lp__item {
+  display: flex;
+  align-items: center;
+  gap: $space-3;
+  margin: 0 $space-4 $space-2;
+  padding: $space-3;
+  background: $c-surface-2;
+  border: 1rpx solid $c-border;
+  border-radius: $radius-md;
+
+  &--current {
+    background: $c-gold-bg;
+    border-color: $c-gold-bd;
+  }
+
+  &--hover {
+    opacity: 0.86;
+  }
+}
+
+.lp__avatar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 76rpx;
+  height: 76rpx;
+  background: $c-gold-deep;
+  border-radius: 999rpx;
+}
+
+.lp__avatar-letter {
+  font-size: $fs-h2;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.lp__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4rpx;
+  min-width: 0;
+}
+
+.lp__name {
+  font-size: $fs-body;
+  font-weight: bold;
+  color: $c-text;
+}
+
+.lp__meta {
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.lp__tag {
+  flex: none;
+  padding: 4rpx 16rpx;
+  font-size: $fs-micro;
+  color: $c-gold-fg;
+  background: #ffffff;
+  border: 1rpx solid $c-gold-bd;
+  border-radius: $radius-pill;
+}
+
+.lp__go {
+  flex: none;
+  font-size: $fs-caption;
+  color: $c-gold-fg;
+}
+
+.lp__empty {
+  display: flex;
+  flex-direction: column;
+  gap: $space-1;
+  padding: $space-5 $space-4;
+  text-align: center;
+}
+
+.lp__empty-text {
+  font-size: $fs-body;
+  font-weight: bold;
+  color: $c-text;
+}
+
+.lp__empty-sub {
+  font-size: $fs-caption;
+  line-height: 1.6;
+  color: $c-text-weak;
+}
+
+.lp__foot {
+  padding: $space-3 $space-4 calc(#{$space-4} + 8rpx);
+  border-top: 1rpx solid $c-border;
+}
+
+.lp__foot-text {
+  font-size: $fs-caption;
+  line-height: 1.7;
+  color: $c-text-weak;
+}
+</style>

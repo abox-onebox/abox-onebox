@@ -10,6 +10,7 @@ import { buildUserReferralCode } from '../team-leader/share.service';
 import { UserBalanceLogQueryDto } from './dto/user-balance.dto';
 import { UserCancelDto } from './dto/user-cancel.dto';
 import { BindBuildingDto } from './dto/user-building.dto';
+import { BindLeaderDto } from './dto/user-leader.dto';
 import { UserService } from './user.service';
 
 /**
@@ -175,15 +176,48 @@ export class UserController {
    */
   @Put('building')
   @ApiOperation({
-    summary: 'U-B2 自助绑定 / 更换办公楼（换楼即按新楼重算跟随团长）',
+    summary: 'U-B2 自助绑定 / 更换办公楼（换楼即解除跟随团长）',
     description:
       '只接受营业中（`status = 1`）的楼；在职团长调用会被拒（换服务楼需运营审核，走客服）。\n\n' +
-      '换楼会**清空 `team_leader_id`**，随后由 `MealService.resolveLeader` ' +
-      '按新楼重新匹配在任团长 —— 否则会出现「在新楼下单、佣金记给旧楼团长」且不报错。\n\n' +
+      '⚠️ 换楼会**清空 `team_leader_id`**，且**不会自动挂到新楼任何团长** —— ' +
+      '团长只服务本楼，系统不替用户挑人。用户需在首页「选择团长」重新选（`PUT /me/leader`）。\n\n' +
       '重复提交同一栋楼返回 `changed=false`，不写库，也不是错误。',
   })
   bindBuilding(@CurrentUser() user: JwtPayload, @Body() dto: BindBuildingDto) {
     return this.userService.bindBuilding(user.sub, dto);
+  }
+
+  /**
+   * U-B3 · 选择 / 更换跟随团长（`PUT /me/leader`）· 2026-11-29 新增
+   *
+   * ## 补的是哪个洞
+   *
+   * 在此之前「跟哪个团长」只能靠扫邀请码。没扫码的人由服务端**按楼取 id 最小的
+   * 在职团长**兜底 —— 生产实测把订单挂给了种子假团长 #1，真团长查不到、佣金发不出。
+   * 本端点把归属权交回用户：首页「选择团长」弹层列出本楼全部在职团长，选中即写绑定。
+   *
+   * ## 校验（与候选池同源）
+   *
+   * 存在且在职 / 非本人 / 同楼 / 用户已有楼 —— 判据在 `common/utils/leader-scope.ts`
+   * 的 `checkFollowTarget`，**只有这一份**；候选列表 `MealService.listBuildingLeaders`
+   * 用同一组条件，避免「列表里有、选了报错」。
+   *
+   * ## ⚠️ 幂等与「不动楼」
+   *
+   * 重复选同一位 → `changed=false`，不写库、不报错。
+   * 本端点**不改** `building_id`：选团长不改变你在哪栋楼吃饭，换楼只有 `PUT /me/building`。
+   */
+  @Put('leader')
+  @ApiOperation({
+    summary: 'U-B3 选择 / 更换跟随团长（仅限本楼在职团长）',
+    description:
+      '入参 `leaderId` 取自 `GET /home/daily` 的 `leaders[]`（本楼在职团长）。\n\n' +
+      '拒绝场景：团长已停职（30007）、跨楼（30007）、选自己（10003）、' +
+      '尚未选楼（10001，请先 `PUT /me/building`）。\n\n' +
+      '只影响**之后**的下单佣金归属，已成交订单不变。',
+  })
+  bindLeader(@CurrentUser() user: JwtPayload, @Body() dto: BindLeaderDto) {
+    return this.userService.bindLeader(user.sub, dto);
   }
 
   /**

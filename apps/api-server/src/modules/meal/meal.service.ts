@@ -5,13 +5,14 @@ import { In, Not, Repository } from 'typeorm';
 import type {
   HomeDailyResult,
   HomeHistoryItem,
+  HomeLeaderBrief,
   HomeLeaderInfo,
-  HomeLeaderSource,
   MealItemView,
 } from '@abox/shared-types';
 import { OrderStatus } from '@abox/shared-types';
 import { LeaderStatus } from '@abox/shared-types';
 import { normalizeLabelInfo } from '../../common/utils/label-info';
+import { leaderServesBuilding } from '../../common/utils/leader-scope';
 import { displayCategory } from '../../common/utils/dish-category';
 import { splitStapleRow } from '../../common/utils/staple-row';
 
@@ -92,7 +93,7 @@ export class MealService {
       throw new BizException(ErrorCode.MEAL_NOT_PUBLISHED, `${targetDate} 该办公楼未开团`);
     }
 
-    const [setMeal, rawItems, leader, existingOrders] = await Promise.all([
+    const [setMeal, rawItems, leader, existingOrders, leaders] = await Promise.all([
       this.setMealRepo.findOne({ where: { id: assignment.setMealId } }),
       this.itemsOfSetMeal(assignment.setMealId),
       this.resolveLeader(userId),
@@ -105,6 +106,17 @@ export class MealService {
         where: { userId, mealDate: targetDate, status: Not(OrderStatus.CANCELLED) },
         order: { id: 'DESC' },
       }),
+      /**
+       * ⭐ 2026-11-29：「本楼有哪些团长可选」随首页一次下发。
+       *
+       * 为什么不另开一个 `GET /leader/choices`：首页首屏多一次往返，而这份数据
+       * 与 `daily` 的其余字段同源同生命周期（都依赖 `building.id`）。用户点开弹层时
+       * 手上已经有列表，不必等请求。
+       *
+       * ⚠️ 与 `resolveLeader` **同用一份口径**（在职 + 同楼），否则会出现
+       *    「列表里有他、选了却报错」这种自相矛盾。
+       */
+      this.listBuildingLeaders(Number(building.id)),
     ]);
 
     /**
@@ -154,6 +166,7 @@ export class MealService {
       existingOrderCount: existingOrders.length,
       existingQuantity: existingOrders.reduce((n, o) => n + (o.quantity || 0), 0),
       leader,
+      leaders,
     };
   }
 
@@ -284,55 +297,64 @@ export class MealService {
   }
 
   /**
-   * 当前用户跟随的团长（U1 `leader` 出参）+ **归属来源**
+   * 当前用户跟随的团长（U1 `leader` 出参）
    *
    * ## ⚠️ 本方法必须与 `OrderService.resolveLeader` 同判据（缺陷 ⑫ · M5-17 收口）
    *
-   * 两处都回答「这一单佣金归谁」，但此前判据不同：
-   *   · `OrderService.resolveLeader`（**真的决定钱**）：`user.team_leader_id` 指向的团长
-   *     必须 `status === ACTIVE` 才用，否则回落到本楼在任团长；
-   *   · 本方法（**只决定显示**）：只取 `team_leader_id` 指向的行 —— **不看在职与否**。
+   * 两处都回答「这一单佣金归谁」，判据此前不同（一侧在职才用、一侧不看在职），
+   * 于是「团长停职 → 用户未重绑」时首页显示 A、下单却记 B 的佣金。
    *
-   * 于是「总监停职 → 用户未重绑」这个组合下，首页显示停职的 A，下单却记 B 的佣金。
-   * 根因是 D22「停职」只改 `ab_team_leader.status`，**不清 `ab_user.team_leader_id`**
-   * （正确 —— 复职后绑定关系应当还在），所以「绑定行」与「有效归属」本来就可能不是同一个。
+   * ## ⭐ 2026-11-29 彻底去掉「按楼猜一个」的兜底
    *
-   * 收口方式不是让两边各写一遍同样的三行，而是**让显示侧照抄交易侧的顺序**：
-   * ① 绑定且在职 → 用；② 否则本楼 id 最小且在职 → 用；③ 都没有 → null。
-   * 并额外下发 `source` 让端上把「你的邀请团长」与「本楼自动挂靠」说清楚。
+   * 旧实现第三条分支：未绑定就取本楼「id 最小」的在职团长并标 `building_default`。
+   * 这条兜底造成的真实故障（生产实测）：合作伙伴没绑定时下单，订单被静默记给
+   * **种子假团长 #1**；真团长在「本楼订单」里查不到，佣金记给一个提不了现的人。
+   *
+   * 现在的语义**只有一条**：
+   *   ① `team_leader_id` 指向在职且**服务本楼**的团长 → 用他（`source='bound'`）；
+   *   ② 其余一律 `null` —— 不猜、不兜底。
+   *
+   * 未绑定时端上展示「选择团长」入口，候选池由 `listBuildingLeaders` 给出，
+   * 与 `PUT /me/leader` 的校验用同一份口径（同楼 + 在职 + 非本人）。
+   *
+   * ⚠️ 历史绑定若跨楼（`auth.service` 的「换团长不换楼」遗留），这里按未绑定处理 ——
+   *    与 `OrderService.resolveLeader` 完全一致，避免出现「首页说跟随他、下单却不归他」。
    */
   private async resolveLeader(userId: number): Promise<HomeLeaderInfo | null> {
     const user = await this.userRepo.findOne({ where: { id: userId } });
-    if (!user) return null;
+    if (!user || !user.teamLeaderId) return null;
 
-    let leader: TeamLeader | null = null;
-    let source: HomeLeaderSource = 'building_default';
+    const own = await this.leaderRepo.findOne({ where: { id: user.teamLeaderId } });
+    if (!own || own.status !== LeaderStatus.ACTIVE) return null;
+    if (!leaderServesBuilding(own.buildingId, user.buildingId)) return null;
 
-    if (user.teamLeaderId) {
-      const own = await this.leaderRepo.findOne({ where: { id: user.teamLeaderId } });
-      if (own && own.status === LeaderStatus.ACTIVE) {
-        leader = own;
-        source = 'bound';
-      }
-    }
-
-    if (!leader && user.buildingId) {
-      leader = await this.leaderRepo.findOne({
-        where: { buildingId: user.buildingId, status: LeaderStatus.ACTIVE },
-        order: { id: 'ASC' },
-      });
-      source = 'building_default';
-    }
-    if (!leader) return null;
-
-    const building = await this.buildingRepo.findOne({ where: { id: leader.buildingId } });
+    const building = await this.buildingRepo.findOne({ where: { id: own.buildingId } });
     return {
-      id: leader.id,
-      name: leader.realName ?? null,
+      id: own.id,
+      name: own.realName ?? null,
       building: building?.name ?? null,
       floor: null,
-      source,
+      source: 'bound',
     };
+  }
+
+  /**
+   * 本楼在职团长全量（U1 `leaders` 出参 · 首页「选择团长」候选池）
+   *
+   * 排序按 `id ASC` 只为稳定（同一人两次刷新不会跳位），**不表达任何优先级** ——
+   * 旧的「id 最小即默认团长」正是把排序当成了业务规则，那是个错误。
+   */
+  private async listBuildingLeaders(buildingId: number): Promise<HomeLeaderBrief[]> {
+    if (!buildingId) return [];
+    const rows = await this.leaderRepo.find({
+      where: { buildingId, status: LeaderStatus.ACTIVE },
+      order: { id: 'ASC' },
+    });
+    return rows.map((l) => ({
+      id: Number(l.id),
+      name: l.realName ?? null,
+      level: (l.level as string | null) ?? null,
+    }));
   }
 
   /** 套餐商品视图（含供应商展示名与 id，不含任何价格/分账字段 —— C8） */

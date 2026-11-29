@@ -44,3 +44,31 @@ export function isSelfPurchase(
   if (!orderUserId || !leaderUserId) return false;
   return Number(orderUserId) === Number(leaderUserId);
 }
+
+/**
+ * 「这个用户能不能把某位团长设为跟随团长」——首页「选择团长」与 `PUT /me/leader` 共用
+ *
+ * 为什么必须是一条**集中**的判据：候选列表由 `MealService.listBuildingLeaders` 给出，
+ * 写绑定由 `UserService.bindLeader` 执行。若两边各写一遍过滤条件，一定会漂移成
+ * 「列表里有他、点了却报错」或者更糟的反向——「列表里没他、直接调接口却能绑上」。
+ *
+ * @returns `null` = 可以绑；否则为拒绝原因（调用方按原因给不同文案）
+ *
+ * 拒绝原因：
+ *  · `self`            —— 团长不能跟随自己（否则等于给自己计佣，与 `isSelfPurchase` 同源）
+ *  · `no_building`     —— 用户还没选办公楼，谈不上「本楼团长」
+ *  · `cross_building`  —— 跨楼（团长只服务本楼，见 `leaderServesBuilding`）
+ */
+export function checkFollowTarget(args: {
+  userId: number | null | undefined;
+  userBuildingId: number | null | undefined;
+  leaderUserId: number | null | undefined;
+  leaderBuildingId: number | null | undefined;
+}): 'self' | 'no_building' | 'cross_building' | null {
+  const { userId, userBuildingId, leaderUserId, leaderBuildingId } = args;
+  if (!userId || !leaderUserId) return null;
+  if (Number(userId) === Number(leaderUserId)) return 'self';
+  if (!userBuildingId) return 'no_building';
+  if (!leaderServesBuilding(leaderBuildingId, userBuildingId)) return 'cross_building';
+  return null;
+}

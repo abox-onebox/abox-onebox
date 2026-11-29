@@ -23,9 +23,7 @@
         <view class="bld__main">
           <text class="bld__name">{{ b.name }}</text>
           <text class="bld__addr">{{ b.address }}</text>
-          <text class="bld__leader">
-            {{ b.leaderName ? `该楼团长：${b.leaderName}` : '该楼暂无在职团长' }}
-          </text>
+          <text class="bld__leader">{{ leaderText(b) }}</text>
         </view>
         <text v-if="b.id === currentId" class="bld__tag">当前</text>
         <text v-else class="ab-icon-arrow"
@@ -62,16 +60,18 @@
  * 真实原因（未绑定办公楼）被首页 `emptyText` 的兜底文案吞掉，且**没有任何自助出口**。
  * 本页 + 首页空态的「选择办公楼」按钮把这条链路补成闭环。
  *
- * ## ⭐ 换楼后不回带团长，交给 A2
+ * ## ⭐ 换楼后不回带团长，交给首页「选择团长」
  *
- * `PUT /me/building` 的出参**刻意不含团长信息**（换楼会清空 `team_leader_id`，
- * 归属由服务端按新楼重算）。故本页成功后只 `navigateBack()` ——
- * 上一页的 `onShow` 会重新拉 `/home/daily` 与 A2，显示自然就是最新的。
+ * `PUT /me/building` 的出参**刻意不含团长信息**，而且换楼会**清空** `team_leader_id`
+ * —— 团长只服务本楼，系统**不会**自动把人挂到新楼的任何团长名下（旧注释写的
+ * 「按新楼重算归属」是早已不存在的逻辑，2026-11-29 订正）。故本页成功后只
+ * `navigateBack()` —— 上一页的 `onShow` 会重新拉 `/home/daily`，那里会显示
+ * 「尚未选择团长」的入口，用户点一下就能选。
  * 端上在此另算一份 leaderName 就是第二份归属判据（M5-17 缺陷 ⑫ 的形状）。
  *
  * ## ⚠️ 列表里必须显示「该楼有没有团长」
  *
- * 用户选楼的真正目的是「跟着谁取货」，只有楼名他判断不了。
+ * 用户选楼的真正目的是「这栋楼有没有人能接单」，只有楼名他判断不了。
  * 且「暂无在职团长」的楼即便绑了也是未开团 —— 提前讲清楚，
  * 好过让用户绑完才发现还是下不了单。
  */
@@ -100,6 +100,20 @@ const submitting = ref(false);
 const currentId = ref<number | null>(null);
 const currentName = ref<string | null>(null);
 const currentLeader = ref<string | null>(null);
+
+/**
+ * 楼栋列表里那行「团长」说明
+ *
+ * ⚠️ 多团长时**不能只报一个人名** —— 那会让人以为「选了这栋就跟了他」。
+ *    而且 2026-11-29 起 **选楼不产生任何团长归属**：归属要到首页「选择团长」里
+ *    由用户自己定（`PUT /me/leader`）。这里只回答「这栋楼有没有人能接单」。
+ */
+function leaderText(b: BuildingOptionItem): string {
+  const n = b.leaderCount ?? 0;
+  if (n <= 0) return '该楼暂无在职团长';
+  if (n === 1) return `该楼团长：${b.leaderName ?? '1 位'}`;
+  return `该楼 ${n} 位团长可选（如 ${b.leaderName ?? '—'}）`;
+}
 
 async function loadMe(): Promise<void> {
   try {

@@ -14,8 +14,15 @@ export interface BuildingOption {
   address: string;
   /** 行政区（可能为空 —— 运营未录） */
   district: string | null;
-  /** 该楼在任团长姓名；`null` = 暂无在职团长 */
+  /**
+   * 该楼在任团长的**一位**姓名（按 `id ASC` 取第一个，仅用于列表观感）
+   *
+   * ⚠️ 它**不代表「选这栋就归他」** —— 归属由用户在首页自己的「选择团长」里定。
+   *    多团长时端上必须结合 `leaderCount` 显示成「3 位团长」，只说一个人名会误导。
+   */
   leaderName: string | null;
+  /** 该楼在职团长人数（0 = 无团长，此楼不会出现在列表里） */
+  leaderCount: number;
 }
 
 /**
@@ -83,32 +90,40 @@ export class BuildingService {
       : [];
 
     const leaderOf = new Map<number, string>();
+    const countOf = new Map<number, number>();
     for (const l of leaders) {
       const key = Number(l.buildingId);
       if (!leaderOf.has(key)) leaderOf.set(key, l.realName);
+      countOf.set(key, (countOf.get(key) ?? 0) + 1);
     }
 
     return {
       // ⭐ 2026-11-11 提审前收口（P0-5）：只开放「有在职团长」的楼。
-      //    `canOrder` 只判排期不判团长，而 `OrderService.resolveLeader` 无团长即抛 30007；
-      //    两套判据不同源时，展示无团长楼等于把用户引到必失败的「立即预订」按钮上。
+      //    `canOrder` 只判排期不判团长，无团长楼里的用户点「立即预订」必失败；
+      //    展示无团长楼等于把用户引到一个必然失败的按钮上。
       //    修复方向由祝总拍板为「只开放有团长的 4 栋」，绑楼口 `bindBuilding` 同步校验。
+      //
+      // ⚠️ 2026-11-29 订正一处**曾经写在这里的假话**：注释原文说选楼后
+      //    「系统按楼匹配团长」，那正是被删掉的猜测逻辑。现在选楼**不产生**任何
+      //    团长归属，归属只能由用户在首页「选择团长」里自己定。
       list: rows
-        .filter((b) => leaderOf.has(Number(b.id)))
+        .filter((b) => countOf.has(Number(b.id)))
         .map((b) => ({
           id: Number(b.id),
           name: b.name,
           address: b.address,
           district: b.district ?? null,
           leaderName: leaderOf.get(Number(b.id)) ?? null,
+          leaderCount: countOf.get(Number(b.id)) ?? 0,
         })),
       /**
        * 口径说明由**服务端下发**（端上不复制一份文案）
        *
-       * 必须讲清两件事：① 换楼会换团长（佣金归属随楼变）；
-       * ② 楼栋是「选」而不是「定位」（App 不读定位，L9 口径）。
+       * 必须讲清三件事：① 楼栋是「选」而不是「定位」（App 不读定位，L9 口径）；
+       * ② 选楼只决定「能不能下单 / 由谁配送」，**不决定佣金归谁**；
+       * ③ 佣金归属由首页「选择团长」自己定 —— 不说的话，用户会以为选了楼就自动跟了某个人。
        */
-      note: '选择你上班的办公楼即可下单（系统按楼匹配团长与次日套餐）。App 不读取定位。',
+      note: '选择你上班的办公楼即可下单（系统按楼匹配次日套餐与配送团长）。App 不读取定位。佣金归属以你在首页选择的团长为准。',
     };
   }
 }

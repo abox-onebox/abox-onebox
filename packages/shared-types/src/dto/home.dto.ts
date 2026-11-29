@@ -43,25 +43,40 @@ export interface MealItemView {
 /**
  * 团长归属的**来源**（U1 出参 `leader.source`）
  *
- * 用户可能从未走过邀请链接 —— 此时系统按「本楼在任团长」自动挂靠，
- * 下单佣金也归那位团长。**这件事必须说出来**：佣金归属是钱的事，
- * 让用户以为「我没跟谁」而实际上有人在收他的佣金，是比不显示更糟的沉默。
+ * ⚠️ 2026-11-29 收窄：原有两个值，`building_default`（未绑定 → 自动挂靠本楼
+ *    「id 最小」的在职团长）**已永久废止**。它造成的真实故障：合作伙伴没绑定时下单，
+ *    订单被静默记给种子假团长 #1，真团长在「本楼订单」里查不到，佣金记给一个提不了现的人。
+ *    「某栋楼里 id 最小」在任何业务口径下都不是「这单该归谁」。
+ *
+ * 现在的规则：**归属只能由用户自己决定**（扫邀请码，或首页选团长），
+ *    未绑定就是 `leader === null`，不猜、不兜底、不拦下单。
+ *    只保留一个值是为了让端上不必区分两种来源，也防止旧值被重新写回。
  */
-export type HomeLeaderSource =
-  /** 经团长邀请链接绑定（`ab_user.team_leader_id` 指向的在任团长） */
-  | 'bound'
-  /** 未绑定 → 自动挂靠本楼在任团长（`ab_team_leader` 中该楼 id 最小且在职者） */
-  | 'building_default';
+export type HomeLeaderSource = 'bound';
 
-/** 跟随团长信息（U1 出参 leader） */
+/** 跟随团长信息（U1 出参 `leader`；**为 null 表示用户还没选团长**） */
 export interface HomeLeaderInfo {
   id: number;
   name: string | null;
   building: string | null;
   /** 取餐点（楼名 + 楼层说明由后台配置） */
   floor: string | null;
-  /** 归属来源：端上据此区分「你的邀请团长」与「本楼自动挂靠」 */
+  /** 归属来源（当前恒为 `bound`，见 `HomeLeaderSource`） */
   source: HomeLeaderSource;
+}
+
+/**
+ * 本楼可选的团长（U1 出参 `leaders[]`）
+ *
+ * 首页「选择团长」弹层的候选池：**只含该用户所在楼、在职**的团长。
+ * 端上不自己拼这个列表 —— 那会让「谁能被选」出现第二份判据，
+ * 而服务端 `PUT /me/leader` 用的是同一份口径（在职 + 同楼 + 非本人）。
+ */
+export interface HomeLeaderBrief {
+  id: number;
+  name: string | null;
+  /** 团长等级（`junior` / `senior` / …），端上按需展示，可为 null */
+  level: string | null;
 }
 
 /** U1 明日套餐 */
@@ -113,7 +128,15 @@ export interface HomeDailyResult {
   existingOrderCount: number;
   /** 该用户在该出餐日**已订总份数**（各未取消订单份数之和） */
   existingQuantity: number;
+  /** 用户当前跟随的团长；`null` = 还没选（此时下单不会计佣，订单进本楼「未归属」池） */
   leader: HomeLeaderInfo | null;
+  /**
+   * 本楼在职团长全量（首页「选择团长」弹层的候选池）
+   *
+   * ⚠️ 与 `leader` 的关系：`leader` 是「选中的那个」，本字段是「能选的都有谁」。
+   *    用户没选楼或楼里无团长时为 `[]`；此时端上不展示选择入口。
+   */
+  leaders: HomeLeaderBrief[];
 }
 
 /** U2 历史套餐归档项 */

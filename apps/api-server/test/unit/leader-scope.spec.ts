@@ -1,4 +1,8 @@
-import { isSelfPurchase, leaderServesBuilding } from '../../src/common/utils/leader-scope';
+import {
+  checkFollowTarget,
+  isSelfPurchase,
+  leaderServesBuilding,
+} from '../../src/common/utils/leader-scope';
 
 /**
  * 团长归属的两条口径 —— 2026-11-29 用户当面确认后落地的回归保护
@@ -60,5 +64,56 @@ describe('isSelfPurchase（自购不计佣）', () => {
     //    没有守卫时会误判成「自购」，把整批脏数据的佣金全吞掉
     expect(isSelfPurchase(null, null)).toBe(false);
     expect(isSelfPurchase(0, 0)).toBe(false);
+  });
+});
+
+describe('checkFollowTarget（首页选团长 · 与候选池同源）', () => {
+  const base = {
+    userId: 1118,
+    userBuildingId: 4,
+    leaderUserId: 1111,
+    leaderBuildingId: 4,
+  };
+
+  it('本楼另一位在职团长 ⇒ null（可以选）', () => {
+    expect(checkFollowTarget(base)).toBeNull();
+  });
+
+  it('选自己 ⇒ self（否则等于给自己计佣）', () => {
+    expect(checkFollowTarget({ ...base, leaderUserId: 1118 })).toBe('self');
+  });
+
+  it('跨楼 ⇒ cross_building（团长只服务本楼）', () => {
+    expect(checkFollowTarget({ ...base, leaderBuildingId: 1 })).toBe('cross_building');
+  });
+
+  it('用户还没选楼 ⇒ no_building（先选楼再选团长）', () => {
+    expect(checkFollowTarget({ ...base, userBuildingId: null })).toBe('no_building');
+  });
+
+  it('"选自己"优先于"没选楼"：团长自己点自己的卡，先说清是自选而不是让他去选楼', () => {
+    expect(
+      checkFollowTarget({
+        userId: 1111,
+        userBuildingId: null,
+        leaderUserId: 1111,
+        leaderBuildingId: 4,
+      }),
+    ).toBe('self');
+  });
+
+  it('字符串 id（DAO/mysql2 可能回 string）也按数值比', () => {
+    expect(
+      checkFollowTarget({
+        userId: '1118' as unknown as number,
+        userBuildingId: '4' as unknown as number,
+        leaderUserId: '1111' as unknown as number,
+        leaderBuildingId: '4' as unknown as number,
+      }),
+    ).toBeNull();
+  });
+
+  it('团长档案缺 userId（脏数据）⇒ 不做自选判定，不误拦正常绑定', () => {
+    expect(checkFollowTarget({ ...base, leaderUserId: null })).toBeNull();
   });
 });

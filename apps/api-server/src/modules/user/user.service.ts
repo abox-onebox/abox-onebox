@@ -8,12 +8,14 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { CANCELED_NICKNAME, UserStatus } from '../../common/constants/user-status';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
+import { checkFollowTarget } from '../../common/utils/leader-scope';
 import { Building } from '../../database/entities/building.entity';
 import { TeamLeader } from '../../database/entities/leader.entity';
 import { Order } from '../../database/entities/order.entity';
 import { User } from '../../database/entities/user.entity';
 import { ACCOUNT_CANCEL_CONFIRM_TEXT, UserCancelDto } from './dto/user-cancel.dto';
 import { BindBuildingDto } from './dto/user-building.dto';
+import { BindLeaderDto } from './dto/user-leader.dto';
 
 /** 闸门原因 → 中文（端上不再自造第二份文案；`data.reasons` 给出机器可读的键） */
 const REASON_TEXT: Record<string, string> = {
@@ -175,7 +177,7 @@ export class UserService {
         { buildingId: dto.buildingId, teamLeaderId: null },
       );
       this.logger.log(
-        `自助绑定办公楼 user=${userId} building=${dto.buildingId}（原 building=${user.buildingId ?? 'null'}）· 已清空 team_leader_id（下次下单由 resolveLeader 兜底重解析，无独立重算任务）`,
+        `自助绑定办公楼 user=${userId} building=${dto.buildingId}（原 building=${user.buildingId ?? 'null'}）· 已清空 team_leader_id（不自动挂新楼团长，由用户在首页自行选择）`,
       );
     }
 
@@ -186,8 +188,86 @@ export class UserService {
       changed,
       /** 口径说明由服务端下发 —— 端上不复制一份文案 */
       note: changed
-        ? '已切换办公楼，你的跟随团长按新楼重新匹配。请回到首页刷新次日套餐。'
+        ? '已切换办公楼。原跟随团长已解除（团长只服务本楼），请在首页重新选择团长后再下单。'
         : '你已在该办公楼，无需切换。',
+    };
+  }
+
+  /**
+   * U-B3 · 选择 / 更换跟随团长（`PUT /me/leader`）—— 2026-11-29 新增
+   *
+   * ## 为什么必须由用户自己选
+   *
+   * 此前「跟哪个团长」只有一条来源：扫了谁发的邀请码。没扫过的人呢？旧实现是
+   * **按楼取 `id` 最小的在职团长**兜底。生产实测的后果：合作伙伴点「跳过」后下单，
+   * 订单静默挂到种子假团长 #1，真团长在「本楼订单」里查不到，佣金记给一个
+   * 提不了现的人。**「谁 id 小」不是归属规则，是猜测。**
+   *
+   * 现在归属只能有三个来源，且都由用户显式产生：
+   *   ① 扫团长邀请码（登录 / 邀请落地页写入）；
+   *   ② 本方法 —— 首页「选择团长」；
+   *   ③ 都没有 ⇒ 无归属，订单照下，佣金不产生。
+   *
+   * ## 校验（与候选池同源，见 `checkFollowTarget`）
+   *
+   * · 团长存在且在职 —— 停职的团长不能选（选了也下不了单，佣金也发不出）；
+   * · **非本人** —— 团长不能跟随自己，否则等于自购计佣（与 `isSelfPurchase` 同源）；
+   * · **同楼** —— 团长只服务本楼，跨楼会出现「货 A 送、钱 B 拿」；
+   * · 用户必须先有楼 —— 没有楼谈不上「本楼团长」，让他先去选楼。
+   *
+   * ## ⚠️ 本方法**不动** `building_id`
+   *
+   * 选团长不改变用户在哪个楼吃饭。改动楼只有 `PUT /me/building` 一条路
+   * （且那是「换楼即清空团长」，两条路径不能互相污染）。
+   */
+  async bindLeader(userId: number, dto: BindLeaderDto) {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new BizException(ErrorCode.USER_NOT_FOUND);
+    if (user.status === UserStatus.CANCELED) throw new BizException(ErrorCode.ACCOUNT_CANCELED);
+
+    const leader = await this.leaderRepo.findOne({ where: { id: dto.leaderId } });
+    if (!leader || leader.status !== LeaderStatus.ACTIVE) {
+      throw new BizException(
+        ErrorCode.LEADER_NOT_FOUND,
+        '该团长已停止服务，请重新选择本楼其他团长',
+      );
+    }
+
+    const why = checkFollowTarget({
+      userId,
+      userBuildingId: user.buildingId,
+      leaderUserId: leader.userId,
+      leaderBuildingId: leader.buildingId,
+    });
+    if (why === 'self') {
+      throw new BizException(ErrorCode.FORBIDDEN, '不能选择自己作为团长');
+    }
+    if (why === 'no_building') {
+      throw new BizException(ErrorCode.PARAM_INVALID, '请先选择你所在的办公楼，再选择该楼的团长');
+    }
+    if (why === 'cross_building') {
+      throw new BizException(
+        ErrorCode.LEADER_NOT_FOUND,
+        '该团长不服务你所在的办公楼，请选择本楼的团长',
+      );
+    }
+
+    const changed = Number(user.teamLeaderId ?? 0) !== Number(leader.id);
+    if (changed) {
+      await this.userRepo.update({ id: userId }, { teamLeaderId: Number(leader.id) });
+      this.logger.log(
+        `选择跟随团长 user=${userId} leader=${leader.id}(${leader.realName ?? '-'}) ` +
+          `building=${leader.buildingId}（原 leader=${user.teamLeaderId ?? 'null'}）`,
+      );
+    }
+
+    return {
+      leaderId: Number(leader.id),
+      leaderName: leader.realName ?? null,
+      /** `false` = 选的就是原来那位（不写库，也不是错误） */
+      changed,
+      /** 归属是钱的事，服务端把话说完，端上不自己编 */
+      note: '已更新跟随团长，之后的下单佣金归 TA。已成交的订单归属不变。',
     };
   }
 

@@ -70,15 +70,42 @@ export interface BindBuildingResult {
 /**
  * U-B2 · 自助绑定 / 更换办公楼
  *
- * ⚠️ 成功后调用方**必须重新拉一次 A2 `GET /auth/me`**（`fetchMe`）：
- *    本出参刻意不含团长信息 —— 换楼会清空 `team_leader_id`，跟随团长由服务端
- *    按新楼重算。端上若在这里自己算一份 leaderName，就是第二份归属判据
+ * ⚠️ 成功后调用方**必须重新拉一次 A2 `GET /auth/me`**，并重拉首页 `GET /home/daily`：
+ *    换楼会**清空** `team_leader_id`（团长只服务本楼），且**不会**自动挂到新楼任何团长。
+ *    端上若在这里自己算一份 leaderName，就是第二份归属判据
  *    （M5-17 缺陷 ⑫ 正是两处判据不一致造成的）。
  *
  * ⚠️ 在职团长调用会被拒（10003）：更换服务办公楼需运营审核，走客服。
  */
 export function bindBuilding(buildingId: number): Promise<BindBuildingResult> {
   return http.put<BindBuildingResult>('/me/building', { buildingId });
+}
+
+// ---------------------------------------------------------------------------
+// U-B3 选择 / 更换跟随团长（2026-11-29）
+// ---------------------------------------------------------------------------
+
+export interface BindLeaderResult {
+  leaderId: number;
+  leaderName: string | null;
+  /** `false` = 选的就是原来那位（服务端不写库，也不是错误） */
+  changed: boolean;
+  /** 口径说明（服务端下发，端上不复制文案） */
+  note: string;
+}
+
+/**
+ * U-B3 · 选择 / 更换跟随团长（只接受**本楼在职**团长）
+ *
+ * 候选人取自 `GET /home/daily` 的 `leaders[]` —— 端上不自己拼列表，也不自己
+ * 判断「谁能选」：那会让候选池与写侧校验变成两份判据，出现「列表里有他、
+ * 点了却报错」。服务端的候选池与校验共用 `checkFollowTarget`。
+ *
+ * ⚠️ 只影响**之后**的下单佣金归属，已成交订单不变（服务端 `note` 会说明这一点）。
+ * ⚠️ 成功后重拉首页即可（`leader` 与 `leaders[]` 都在 `daily` 里），不必再拉 `GET /auth/me`。
+ */
+export function bindLeader(leaderId: number): Promise<BindLeaderResult> {
+  return http.put<BindLeaderResult>('/me/leader', { leaderId });
 }
 
 // ---------------------------------------------------------------------------

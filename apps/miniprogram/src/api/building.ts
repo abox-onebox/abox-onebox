@@ -22,10 +22,12 @@ export interface BuildingOptionItem {
   /**
    * 该楼在任团长姓名；`null` = 暂无在职团长
    *
-   * ⚠️ 端上必须如实展示「暂无团长」：此时即便完成绑定，`/home/daily` 仍会返回
-   *    30005 未开团 —— 提前讲清楚，好过让用户以为是自己操作错了。
+   * ⚠️ 只是「其中一位」的姓名，**不代表选这栋就归他**。归属由首页「选择团长」决定，
+   *    多团长时必须结合 `leaderCount` 显示成「3 位团长」，只写一个人名会误导。
    */
   leaderName: string | null;
+  /** 该楼在职团长人数（0 = 无团长，此楼不会出现在列表里） */
+  leaderCount: number;
 }
 
 export interface BuildingOptionList {

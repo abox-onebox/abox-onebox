@@ -41,33 +41,52 @@
         <text class="leader-banner__chip">进入工作台 ›</text>
       </view>
 
-      <!-- 跟随团长卡（M5-17：明示「佣金归谁」—— 见 leaderSourceText 头注） -->
-      <view v-if="daily.leader" class="card" @tap="tapSwitchLeader">
+      <!-- 跟随团长卡（⭐ 2026-11-29：归属由用户自己选 · 点此打开本楼团长列表）
+           旧实现「未绑定就按楼取 id 最小的在职团长」已废止：真实故障里它把订单
+           记给了种子假团长，真团长在「本楼订单」里查不到、佣金也发不出去。 -->
+      <view v-if="daily.leader" class="card" @tap="openLeaderPicker">
         <view class="leader-row">
           <view class="leader-row__left">
-            <text class="leader-row__label">{{ leaderLabel }}</text>
+            <text class="leader-row__label">跟随团长</text>
             <text class="leader-row__name">{{ daily.leader.name || '本楼团长' }}</text>
             <text class="leader-row__building">{{ daily.leader.building }}</text>
-            <text class="leader-row__source" :class="`leader-row__source--${daily.leader.source}`">
-              {{ leaderSourceText }}
-            </text>
+            <text class="leader-row__source">{{ leaderSourceText }}</text>
           </view>
-          <text class="leader-row__switch">点此切换 ›</text>
+          <text class="leader-row__switch">更换 ›</text>
         </view>
       </view>
 
-      <!-- 找不到团长时的引导（v4.6） -->
-      <view v-if="!daily.leader && !leaderStore.isLeader" class="guide">
+      <!-- 还没选团长、但本楼有人可选：给主动入口（不替用户挑人） -->
+      <view
+        v-else-if="!leaderStore.isLeader && daily.leaders.length"
+        class="card"
+        @tap="openLeaderPicker"
+      >
+        <view class="leader-row">
+          <view class="leader-row__left">
+            <text class="leader-row__label">尚未选择团长</text>
+            <text class="leader-row__name">{{ leaderPickHint }}</text>
+            <text class="leader-row__source leader-row__source--todo">{{
+              leaderUnpickedText
+            }}</text>
+          </view>
+          <text class="leader-row__switch">去选择 ›</text>
+        </view>
+      </view>
+
+      <!-- 本楼没有团长（v4.6 引导）：只能申请，不能选 -->
+      <view v-else-if="!leaderStore.isLeader" class="guide">
         <text class="guide__text">
           <text class="abi abi-16">{{ I.info }}</text> 所在办公楼没有团长？
           <text class="guide__link" @tap="goLeaderApply">申请成为团长</text>
           （无需审核，立即上岗），或通过该楼团长的邀请链接进入。
         </text>
       </view>
-      <view v-else-if="!daily.canOrder" class="guide guide--warn">
+
+      <!-- 不可下单原因（W1 · 被拦时同步说明「已下订单不受影响」：判据 W1-UI-4，
+           任何被拦场景下这句都成立 —— 停售 / 截单 / 未开团都不动历史订单） -->
+      <view v-if="!daily.canOrder" class="guide guide--warn">
         <text class="guide__text">{{ daily.reason ?? '当前不可下单' }}</text>
-        <!-- W1 · 被拦时同步说明「已下订单不受影响」（判据 W1-UI-4）：
-               在任何被拦场景下这句都成立 —— 停售 / 截单 / 未开团都不动历史订单。 -->
         <text class="guide__sub">{{ SALES_PAUSED_UNAFFECTED_NOTICE }}</text>
       </view>
 
@@ -207,6 +226,16 @@
       :photos="popupPhotos"
       @close="closeDish"
     />
+
+    <!-- 选择团长弹层（⭐ 2026-11-29：候选池 = daily.leaders，本楼在职团长全量） -->
+    <ab-leader-picker
+      :visible="leaderPickerVisible"
+      :leaders="leaderChoices"
+      :current-id="currentLeaderId"
+      :building-name="currentBuildingName"
+      @close="closeLeaderPicker"
+      @pick="pickLeader"
+    />
   </view>
 </template>
 
@@ -230,11 +259,10 @@
  *    只是不再占首页版位 —— 首页每多一块，主按钮就往下掉一屏。
  * ② **出品方以「来自：X」展示**（⭐ 2026-10-24 整改：用户要求首页不写「查看资质」，
  *    与餐饮套餐「来自：供应商」口径一致）。资质详情仍可经菜品弹窗等处查看。
- * ③ **明示佣金归属**（`leader.source`）：未走邀请链接的用户会被**自动挂靠**本楼在任团长，
- *    下单佣金也归那位 —— 这件事必须写在脸上，而不是让用户以为「我没跟谁」。
- *    ⭐ 与之配套的后端修正：U1 的团长判据此前**不看在职**，与真正决定钱的
- *    `OrderService.resolveLeader` 不一致（停职团长会被显示却收不到佣金）——
- *    已在 M5-17 对齐（缺陷 ⑫）。
+ * ③ **佣金归属由用户自己选**（⭐ 2026-11-29）：首页「选择团长」弹层列出本楼在职团长，
+ *    选中即写绑定（`PUT /me/leader`）；未选则订单进入本楼「未归属」池，**不猜、不兜底**。
+ *    旧口径「未绑定就自动挂靠本楼 id 最小的在职团长」已废止 —— 生产实测它把订单
+ *    记给了种子假团长，真团长查不到、佣金也发不出去。
  */
 import { computed, ref } from 'vue';
 import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
@@ -243,6 +271,7 @@ import { LEADER_LEVEL_META, LeaderLevel } from '@abox/shared-types';
 
 import { fetchDaily } from '@/api/meal';
 import { fetchMe } from '@/api/auth';
+import { bindLeader as bindLeaderApi } from '@/api/user';
 import { fetchSupplierQualifications } from '@/api/traceability';
 import { ApiError, CODE_BUILDING_UNBOUND } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
@@ -483,30 +512,32 @@ const leaderLevelLabel = computed(() => {
 });
 
 /**
- * 团长卡的标题行
+ * 佣金归属的明示文案（团长卡右侧那行小字）
  *
- * `bound` = 用户自己扫了某位团长的邀请码进来 → 「跟随团长」是准确描述；
- * `building_default` = 用户没走过邀请流程，系统按本楼自动挂靠 → 此时写「跟随」
- * 会让人以为是自己选的，故直说「本楼团长」。
+ * ⚠️ 为什么必须显示这件事：佣金是**从这单里分出去的**。用户若不知道
+ *    「跟了谁」与「佣金给谁」是同一件事，一旦自己发现，损的是对整个账目的信任。
+ *
+ * ⭐ 2026-11-29：`building_default`（系统自动挂靠本楼团长）已永久废止，
+ *    现在 `daily.leader` 非空 ⟺ 用户自己选的（扫邀请码或首页点选），
+ *    所以这里只有一句话，不再有「你没选过但有人在收你的佣金」那种状态。
  */
-const leaderLabel = computed(() =>
-  daily.value?.leader?.source === 'bound' ? '跟随团长' : '本楼团长',
-);
+const leaderSourceText = computed(() => '你选择的团长 · 之后下单的佣金归 TA');
+
+/** 未选团长时的候选提示（「3 位本楼团长可选」） */
+const leaderPickHint = computed(() => `${daily.value?.leaders?.length ?? 0} 位本楼团长可选`);
 
 /**
- * 佣金归属的明示文案
- *
- * ⚠️ 为什么必须显示这件事：佣金是**从这单里分出去的**。一个没跟任何人的用户
- *    被自动挂靠到本楼团长后，如果界面只写「跟随团长 张某」，他无从知道
- *    「我没选过人」与「张某在收我的单的佣金」是同一件事。说清楚不会有损失，
- *    不说则一旦被用户发现，损的是对整个平台账目的信任。
+ * 弹层入参（模板里不写 `daily.xxx` —— `daily` 在首帧是 null，
+ * vue-tsc 会报 TS18047；这三个 computed 同时解决了空值与可读性）
  */
-const leaderSourceText = computed(() => {
-  const src = daily.value?.leader?.source;
-  if (src === 'bound') return '你通过 TA 的邀请链接进入 · 本单佣金归 TA';
-  if (src === 'building_default') return '你未绑定团长，本单自动挂靠本楼团长';
-  return '';
-});
+const leaderChoices = computed(() => daily.value?.leaders ?? []);
+const currentLeaderId = computed(() => daily.value?.leader?.id ?? null);
+const currentBuildingName = computed(() => daily.value?.leader?.building ?? '');
+
+/** 未选团长时的佣金说明：不选也能下单，但这一单不产生佣金（不说清会被误解为漏发） */
+const leaderUnpickedText = computed(
+  () => '不选也能下单；不选则本单不产生佣金，订单进入本楼「未归属」由运营指派',
+);
 
 const unitPriceText = computed(() => ((daily.value?.priceFen ?? 0) / 100).toFixed(2));
 const totalText = computed(() =>
@@ -593,10 +624,54 @@ function goLeaderApply(): void {
  * ⚠️ 此前这里只有一句 toast「请通过该楼团长邀请链接进入」——
  *    那句话在 `building_id` **只能由邀请链接写入**时是诚实的，但它同时意味着
  *    「没有链接的人永远绑不上楼」。现在有 `GET /building` + `PUT /me/building`，
- *    故点「点此切换 ›」与空态主按钮都直达选楼页。
+ *    故空态主按钮直达选楼页。
+ *
+ * ⚠️ 2026-11-29：团长卡已改成打开「选择团长」弹层（`openLeaderPicker`），
+ *    本函数只剩「还没绑楼」这一条路径在调用。
  */
 function tapSwitchLeader(): void {
   navigateTo('/pages/building/switch');
+}
+
+// ---- 选择团长（2026-11-29） ----
+
+const leaderPickerVisible = ref(false);
+
+/**
+ * 打开「选择团长」弹层
+ *
+ * ⚠️ 候选池来自 `daily.leaders`（服务端按「本楼 + 在职」下发），端上不再自己过滤。
+ *    若这里再写一遍「只列本楼」，就与服务端 `PUT /me/leader` 的校验变成两份判据，
+ *    必然漂移成「列表里有他、点了却报错」。
+ */
+function openLeaderPicker(): void {
+  if (!daily.value?.leaders?.length) {
+    // 本楼无团长（或还没选楼）：给出正确出口，而不是弹一个空列表
+    tapSwitchLeader();
+    return;
+  }
+  leaderPickerVisible.value = true;
+}
+
+function closeLeaderPicker(): void {
+  leaderPickerVisible.value = false;
+}
+
+/**
+ * 选中某位团长 → 写绑定 → 重拉首页
+ *
+ * ⚠️ 成功后重拉 `GET /home/daily` 而不是本地改字段：`leader` 与 `leaders[]`
+ *    都由服务端算（含「在职 + 同楼」判据），本地改会让界面与真实归属脱节。
+ */
+async function pickLeader(leaderId: number): Promise<void> {
+  try {
+    const res = await run(() => bindLeaderApi(leaderId));
+    leaderPickerVisible.value = false;
+    uni.showToast({ title: res.changed ? '已更新跟随团长' : '就是当前这位', icon: 'none' });
+    await load();
+  } catch (e) {
+    toastApiError(e);
+  }
 }
 
 /**
@@ -816,16 +891,16 @@ onShareAppMessage(() => ({
     color: $c-text-weak;
   }
 
-  // 佣金归属明示（M5-17）
-  // · 邀请绑定 = 用户自己选的，一句弱灰即可；
-  // · 自动挂靠 = 用户没选过却有人在分他的单 ⇒ 用主文字色说清，不用弱灰一笔带过。
+  // 佣金归属明示（M5-17 · 2026-11-29 收敛为单一状态）
+  // · 已选团长 = 用户自己选的，一句弱灰即可；
+  // · 未选团长 = 「不选就没有佣金」这件事影响商家侧结算，用主文字色说清，不弱化。
   &__source {
     margin-top: $space-1;
     font-size: $fs-caption;
     line-height: 1.6;
     color: $c-text-weak;
 
-    &--building_default {
+    &--todo {
       color: $c-text;
     }
   }

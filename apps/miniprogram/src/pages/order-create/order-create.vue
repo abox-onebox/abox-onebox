@@ -75,18 +75,22 @@
         <view class="card">
           <text class="card__title">
             <text class="abi abi-16">{{ I.pin }}</text> 配送信息（{{
-              daily.leader?.source === 'bound' ? '跟随团长' : '本楼团长'
+              daily.leader ? '跟随团长' : '本楼统一配送'
             }}）
           </text>
           <view class="pickup-row">
-            <text class="pickup-row__leader">
-              {{ daily.leader?.name ?? '本楼团长' }}（团长）· {{ daily.leader?.building ?? '' }}
-            </text>
+            <block v-if="daily.leader">
+              <text class="pickup-row__leader">
+                {{ daily.leader.name ?? '本楼团长' }}（团长）· {{ daily.leader.building ?? '' }}
+              </text>
+            </block>
+            <text v-else class="pickup-row__leader">开团后由本楼团长统一配送</text>
           </view>
-          <!-- 自动挂靠必须在这里说：这是用户最后一次「付款前」能看见归属的机会 -->
-          <text v-if="daily.leader?.source === 'building_default'" class="pickup-row__attr">
-            你未绑定团长，本单已自动挂靠本楼团长，佣金归
-            TA；如需更换，请通过该楼团长的邀请链接进入。
+          <!-- ⭐ 2026-11-29：未选团长必须在这里说清 —— 这是用户付款前最后一次
+               能看见「本单没有佣金归属」的机会。旧实现会自动挂靠本楼团长（已废止），
+               现在不选就是不选，订单照下、照送，只是不产生佣金。 -->
+          <text v-if="!daily.leader" class="pickup-row__attr">
+            你还没有选择团长。本单会正常送达，但不产生佣金；回首页「选择团长」可指定。
           </text>
           <!-- ⚠️ 时刻来自响应（`daily.deliverAt`）—— 曾写死 `11:30`（PR-02 收口） -->
           <text class="pickup-row__hint">明天 {{ daily.deliverAt }} 由团长统一派送，送到工位</text>
