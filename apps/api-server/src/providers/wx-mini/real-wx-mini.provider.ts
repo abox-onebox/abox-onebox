@@ -4,6 +4,7 @@ import axios from 'axios';
 
 import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
+import { resolveImageType } from '../../common/utils/image-sniff';
 import { WxAccessTokenService } from '../wx-access-token.service';
 import {
   Code2SessionResult,
@@ -135,6 +136,19 @@ export class RealWxMiniProvider extends WxMiniProvider {
       throw new BizException(ErrorCode.INTERNAL_ERROR, '生成小程序码失败，请稍后重试');
     }
 
-    return { buffer: buf, contentType: contentType || 'image/png' };
+    /**
+     * ⚠️ 不能写 `contentType || 'image/png'` —— 「缺省 PNG」正是二维码残缺故障的成因：
+     *    微信实际回 JPEG，声明成 PNG + `nosniff` ⇒ 客户端按 PNG 解码只画出一角。
+     *    这里以**文件头魔数**为准，响应头只在魔数不认识时作兜底参考。
+     *    见 `common/utils/image-sniff.ts` 头注（含故障现场与教训）。
+     */
+    const kind = resolveImageType(buf, contentType);
+    if (kind.from !== 'magic') {
+      this.logger.warn(
+        `getwxacodeunlimit 返回的字节不是已知图片头（来源=${kind.from}，header=${contentType || '空'}），` +
+          `按 ${kind.mime} 处理，请核实微信接口是否变更`,
+      );
+    }
+    return { buffer: buf, contentType: kind.mime };
   }
 }

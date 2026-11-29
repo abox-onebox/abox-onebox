@@ -265,10 +265,16 @@ async function fetchPage(target: number): Promise<void> {
   mealDate.value = res.mealDate;
 }
 
-/** 异常订单为辅信息：失败不打断主列表 */
+/**
+ * 异常订单为辅信息：失败不打断主列表
+ *
+ * ⚠️ 必须跟主列表**同一个交付日**：此前不传日期，服务端默认 `todayBj()`，
+ *    于是切到「明天送达」时列表看得到新单、异常卡却还在数昨天的待支付单，
+ *    同一页出现两个日期口径（实测反馈「收到了催付提醒，明细里却没有」）。
+ */
 async function loadAbnormal(): Promise<void> {
   try {
-    const res = await run(() => fetchLeaderAbnormal());
+    const res = await run(() => fetchLeaderAbnormal({ mealDate: mealDate.value || undefined }));
     abnormalCount.value = res.count;
     abnormalQuantity.value = res.totalQuantity;
   } catch {

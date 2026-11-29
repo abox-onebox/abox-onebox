@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 
 import { currentTimeline, formatTimeOfDay } from '../../common/utils/order-timeline';
+import { resolveImageType } from '../../common/utils/image-sniff';
 import { TeamLeader } from '../../database/entities/leader.entity';
 import { WX_MINI_PROVIDER, WxMiniProvider } from '../../providers/wx-mini/wx-mini.provider';
 import { STORAGE_PROVIDER, StorageProvider } from '../../providers/storage/storage.provider';
@@ -79,27 +80,30 @@ export class ShareService {
     const scene = inviteCode;
     const size = Math.min(Math.max(Math.floor(width) || 430, 280), 1280);
     /**
-     * ⭐ 2026-11-29 修复：**扩展名必须是 `.jpg`，微信返回的是 JPEG 不是 PNG**
+     * ⭐ 2026-11-29 修复：**扩展名必须等于字节里的真实格式**，不能靠猜
      *
-     * 故障现场：原写成 `.png`，注释还写着「微信返回的是 PNG 流」（错的那句就是病根）。
-     * 实测 `od -c` 该文件头为 `377 330`（0xFFD8）、`file` 判为 `JPEG image data, 430x430`；
-     * 而 nginx 按扩展名回 `Content-Type: image/png`，响应头又带 `X-Content-Type-Options: nosniff`
-     * ⇒ 客户端**不允许按内容嗅探**，只能按声明的 PNG 去解 JPEG，于是二维码只画出残缺一角。
+     * 故障现场：原写法把 key 固定成 `.png`，注释还写着「微信返回的是 PNG 流」——
+     * 错的那句就是病根。实测该文件头是 `FF D8 FF`、`file` 判为 `JPEG image data`；
+     * 而静态服务按扩展名回 `Content-Type: image/png`，且带
+     * `X-Content-Type-Options: nosniff` ⇒ 客户端不许按内容嗅探，只能拿 PNG 解码器
+     * 去解 JPEG，于是二维码只画出残缺一角。
      *
-     * ⚠️ 改扩展名即可，不需要转码：小程序 `<image>` 与 canvas `drawImage` 都按内容解码。
-     * ⚠️ 旧 key（`.png`）留在磁盘上的文件成了孤儿，且内容本就是 JPEG —— 部署后删掉即可，
-     *    不要「重命名成 .png 继续用」，那会把同一个坑留着。
+     * 现在扩展名与 MIME 都由 `resolveImageType()`（魔数为准）给出，微信哪天改回 PNG
+     * 也不会再错位。⚠️ 旧 `.png` 文件是孤儿，部署后删掉即可，**不要**「重命名继续用」。
      */
-    const key = `qrcodes/${scene}-${size}.jpg`;
-
-    let cached = this.qrcodeCache.get(key);
+    const cacheKey = `${scene}-${size}`;
+    let cached = this.qrcodeCache.get(cacheKey);
     if (!cached) {
       const { buffer, contentType } = await this.wxMini.getUnlimitedQRCode(scene, size);
-      // ⚠️ 不信任 contentType 的字面值（历史包袱：这里曾误以为是 PNG），扩展名以实测格式为准
-      const saved = await this.storage.upload({ key, buffer, contentType });
+      // 扩展名与 MIME 同源：都取自字节本身，绝不让两者各自猜一次
+      const kind = resolveImageType(buffer, contentType);
+      const key = `qrcodes/${scene}-${size}.${kind.ext}`;
+      const saved = await this.storage.upload({ key, buffer, contentType: kind.mime });
       cached = { url: saved.url, base64: buffer.toString('base64') };
-      this.qrcodeCache.set(key, cached);
-      this.logger.log(`生成小程序码：团长#${leader.id} scene=${scene} width=${size} → ${key}`);
+      this.qrcodeCache.set(cacheKey, cached);
+      this.logger.log(
+        `生成小程序码：团长#${leader.id} scene=${scene} width=${size} → ${key}（${kind.mime}）`,
+      );
     }
 
     return {
