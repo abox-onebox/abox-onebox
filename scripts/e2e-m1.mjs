@@ -75,7 +75,11 @@ const LEAK_MARKER_RE = /password|secret|passwd|127\.0\.0\.1|localhost|3306|6379|
  *    「实际在用的判据」不是同一个（自证白做，且这种错不会报出来）。
  */
 function stripNoiseFields(body) {
-  const { requestId: _rid, timestamp: _ts, ...rest } = body ?? {};
+  // ⚠️ 别写成 `const { requestId: _rid, ... } = body`：本仓 eslint 没开
+  //    `varsIgnorePattern: '^_'`，下划线前缀照样报 no-unused-vars。
+  const rest = { ...(body ?? {}) };
+  delete rest.requestId;
+  delete rest.timestamp;
   return rest;
 }
 
@@ -818,6 +822,13 @@ async function run() {
     // 而「空」既可能是正确排除、也可能是候选查询整个坏了（0 样本的判据等于没有判据）。
     // 故造一位「本楼另一位团长」，一次验两件事：**含别人 + 不含自己**，跑完立刻复位。
     const ldb = openFixtureDb();
+    /**
+     * ⚠️ 复位**不在 `finally` 里 assert**：`finally` 抛错会**覆盖** try 里的原始失败，
+     *    报告里只能看到「复位失败」，真正坏掉的那条被吞掉。
+     *    这里把结果记下来，复位动作仍在 finally（断言失败也要复位），
+     *    但「复位有没有成功」放到 try 之后单独断言 —— 既不掩盖，也不静默。
+     */
+    let movedBackOk = false;
     try {
       const moved = ldb.prepare('UPDATE ab_team_leader SET building_id = 1 WHERE id = 2').run();
       assert(moved.changes === 1, '构造「本楼第二位团长」样本', 'ab_team_leader#2 building 4 → 1');
@@ -835,10 +846,10 @@ async function run() {
         `ids=${ids.join(',')}`,
       );
     } finally {
-      const back = ldb.prepare('UPDATE ab_team_leader SET building_id = 4 WHERE id = 2').run();
+      movedBackOk = ldb.prepare('UPDATE ab_team_leader SET building_id = 4 WHERE id = 2').run().changes === 1;
       ldb.close();
-      assert(back.changes === 1, '第二位团长样本已复位', 'ab_team_leader#2 building 1 → 4');
     }
+    assert(movedBackOk, '第二位团长样本已复位', 'ab_team_leader#2 building 1 → 4');
     assert(
       (d1001?.items ?? []).every((x) => Number.isInteger(x.supplierId) && x.supplierId > 0),
       'M5-17 U1 `items[].supplierId` 恒为正整数（端上按 id 定位，不按无唯一约束的名字）',
@@ -847,6 +858,8 @@ async function run() {
 
     // ---- 缺陷⑫ 回归：把 1002 绑定的团长（#1）改成停职，逼出分歧点 ----
     const db = openFixtureDb();
+    /** ⚠️ 同上：复位结果不在 `finally` 里 assert，否则会覆盖 try 里的原始失败 */
+    let suspendBackOk = false;
     try {
       const suspend = db.prepare('UPDATE ab_team_leader SET status = 2 WHERE id = 1').run();
       assert(suspend.changes === 1, '构造「团长停职」样本', 'ab_team_leader#1 status 1 → 2');
@@ -866,10 +879,31 @@ async function run() {
       );
     } finally {
       // 复位（断言失败也必须执行）
-      const back = db.prepare('UPDATE ab_team_leader SET status = 1 WHERE id = 1').run();
+      suspendBackOk = db.prepare('UPDATE ab_team_leader SET status = 1 WHERE id = 1').run().changes === 1;
       db.close();
-      assert(back.changes === 1, '停职样本已复位', 'ab_team_leader#1 status 2 → 1');
     }
+    assert(suspendBackOk, '停职样本已复位', 'ab_team_leader#1 status 2 → 1');
+
+    // ---- D1 回归：团长扫**自己的**码 ----
+    //
+    // 报告 B3：D1 此前只有单测覆盖，e2e 没有这条路径。而单测证明的是「判据算得对」，
+    // 不证明「登录这条写入路径真的调了它」—— 本项目已经在同型问题上栽过（判据在、
+    // 写入口漏调）。种子 1001 本人就是团长 #1（building 1，team_leader_id 初始 null），
+    // 扫自己的 LDR0001 必须同时满足两件事：**明确提示** + **不写归属**。
+    const selfScan = await call('POST', '/auth/login', {
+      body: { code: 'dev:1001', inviteCode: 'LDR0001' },
+    });
+    assert(
+      selfScan.body?.code === 0 &&
+        String(selfScan.body?.data?.inviteNotice ?? '').includes('不需要跟随自己'),
+      'D1 团长扫自己的码 ⇒ 如实提示「不需要跟随自己」，不静默当成功',
+      `notice=${selfScan.body?.data?.inviteNotice}`,
+    );
+    assert(
+      Number(selfScan.body?.data?.user?.teamLeaderId ?? 0) !== 1,
+      'D1 团长扫自己的码 ⇒ 不写 team_leader_id（首页不出现「跟随自己」）',
+      `teamLeaderId=${selfScan.body?.data?.user?.teamLeaderId}`,
+    );
   } else {
     fail('M5-17 团长归属断言', `找不到数据库文件 ${DB_PATH}`);
   }

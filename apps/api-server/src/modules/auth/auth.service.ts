@@ -212,7 +212,9 @@ export class AuthService {
        * 一并跳过 `bindOnInvite`：自己邀请自己不是招募，记进去只会虚增招募数。
        */
       if (isSelfLeader(user.id, leader.userId)) {
-        return '你本人就是这位团长，不需要跟随自己 —— 本单按自购处理，不计佣金。';
+        // ⚠️ 措辞别写「本单」：这段跑在**登录**里，此刻还没有任何订单。
+        //    说「本单按自购处理」会让用户以为刚下的那单被特殊处理了。
+        return '你本人就是这位团长，不需要跟随自己 —— 以后你自购的订单不计佣金。';
       }
 
       const patch: { teamLeaderId?: number; buildingId?: number } = {};
