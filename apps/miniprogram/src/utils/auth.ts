@@ -99,6 +99,17 @@ export async function bindLeaderByInvite(
   try {
     const res = await login({ code, inviteCode });
     applyLoginResult(res);
+    /**
+     * ⭐ 2026-11-29：**没抛错 ≠ 绑上了**
+     *
+     * 跨楼团长码的路径是「只记推荐关系、不写归属」，登录照样成功 —— 此前这里
+     * 直接返回 `bound: true`，落地页弹「已加入，下单将自动跟随该团长」，
+     * 用户回首页却是「尚未选择团长」。现在以服务端明确给出的 `inviteNotice` 为准。
+     */
+    if (res.inviteNotice) {
+      console.warn(`[auth] 邀请码未写归属用户 userId=${res.user.id}：${res.inviteNotice}`);
+      return { bound: false, message: res.inviteNotice };
+    }
     console.warn(`[auth] 邀请码绑定成功 userId=${res.user.id} leaderId=${res.user.teamLeaderId}`);
     return { bound: true, message: '' };
   } catch (e) {

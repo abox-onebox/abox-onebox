@@ -165,18 +165,29 @@ async function join(): Promise<void> {
   joining.value = true;
   try {
     const { bound, message } = await bindLeaderByInvite(leaderCode.value);
-    uni.showToast({
-      title: bound ? '已加入，下单将自动跟随该团长' : `邀请码未生效（${message}）`,
-      icon: bound ? 'success' : 'none',
-      duration: 2200,
-    });
+    if (bound) {
+      uni.showToast({ title: '已加入，下单将自动跟随该团长', icon: 'success', duration: 2200 });
+      setTimeout(() => switchTab('/pages/index/index'), 1400);
+    } else {
+      /**
+       * ⚠️ 未生效的原因可能是一整句（跨楼时要交代两边楼名 + 「佣金不计给他」），
+       *    toast 两行就截断，用户只能看到半句 ⇒ 改用 modal，读完再走。
+       */
+      uni.showModal({
+        title: '邀请未生效',
+        content: message || '邀请码未生效，可直接在本楼选择团长',
+        showCancel: false,
+        confirmText: '知道了',
+        complete: () => switchTab('/pages/index/index'),
+      });
+    }
   } catch (e) {
     // 连兜底的普通登录都失败 → 网络层问题，如实提示
     if (e instanceof ApiError) uni.showToast({ title: e.message, icon: 'none' });
     else toastApiError(e);
+    setTimeout(() => switchTab('/pages/index/index'), 1400);
   } finally {
     joining.value = false;
-    setTimeout(() => switchTab('/pages/index/index'), 1400);
   }
 }
 

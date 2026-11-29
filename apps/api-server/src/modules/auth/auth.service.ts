@@ -98,8 +98,13 @@ export class AuthService {
     }
 
     // ⑨ 邀请码绑定（M5-11 · 收口缺陷 #92）—— 「扫码进来的这个人归谁」的唯一写点
+    /**
+     * ⚠️ 返回值是「归属没生效的原因」（跨楼等），必须带到响应体里 ——
+     *    否则端上只能靠「登录没报错」猜成功，结果是弹了「已加入」却没绑上。
+     */
+    let inviteNotice: string | null = null;
     if (dto.inviteCode) {
-      await this.bindInvite(user, dto.inviteCode);
+      inviteNotice = await this.bindInvite(user, dto.inviteCode);
     }
 
     const leader = await this.leaderRepo.findOne({ where: { userId: user.id } });
@@ -119,6 +124,11 @@ export class AuthService {
     return {
       token,
       isNewUser,
+      /**
+       * 邀请码「记下了推荐关系、但没写归属」的原因（跨楼）。`null` = 无需告知。
+       * 端上必须据此改判成功/失败，不能只看有没有抛异常。
+       */
+      inviteNotice,
       isLeader,
       user: {
         id: user.id,
@@ -168,13 +178,22 @@ export class AuthService {
    * 4. **邀请关系不改写**（`bindOnInvite` 内部保证）—— 邀请人是历史事实。
    * 5. **USR 码不绑定 `teamLeaderId` / `buildingId`**：推荐人是普通用户，没有可跟随的团长；
    *    被推荐人归属其自身办公楼即可（申请成为团长时再决定服务楼）。
+   *
+   * ## 返回值
+   * 需要**告诉用户**的提示文案（`null` = 无需提示）。
+   *
+   * ⚠️ 2026-11-29 新增，起因是一个「静默不绑 + 前端误报成功」的组合缺陷：
+   *    跨楼码不写绑定之后，登录本身仍然成功、不抛错，而 `utils/auth.ts#bindLeaderByInvite`
+   *    以「没抛异常」判成功 ⇒ 弹「已加入，下单将自动跟随该团长」，用户回首页却看到
+   *    「尚未选择团长」。**说了一件事、做的是另一件事**，比不提示更坏。
+   *    故这里把「为什么没绑上」作为数据返回，由端上如实展示。
    */
-  private async bindInvite(user: User, inviteCode: string): Promise<void> {
+  private async bindInvite(user: User, inviteCode: string): Promise<string | null> {
     const parsed = parseReferralCode(inviteCode);
     if (!parsed) {
       // 无法识别的码：静默跳过，不阻断登录（避免把人锁在门外）
       this.logger.warn(`登录邀请码无法识别，已忽略：${inviteCode}`);
-      return;
+      return null;
     }
 
     if (parsed.kind === 'leader') {
@@ -216,20 +235,40 @@ export class AuthService {
         channel: 'link',
         inviteCode,
       });
-      return;
+
+      /**
+       * 跨楼：推荐关系已记下，但归属**没写** —— 必须把这件事说出口。
+       *
+       * 楼名叫不全就不硬凑名字（配置缺楼时 `name` 可能为空）：宁可说「另一栋楼」，
+       * 也不给一句主谓宾残缺的提示。
+       */
+      if (crossBuilding) {
+        const [leaderBld, userBld] = await Promise.all([
+          this.buildingRepo.findOne({ where: { id: Number(leader.buildingId) } }),
+          user.buildingId
+            ? this.buildingRepo.findOne({ where: { id: Number(user.buildingId) } })
+            : Promise.resolve(null),
+        ]);
+        return (
+          `该团长服务「${leaderBld?.name ?? '另一栋楼'}」，你在「${userBld?.name ?? '你所在的办公楼'}」。` +
+          '推荐关系已记下，但这单佣金不计给他 —— 请在本楼重新选择团长。'
+        );
+      }
+      return null;
     }
 
     // kind === 'user'：USR 普通用户码 → 仅落 inviterUserId，不绑定 teamLeaderId / buildingId
     const refUser = await this.userRepo.findOne({ where: { id: parsed.id } });
     if (!refUser) {
       this.logger.warn(`登录用户推荐码指向的用户不存在，已忽略：${inviteCode}`);
-      return;
+      return null;
     }
     await this.inviteService.bindOnInvite(Number(user.id), {
       inviterUserId: Number(refUser.id),
       channel: 'link',
       inviteCode,
     });
+    return null;
   }
 
   /**

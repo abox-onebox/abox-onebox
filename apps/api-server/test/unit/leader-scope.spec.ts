@@ -1,5 +1,6 @@
 import {
   checkFollowTarget,
+  isSelfLeader,
   isSelfPurchase,
   leaderServesBuilding,
 } from '../../src/common/utils/leader-scope';
@@ -20,6 +21,8 @@ import {
  *   · 把 `isSelfPurchase` 改成恒 `false` ⇒ **恰好红 1 条**（下单人就是团长本人）；
  *   · 删掉 `isSelfPurchase` 的 `!orderUserId || !leaderUserId` 守卫 ⇒ 红的是
  *     「0 与 0 误判成自购」那一条 —— 这才是守卫真正防的事（`Number(null)===0`）。
+ *   · `isSelfLeader` 的接口级反向自证在 `meal-leader-candidates.spec.ts`：
+ *     删掉候选池那行 `.filter(...)` ⇒ 恰好红 1 条（团长本人在候选里）。
  */
 
 describe('leaderServesBuilding（团长只服务本楼）', () => {
@@ -64,6 +67,34 @@ describe('isSelfPurchase（自购不计佣）', () => {
     //    没有守卫时会误判成「自购」，把整批脏数据的佣金全吞掉
     expect(isSelfPurchase(null, null)).toBe(false);
     expect(isSelfPurchase(0, 0)).toBe(false);
+  });
+});
+
+describe('isSelfLeader（候选池排除本人 · 与「选自己」同源）', () => {
+  it('同一个 user_id ⇒ true（候选池据此把团长自己滤掉）', () => {
+    expect(isSelfLeader(1111, 1111)).toBe(true);
+  });
+
+  it('不同 user_id ⇒ false（同楼别的团长照常可选）', () => {
+    expect(isSelfLeader(1118, 1111)).toBe(false);
+  });
+
+  it('⚠️ 比的是 user_id 不是 leader.id：11 与 11 相同不算错，但 1111 与 11 必须区分', () => {
+    // 若实现误把 `ab_team_leader.id` 当 `ab_user.id` 比，这两条会同时命中 true
+    expect(isSelfLeader(1111, 11)).toBe(false);
+    expect(isSelfLeader(11, 1111)).toBe(false);
+  });
+
+  it('字符串 id（mysql2 可能回 string）也按数值比', () => {
+    expect(isSelfLeader('1111' as unknown as number, 1111)).toBe(true);
+    expect(isSelfLeader('1111' as unknown as number, 1112)).toBe(false);
+  });
+
+  it('缺值 ⇒ false（`Number(null)===0` 不许把两个脏数据判成同一人）', () => {
+    expect(isSelfLeader(null, 1111)).toBe(false);
+    expect(isSelfLeader(1111, null)).toBe(false);
+    expect(isSelfLeader(0, 0)).toBe(false);
+    expect(isSelfLeader(null, null)).toBe(false);
   });
 });
 

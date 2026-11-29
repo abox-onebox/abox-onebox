@@ -36,7 +36,7 @@
         <text class="abi abi-deco-28 leader-banner__icon">{{ I.package }}</text>
         <view class="leader-banner__main">
           <text class="leader-banner__title">您是{{ leaderLevelLabel }}团长</text>
-          <text class="leader-banner__sub">{{ daily.leader?.building ?? '' }}</text>
+          <text class="leader-banner__sub">{{ myBuildingName }}</text>
         </view>
         <text class="leader-banner__chip">进入工作台 ›</text>
       </view>
@@ -47,7 +47,7 @@
       <view v-if="daily.leader" class="card" @tap="openLeaderPicker">
         <view class="leader-row">
           <view class="leader-row__left">
-            <text class="leader-row__label">跟随团长</text>
+            <text class="leader-row__label">{{ leaderCardLabel }}</text>
             <text class="leader-row__name">{{ daily.leader.name || '本楼团长' }}</text>
             <text class="leader-row__building">{{ daily.leader.building }}</text>
             <text class="leader-row__source">{{ leaderSourceText }}</text>
@@ -56,12 +56,12 @@
         </view>
       </view>
 
-      <!-- 还没选团长、但本楼有人可选：给主动入口（不替用户挑人） -->
-      <view
-        v-else-if="!leaderStore.isLeader && daily.leaders.length"
-        class="card"
-        @tap="openLeaderPicker"
-      >
+      <!-- 还没选团长、但本楼有人可选：给主动入口（不替用户挑人）
+           ⭐ 2026-11-29：**团长也走这一支**。团长是叠加身份，他同样可以在本楼
+           别的团里参团（服务端 `checkFollowTarget` 只拦「跟自已」）。此前这里盖了
+           `!leaderStore.isLeader`，结果团长根本看不到入口 —— 想做参团用户也无路可走。
+           候选池由服务端排除本人下发，端上不重复过滤。 -->
+      <view v-else-if="daily.leaders.length" class="card" @tap="openLeaderPicker">
         <view class="leader-row">
           <view class="leader-row__left">
             <text class="leader-row__label">尚未选择团长</text>
@@ -300,6 +300,15 @@ const { remainSec, start } = useCountdown();
 
 const daily = ref<HomeDailyResult | null>(null);
 const loadError = ref<ApiError | null>(null);
+/**
+ * 团长自己服务的楼名（团长横幅副标题用）
+ *
+ * ⚠️ 不能拿 `daily.leader.building` 顶替：那是**跟随团长**所在的楼。
+ *    2026-11-29 放开「团长也能参团」之后，团长若没跟随任何人，`daily.leader`
+ *    为 null ⇒ 横幅副标题空着；跟随了别人则显示**别人的楼**（同楼时看不出错，
+ *    但语义是错的）。这里取 A2 `buildingName`，才是「您是 X 楼团长」的事实。
+ */
+const myBuildingName = ref('');
 /** 份数（原型 P1 的 stepper；带入 P3 下单确认） */
 const quantity = ref(1);
 
@@ -521,7 +530,19 @@ const leaderLevelLabel = computed(() => {
  *    现在 `daily.leader` 非空 ⟺ 用户自己选的（扫邀请码或首页点选），
  *    所以这里只有一句话，不再有「你没选过但有人在收你的佣金」那种状态。
  */
-const leaderSourceText = computed(() => '你选择的团长 · 之后下单的佣金归 TA');
+const leaderSourceText = computed(() =>
+  /**
+   * ⭐ 2026-11-29：团长本人的措辞必须换 —— 对他而言上面那张「您是团长」横幅和
+   * 下面这张卡是**两重身份**（自己当团长 / 在别人团里当参团用户）。两处都写
+   * 「跟随团长」，读起来像自相矛盾；写清「你在 TA 的团里参团」，两条信息才不打架。
+   */
+  leaderStore.isLeader
+    ? '你在 TA 的团里参团 · 这单佣金归 TA'
+    : '你选择的团长 · 之后下单的佣金归 TA',
+);
+
+/** 团长卡左侧标签：团长本人看到的是「参团」，不是「跟随」 */
+const leaderCardLabel = computed(() => (leaderStore.isLeader ? '你参团的团长' : '跟随团长'));
 
 /** 未选团长时的候选提示（「3 位本楼团长可选」） */
 const leaderPickHint = computed(() => `${daily.value?.leaders?.length ?? 0} 位本楼团长可选`);
@@ -685,6 +706,7 @@ async function pickLeader(leaderId: number): Promise<void> {
 async function syncLeader(): Promise<void> {
   try {
     const me = await run(() => fetchMe());
+    myBuildingName.value = me.buildingName ?? '';
     if (me.isLeader && me.leader) {
       leaderStore.setLeader({
         id: me.leader.id,

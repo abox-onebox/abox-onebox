@@ -59,6 +59,15 @@ export interface LoginResult {
   isNewUser: boolean;
   /** L10 · 团长为叠加身份，端上据此决定是否展示团长 tab */
   isLeader: boolean;
+  /**
+   * ⭐ 邀请码「记下了推荐关系、但没写归属」的原因（2026-11-29）
+   *
+   * `null` = 绑定正常或没带邀请码。非空时**必须**按「没绑上」处理并展示这段文案 ——
+   * 典型场景是跨楼：团长服务另一栋楼，归属不写（团长只服务本楼），只留推荐关系。
+   *
+   * ⚠️ 不能拿「登录没抛异常」当绑定成功的依据：跨楼路径本来就不抛错。
+   */
+  inviteNotice: string | null;
   user: LoginUser;
   leader: LoginLeaderBrief | null;
 }

@@ -46,6 +46,24 @@ export function isSelfPurchase(
 }
 
 /**
+ * 「这个团长就是用户本人吗」—— 候选列表过滤与跟随校验**共用同一条判据**
+ *
+ * 为什么单独抽出来：这两处此前各写一遍 `Number(a) === Number(b)`，只要有一处
+ * 忘了比较、或错拿 `ab_team_leader.id` 去比 `ab_user.id`，就会漂移成
+ * 「候选列表里没有自己、直接调接口却能绑自己」或者反向「列表里有自己、点了报错」。
+ *
+ * ⚠️ 比的是 **user_id**，不是 `ab_team_leader.id` —— 两者是不同的数。
+ * ⚠️ 两侧任一为空一律 `false`（`Number(null) === 0` 会把两个脏数据误判成同一人）。
+ */
+export function isSelfLeader(
+  userId: number | null | undefined,
+  leaderUserId: number | null | undefined,
+): boolean {
+  if (!userId || !leaderUserId) return false;
+  return Number(userId) === Number(leaderUserId);
+}
+
+/**
  * 「这个用户能不能把某位团长设为跟随团长」——首页「选择团长」与 `PUT /me/leader` 共用
  *
  * 为什么必须是一条**集中**的判据：候选列表由 `MealService.listBuildingLeaders` 给出，
@@ -67,7 +85,7 @@ export function checkFollowTarget(args: {
 }): 'self' | 'no_building' | 'cross_building' | null {
   const { userId, userBuildingId, leaderUserId, leaderBuildingId } = args;
   if (!userId || !leaderUserId) return null;
-  if (Number(userId) === Number(leaderUserId)) return 'self';
+  if (isSelfLeader(userId, leaderUserId)) return 'self';
   if (!userBuildingId) return 'no_building';
   if (!leaderServesBuilding(leaderBuildingId, userBuildingId)) return 'cross_building';
   return null;

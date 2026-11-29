@@ -12,7 +12,7 @@ import type {
 import { OrderStatus } from '@abox/shared-types';
 import { LeaderStatus } from '@abox/shared-types';
 import { normalizeLabelInfo } from '../../common/utils/label-info';
-import { leaderServesBuilding } from '../../common/utils/leader-scope';
+import { isSelfLeader, leaderServesBuilding } from '../../common/utils/leader-scope';
 import { displayCategory } from '../../common/utils/dish-category';
 import { splitStapleRow } from '../../common/utils/staple-row';
 
@@ -116,7 +116,7 @@ export class MealService {
        * ⚠️ 与 `resolveLeader` **同用一份口径**（在职 + 同楼），否则会出现
        *    「列表里有他、选了却报错」这种自相矛盾。
        */
-      this.listBuildingLeaders(Number(building.id)),
+      this.listBuildingLeaders(Number(building.id), userId),
     ]);
 
     /**
@@ -344,17 +344,35 @@ export class MealService {
    * 排序按 `id ASC` 只为稳定（同一人两次刷新不会跳位），**不表达任何优先级** ——
    * 旧的「id 最小即默认团长」正是把排序当成了业务规则，那是个错误。
    */
-  private async listBuildingLeaders(buildingId: number): Promise<HomeLeaderBrief[]> {
+  private async listBuildingLeaders(
+    buildingId: number,
+    excludeUserId?: number,
+  ): Promise<HomeLeaderBrief[]> {
     if (!buildingId) return [];
     const rows = await this.leaderRepo.find({
       where: { buildingId, status: LeaderStatus.ACTIVE },
       order: { id: 'ASC' },
     });
-    return rows.map((l) => ({
-      id: Number(l.id),
-      name: l.realName ?? null,
-      level: (l.level as string | null) ?? null,
-    }));
+    return (
+      rows
+        /**
+         * ⭐ 2026-11-29：**排除候选人自己**
+         *
+         * 团长也是用户（`ab_user` 是唯一身份），他能加入别的团长的团当普通参团人。
+         * 但候选池若把他自己列进去，点下去必被 `checkFollowTarget` 判 `self` 报
+         * 「不能选择自己作为团长」—— 列表里有他、点了却报错，正是本判据要消灭的形态。
+         *
+         * ⚠️ 判据必须与 `checkFollowTarget` 同源（那边也是 `userId === leader.userId`）：
+         *    这里比的是 **user_id**，不是 `ab_team_leader.id` —— 两者是不同的数，
+         *    拿 leader.id 去比会把「恰好 user_id 与别的 leader.id 相同的人」误伤。
+         */
+        .filter((l) => !isSelfLeader(excludeUserId, l.userId))
+        .map((l) => ({
+          id: Number(l.id),
+          name: l.realName ?? null,
+          level: (l.level as string | null) ?? null,
+        }))
+    );
   }
 
   /** 套餐商品视图（含供应商展示名与 id，不含任何价格/分账字段 —— C8） */
