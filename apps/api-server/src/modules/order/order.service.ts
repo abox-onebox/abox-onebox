@@ -23,7 +23,7 @@ import { OrderAvailabilityService } from '../../common/services/order-availabili
 import { UserPayeeService } from '../../common/services/user-payee.service';
 import { blindBoxView } from '../../common/utils/blind-box';
 import { maskPhone } from '../../common/utils/crypto';
-import { leaderServesBuilding } from '../../common/utils/leader-scope';
+import { leaderServesBuilding, pickContactLeader } from '../../common/utils/leader-scope';
 // ⚠️ M4-3：`genRefundNo` 已随「退款单建单下沉到 `RefundService.buildRefundRow`」一并移除
 //    —— 本模块不再自己造退款单号（第二份实现必然漂移）
 import { genOrderNo } from '../../common/utils/order-no';
@@ -561,11 +561,9 @@ export class OrderService {
   async detail(userId: number, orderNo: string): Promise<OrderDetailResult> {
     const order = await this.loadOwnOrder(userId, orderNo);
 
-    const [items, leader] = await Promise.all([
+    const [items, contactLeader] = await Promise.all([
       this.setMealItemRepo.find({ where: { setMealId: order.setMealId }, order: { slot: 'ASC' } }),
-      order.teamLeaderId
-        ? this.leaderRepo.findOne({ where: { id: order.teamLeaderId } })
-        : Promise.resolve(null),
+      this.resolveContactLeader(order),
     ]);
 
     const itemNames = new Map(
@@ -583,7 +581,12 @@ export class OrderService {
       ).map((s) => [s.id, s.name]),
     );
 
-    const building = order.teamLeaderId
+    /**
+     * ⚠️ 2026-11-29 修：这里原先以 `order.teamLeaderId` 为条件取楼 —— 于是在
+     *    「未选团长」的订单上，楼明明是已知的（下单就写了 `building_id`），
+     *    详情页的 `pickup.point` 却显示「待确认」。楼名与「归属谁」是两件事。
+     */
+    const building = order.buildingId
       ? await this.buildingRepo.findOne({ where: { id: order.buildingId } })
       : null;
 
@@ -596,8 +599,13 @@ export class OrderService {
       createdAt: order.createdAt,
     }).map((n) => ({ node: n.node, at: toBjIso(n.at), done: n.done, text: n.text }));
 
-    const leaderContact = leader
-      ? { name: leader.realName ?? null, phone: maskPhone(leader.phone) }
+    /**
+     * ⭐ 2026-11-29：联系方式取 `contactLeader`（归属优先、缺失回落本楼在职团长），
+     *    不再直接取 `order.teamLeaderId` —— 未选团长的单原本拿不到任何联系方式，
+     *    而端上仍引导「联系团长代退」。判据在 `pickContactLeader`（唯一实现）。
+     */
+    const leaderContact = contactLeader
+      ? { name: contactLeader.realName ?? null, phone: maskPhone(contactLeader.phone) }
       : null;
 
     /**
@@ -688,8 +696,8 @@ export class OrderService {
          *   团长确实要取餐，那里的「取货点」是**正确**的，不要一起改。
          */
         point: building ? `${building.name} · 由团长送到工位` : '待确认',
-        leaderName: leader?.realName ?? null,
-        leaderPhone: maskPhone(leader?.phone),
+        leaderName: contactLeader?.realName ?? null,
+        leaderPhone: maskPhone(contactLeader?.phone),
         /**
          * ⭐ 送达时刻（`HH:mm`）—— **新增下发字段**（PR-02 收口 · 2026-09-21）
          *
@@ -706,6 +714,21 @@ export class OrderService {
     };
   }
 
+  /**
+   * 「这单的代退 / 咨询该找哪位团长」——详情与截单取消共用（同一单两处必须同一个人）
+   *
+   * 判据本身在 `pickContactLeader`（纯函数 + 单测），本处只负责取候选行：
+   * 有楼就取本楼全部团长（少而稳），无楼（历史脏数据）才退化成按单取那一条。
+   */
+  private async resolveContactLeader(order: Order): Promise<TeamLeader | null> {
+    const rows = order.buildingId
+      ? await this.leaderRepo.find({ where: { buildingId: Number(order.buildingId) } })
+      : order.teamLeaderId
+        ? await this.leaderRepo.find({ where: { id: Number(order.teamLeaderId) } })
+        : [];
+    return pickContactLeader(rows, order.teamLeaderId, order.buildingId);
+  }
+
   // ==========================================================================
   // U11 · 自助取消（T4：仅截单前 + pending_pay/paid）
   // ==========================================================================
@@ -719,17 +742,23 @@ export class OrderService {
 
     const block = explainSelfCancelBlock(status, isAfterCutoff(order.mealDate));
     if (block === 'cutoff') {
-      // 40004：已截单 → 引导联系团长代退（附团长联系方式）
-      const leader = order.teamLeaderId
-        ? await this.leaderRepo.findOne({ where: { id: order.teamLeaderId } })
-        : null;
+      /**
+       * 40004：已截单 → 引导联系团长代退（附团长联系方式）
+       *
+       * ⭐ 2026-11-29：改用 `resolveContactLeader`。此前按 `order.teamLeaderId` 直取，
+       *    而「未选团长 / 跨楼绑定」的订单现在**刻意是 NULL** ⇒ 返回 `leaderContact: null`，
+       *    与「请联系团长协助」这句自相矛盾（e2e-m1 已真红）。本楼无人时改口让用户找客服。
+       */
+      const contactLeader = await this.resolveContactLeader(order);
       throw new BizException(
         ErrorCode.REFUND_NOT_ALLOWED,
-        '截单后无法自助退款，请联系团长协助',
+        contactLeader
+          ? '截单后无法自助退款，请联系团长协助'
+          : '截单后无法自助退款，请联系平台客服协助',
         undefined,
         {
-          leaderContact: leader
-            ? { name: leader.realName ?? null, phone: maskPhone(leader.phone) }
+          leaderContact: contactLeader
+            ? { name: contactLeader.realName ?? null, phone: maskPhone(contactLeader.phone) }
             : null,
         },
       );

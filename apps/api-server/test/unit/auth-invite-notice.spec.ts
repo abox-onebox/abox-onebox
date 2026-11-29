@@ -30,6 +30,7 @@ type Over = {
   userBuildingId?: number | null;
   userTeamLeaderId?: number | null;
   leaderId?: number;
+  userId?: number;
   code?: string;
 };
 
@@ -69,7 +70,7 @@ function make(over: Over = {}) {
   );
 
   const user = {
-    id: 1118,
+    id: over.userId ?? 1118,
     buildingId: over.userBuildingId === undefined ? 4 : over.userBuildingId,
     teamLeaderId: over.userTeamLeaderId ?? null,
   };
@@ -136,5 +137,45 @@ describe('AuthService.bindInvite（跨楼邀请）', () => {
     expect(notice).toBeNull();
     expect(userRepo.update).not.toHaveBeenCalled();
     expect(inviteService.bindOnInvite).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * 团长扫**自己的**码（D1 · 2026-11-29 专项复测真跑抓到）
+ *
+ * 候选池按 `isSelfLeader` 排除了本人、`checkFollowTarget` 也把「跟随自己」判成 `self`，
+ * 但 `bindInvite` 这条**写入路径**此前没调任何判据，直接写 `teamLeaderId = leader.id`
+ * ⇒ 首页出现「跟随团长：自己」，落地页还弹「已加入」。自购不计佣让钱上无害，
+ * 但这是用户能直接看到的怪状态，且与首页口径冲突。
+ *
+ * 反向自证（实测）：去掉 `isSelfLeader` 那段守卫 ⇒ 本组 2 条红（写库了、以及推荐关系被记）。
+ */
+describe('AuthService.bindInvite（团长扫自己的码）', () => {
+  it('本人就是该团长 ⇒ 不写归属、不记推荐关系，并给出说明文案', async () => {
+    // user.id 1111 == leader.userId 1111
+    const { call, userRepo, inviteService } = make({ userId: 1111, leaderId: 6 });
+    const notice = await call();
+
+    expect(userRepo.update).not.toHaveBeenCalled();
+    // 自己邀请自己不是招募：记进去只会虚增招募数
+    expect(inviteService.bindOnInvite).not.toHaveBeenCalled();
+    expect(notice).toContain('不需要跟随自己');
+    expect(notice).toContain('自购');
+  });
+
+  it('自己扫自己的码且跨楼 ⇒ 说「自己」，不说「佣金不计给他」（两条都真，但先说自己）', async () => {
+    const { call } = make({ userId: 1111, leaderBuildingId: 1, userBuildingId: 4 });
+    const notice = await call();
+
+    expect(notice).toContain('不需要跟随自己');
+    expect(notice).not.toContain('佣金不计给他');
+  });
+
+  it('同楼但不是本人（普通团员）⇒ 照常写绑定，不冒提示', async () => {
+    const { call, userRepo } = make({ userId: 1118, leaderBuildingId: 4 });
+    const notice = await call();
+
+    expect(notice).toBeNull();
+    expect(userRepo.update).toHaveBeenCalledWith(1118, { teamLeaderId: 6 });
   });
 });

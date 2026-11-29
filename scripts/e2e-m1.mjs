@@ -731,6 +731,27 @@ async function run() {
       '40004 附团长联系方式（引导代退 · C6 第一段）',
       `leaderPhone=${late.body?.data?.leaderContact?.phone}`,
     );
+
+    // 加强（2026-11-29 · D2）：不只要「非空」，还要**确实属于这单所在的楼** ——
+    // 否则「随便回退一个团长」也能让上一条恒绿。本单用户 1002 在楼 4、归属为 NULL，
+    // 正确的回落对象只能是楼 4 的在职团长（#2 王芳），不是楼 1 的李明。
+    {
+      const cdb = openFixtureDb();
+      const sameBuilding = cdb
+        .prepare(
+          `SELECT t.real_name AS name FROM ab_order o
+             JOIN ab_team_leader t ON t.building_id = o.building_id AND t.status = 1
+            WHERE o.order_no = ?`,
+        )
+        .all(orderNo2)
+        .map((r) => r.name);
+      cdb.close();
+      assert(
+        sameBuilding.includes(late.body?.data?.leaderContact?.name),
+        '40004 的团长联系方式**属于该单所在楼**（不是随便回退一个）',
+        `contact=${late.body?.data?.leaderContact?.name} 本楼在职=${sameBuilding.join(',')}`,
+      );
+    }
   } else if (!existsSync(DB_PATH)) {
     fail('构造「已截单」样本', `找不到数据库文件 ${DB_PATH}`);
   }
@@ -757,11 +778,14 @@ async function run() {
     const login1002 = await call('POST', '/auth/login', { body: { code: 'dev:1002' } });
     const token1002 = login1002.body?.data?.token;
 
-    // 用户 1002：`team_leader_id = 1`（李明，building 1）→ 属「经邀请链接绑定」
+    // 用户 1002：`team_leader_id = 1`（李明在 building 1），而 1002 自己在 building 4
+    // ⇒ ⭐ 2026-11-29「团长只服务本楼」：**跨楼绑定视为未绑定**，U1 恒下发 null。
+    //   旧用例断言 `source=bound`（跨楼也算跟随）—— 那是改口径之前的行为，属**用例过时**，
+    //   不是产品缺陷：若照旧算跟随，就是「货在 4 号楼送、佣金进 1 号楼口袋」。
     const before = (await call('GET', '/home/daily', { token: token1002 })).body?.data;
     assert(
-      before?.leader?.source === 'bound' && before?.leader?.id === 1,
-      'M5-17 U1 `leader.source=bound`：经邀请链接绑定的用户（1002 ← 团长#1）',
+      before?.leader === null,
+      'M5-17 U1 跨楼绑定（1002 在楼4 ← 团长#1 在楼1）⇒ `leader` 为 null（团长只服务本楼）',
       `source=${before?.leader?.source} id=${before?.leader?.id}`,
     );
 
@@ -774,16 +798,47 @@ async function run() {
       'U1 未选团长的用户 `leader` 为 null（不按楼猜人，旧的 building_default 已废止）',
       `leader=${JSON.stringify(d1001?.leader)}`,
     );
+    // 1001 本人就是 building 1 的**唯一**团长（#1）⇒ 候选池排除本人后必然是空数组。
+    // 这不是缺陷：`listBuildingLeaders(buildingId, excludeUserId)` 按 `isSelfLeader` 排除自己
+    // （不排除的话团长首页第一张卡就是自己，点了必报「不能选择自己」）。
+    // 旧用例断言 `length > 0` —— 那是加「排除本人」之前的行为，属**用例过时**。
     assert(
-      Array.isArray(d1001?.leaders) && d1001.leaders.length > 0,
-      'U1 同时下发本楼可选团长 `leaders[]`（首页「选择团长」候选池）',
+      Array.isArray(d1001?.leaders),
+      'U1 恒下发 `leaders` 数组（可为空，团长本人看到空池是正确行为）',
       `leaders=${JSON.stringify(d1001?.leaders)}`,
     );
     assert(
-      (d1001?.leaders ?? []).every((x) => Number.isInteger(x.id) && x.id > 0),
-      'U1 `leaders[].id` 恒为正整数（端上据此写 `PUT /me/leader`）',
+      (d1001?.leaders ?? []).every((x) => Number(x.id) !== 1),
+      'U1 候选池**排除本人**（1001 就是团长#1，池里不许有自己）',
       `ids=${(d1001?.leaders ?? []).map((x) => x.id).join(',')}`,
     );
+    // ---- 正向证据：临时把 #2（王芳）挪到 building 1 ----
+    //
+    // 种子 5 个用户**本身全是团长**、每楼恰好 1 位 ⇒ 只看 1001 只能断言「空池」，
+    // 而「空」既可能是正确排除、也可能是候选查询整个坏了（0 样本的判据等于没有判据）。
+    // 故造一位「本楼另一位团长」，一次验两件事：**含别人 + 不含自己**，跑完立刻复位。
+    const ldb = openFixtureDb();
+    try {
+      const moved = ldb.prepare('UPDATE ab_team_leader SET building_id = 1 WHERE id = 2').run();
+      assert(moved.changes === 1, '构造「本楼第二位团长」样本', 'ab_team_leader#2 building 4 → 1');
+
+      const d1001b = (await call('GET', '/home/daily', { token })).body?.data;
+      const ids = (d1001b?.leaders ?? []).map((x) => Number(x.id));
+      assert(
+        ids.includes(2) && !ids.includes(1),
+        'U1 `leaders[]` 含本楼另一位团长、且仍排除本人（候选池真实可用）',
+        `ids=${ids.join(',')}`,
+      );
+      assert(
+        (d1001b?.leaders ?? []).every((x) => Number.isInteger(x.id) && x.id > 0),
+        'U1 `leaders[].id` 恒为正整数（端上据此写 `PUT /me/leader`）',
+        `ids=${ids.join(',')}`,
+      );
+    } finally {
+      const back = ldb.prepare('UPDATE ab_team_leader SET building_id = 4 WHERE id = 2').run();
+      ldb.close();
+      assert(back.changes === 1, '第二位团长样本已复位', 'ab_team_leader#2 building 1 → 4');
+    }
     assert(
       (d1001?.items ?? []).every((x) => Number.isInteger(x.supplierId) && x.supplierId > 0),
       'M5-17 U1 `items[].supplierId` 恒为正整数（端上按 id 定位，不按无唯一约束的名字）',

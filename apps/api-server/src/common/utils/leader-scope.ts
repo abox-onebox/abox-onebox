@@ -6,6 +6,8 @@
  * 故抽到这里，**只有这一份实现**，调用方一律引用。
  */
 
+import { LeaderStatus } from '@abox/shared-types';
+
 /**
  * 「这个团长是否服务该用户所在的楼」——**一个团长的服务范围只有他自己那栋楼**
  *
@@ -89,4 +91,50 @@ export function checkFollowTarget(args: {
   if (!userBuildingId) return 'no_building';
   if (!leaderServesBuilding(leaderBuildingId, userBuildingId)) return 'cross_building';
   return null;
+}
+
+/** `pickContactLeader` 只需要这四个字段（完整实体与精简投影都能直接传） */
+export interface ContactLeaderLike {
+  id: number;
+  buildingId: number | null;
+  status: number;
+}
+
+/**
+ * 「这单要代退 / 要咨询，该找哪位团长」——归属优先，缺失时回落**本楼在职团长**
+ *
+ * ## 为什么必须有一个回落
+ * 「未选团长 / 跨楼绑定」的订单现在**刻意落 `team_leader_id = NULL`**（归属不猜人）。
+ * 但 40004 的文案是「请联系团长协助」——如果联系方式也按 `team_leader_id` 直取，
+ * 这类订单拿到的就是 `null`：**让用户去联系一个没给出的团长**。
+ * 端上只能兜成「本楼团长」四个字，用户仍然不知道该找谁。
+ *
+ * ## 为什么回落的是「本楼」而不是「随便一个」
+ * 履约本身是楼维度的：`LeaderOrderService.applyScope` 本来就把
+ * 「`team_leader_id IS NULL` 且同楼」的订单划进本楼团长的可见范围（他要负责送到工位）。
+ * 所以「无归属订单由本楼团长履约」不是这里新造的规则，而是**与工作台同一口径**。
+ * 归属（佣金）仍然是 NULL —— 本函数只解决「找谁」，不解决「钱给谁」。
+ *
+ * @param rows          候选团长（调用方按楼查，或按单查）
+ * @param orderLeaderId 订单上的 `team_leader_id`（可能为 null / 已停职 / 跨楼脏数据）
+ * @param buildingId    订单所在楼
+ * @returns 优先「订单归属且在职且同楼」，否则「本楼在职团长中 id 最小」；都没有则 null
+ */
+export function pickContactLeader<T extends ContactLeaderLike>(
+  rows: readonly T[],
+  orderLeaderId: number | null | undefined,
+  buildingId: number | null | undefined,
+): T | null {
+  if (!rows.length) return null;
+  const usable = rows.filter(
+    (r) =>
+      Number(r.status) === LeaderStatus.ACTIVE && leaderServesBuilding(r.buildingId, buildingId),
+  );
+  if (!usable.length) return null;
+  if (orderLeaderId) {
+    const own = usable.find((r) => Number(r.id) === Number(orderLeaderId));
+    if (own) return own;
+  }
+  // 稳定取最小 id：不表达「他是这单的归属」，只保证同一单每次给同一个人（可复现）
+  return usable.reduce((min, r) => (Number(r.id) < Number(min.id) ? r : min), usable[0]);
 }

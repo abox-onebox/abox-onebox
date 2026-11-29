@@ -14,6 +14,7 @@ import { BizException } from '../../common/exceptions/biz.exception';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { maskAccount } from '../../common/utils/crypto';
+import { leaderServesBuilding } from '../../common/utils/leader-scope';
 import { money, toYuan } from '../../common/utils/money';
 import { now, toBjIso } from '../../common/utils/time';
 import { Building } from '../../database/entities/building.entity';
@@ -109,6 +110,23 @@ export class TeamLeaderService {
       else if (ref?.kind === 'user') inviterUserId = ref.id;
     }
     const at = now();
+    /**
+     * ⚠️ 2026-11-29：跟随归属**只在邀请人与被推荐人同楼时**写入
+     *
+     * 申请团长时 `dto.buildingId` 是「我要服务哪栋楼」，与邀请人所在的楼是两件事。
+     * 此前无条件写 `teamLeaderId: inviterLeaderId`，于是一个 A 座团长推荐的人申请去
+     * D 座当团长，库里就会留下「楼在 D 座、跟随团长在 A 座」——正是我们在生产里
+     * 手工清掉的那批脏数据的成因。下游（`MealService` / `OrderService.resolveLeader`）
+     * 本来就会把跨楼绑定当无效，所以**这里写 null 不改变任何归属结果**，
+     * 只是不再往库里种一条永远无效的绑定。
+     */
+    let followLeaderId: number | null = inviterLeaderId;
+    if (inviterLeaderId) {
+      const inviter = await this.leaderRepo.findOne({ where: { id: Number(inviterLeaderId) } });
+      if (!inviter || !leaderServesBuilding(inviter.buildingId, dto.buildingId)) {
+        followLeaderId = null;
+      }
+    }
     // ⭐ M5-13：见习费率同样走配置真源（原本是 `LEADER_LEVEL_META[TRAINEE].rate` 常量）——
     // 「建档」是费率快照的第一个写点，它读常量就意味着「运营改配置对新建档无效」。
     const traineeRate = (await this.bizConfig.commissionRate(LeaderLevel.TRAINEE)).toFixed(4);
@@ -134,10 +152,10 @@ export class TeamLeaderService {
         : await leaderRepo.save({ userId, ...payload });
 
       // 身份归属：办公楼（用户从此归属该楼）+ 邀请人（自荐 / USR 推荐为 null，
-      // 只有 LDR 团长推荐才跟随其团队——团长推荐别人当团长时，被推荐人仍归属自身办公楼）
+      // 只有 LDR 团长推荐才跟随其团队——**且必须同楼**，跨楼写进去是永远无效的脏数据）
       await manager.getRepository(User).update(userId, {
         buildingId: dto.buildingId,
-        teamLeaderId: inviterLeaderId,
+        teamLeaderId: followLeaderId,
       });
 
       // 推荐关系与身份**同事务**落库 —— 半成功会让 C2 晋级审计永久缺一条

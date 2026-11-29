@@ -13,7 +13,7 @@ import { UserStatus } from '../../common/constants/user-status';
 import { JwtPayload } from '../../common/decorators/auth.decorator';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { money, toYuan } from '../../common/utils/money';
-import { leaderServesBuilding } from '../../common/utils/leader-scope';
+import { isSelfLeader, leaderServesBuilding } from '../../common/utils/leader-scope';
 import { LeaderLookupService } from '../../common/services/leader-lookup.service';
 import { parseReferralCode } from '../team-leader/share.service';
 import {
@@ -199,6 +199,21 @@ export class AuthService {
     if (parsed.kind === 'leader') {
       // 既有行为：LDR 团长码 → 绑定 teamLeaderId / buildingId + 落 inviterLeaderId
       const leader = await this.leaderLookup.requireActiveByCode(inviteCode); // 无效/停职 → 30007
+
+      /**
+       * ⛔ 团长扫**自己的**码：不写归属，也不记推荐关系
+       *
+       * `checkFollowTarget` 早已把「跟随自己」判为 `self`（候选池也按 `isSelfLeader`
+       * 排除本人），但这条写入路径此前**没有调用任何判据**，直接
+       * `patch.teamLeaderId = leader.id` —— 端上于是出现「跟随团长：自己」，
+       * 落地页还弹「已加入」。自购不计佣让钱上无害，但这是用户能直接看到的怪状态，
+       * 且与首页「选团长」的口径冲突（列表里没有自己，扫码却能绑自己）。
+       *
+       * 一并跳过 `bindOnInvite`：自己邀请自己不是招募，记进去只会虚增招募数。
+       */
+      if (isSelfLeader(user.id, leader.userId)) {
+        return '你本人就是这位团长，不需要跟随自己 —— 本单按自购处理，不计佣金。';
+      }
 
       const patch: { teamLeaderId?: number; buildingId?: number } = {};
       /**

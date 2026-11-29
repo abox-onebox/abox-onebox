@@ -71,9 +71,12 @@ export class BuildingService {
    *    2026-11-11 补排期后这类楼变成「能看不能买」（首页 canOrder=true、下单抛 `30007`），
    *    故本方法已改为 **只返回有在职团长的楼**，从源头不给用户必然失败的选择（P0-5 收口）。
    *
-   * ⚠️ 一栋楼可能有多个在职团长记录（历史数据），取 **id 最小**的那个 ——
-   *    与 `MealService.resolveLeader` 的回落判据（`order: { id: 'ASC' }`）逐字一致。
-   *    若此处换成「最新任命」，端上显示的团长与下单实际挂靠的团长就可能是两个人。
+   * ⚠️ 一栋楼可能有多个在职团长，`leaderName` 只取 **id 最小**的那个**作展示提示用**
+   *    （排序只为稳定，不表达归属）。⭐ 2026-11-29 订正：此处原写「与
+   *    `MealService.resolveLeader` 的回落判据逐字一致」——那条「按楼取 id 最小团长」
+   *    的回落判据已**永久废止**（它把真实订单记给了种子假团长李明 #1）。归属只能由
+   *    用户在首页「选择团长」自己定；本字段不参与任何归属判断，`leaderCount` 才是
+   *    「这栋楼有没有团长」的判据。**别再把它当归属依据。**
    */
   async listSelectable(): Promise<{ list: BuildingOption[]; note: string }> {
     const rows = await this.buildingRepo.find({

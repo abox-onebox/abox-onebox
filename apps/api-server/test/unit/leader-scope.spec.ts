@@ -3,6 +3,7 @@ import {
   isSelfLeader,
   isSelfPurchase,
   leaderServesBuilding,
+  pickContactLeader,
 } from '../../src/common/utils/leader-scope';
 
 /**
@@ -146,5 +147,60 @@ describe('checkFollowTarget（首页选团长 · 与候选池同源）', () => {
 
   it('团长档案缺 userId（脏数据）⇒ 不做自选判定，不误拦正常绑定', () => {
     expect(checkFollowTarget({ ...base, leaderUserId: null })).toBeNull();
+  });
+});
+
+/**
+ * 「这单该找哪位团长」—— 40004 代退引导与订单详情共用（2026-11-29 修）
+ *
+ * 起因是一条 e2e 真红：`team_leader_id = NULL` 的订单（未选团长 / 跨楼绑定）触发截单
+ * 取消时，40004 的文案是「请联系团长协助」，而 `leaderContact` 因为按归属直取而返回
+ * `null` —— **让用户去联系一个没给出的团长**。端上只能兜成「本楼团长」四个字。
+ *
+ * 反向自证（已实测，不是推测）：
+ *   · 去掉 `pickContactLeader` 里的同楼过滤（`leaderServesBuilding` 恒真）⇒ 红的**恰好 1 条**
+ *     （「订单归属是跨楼脏数据 ⇒ 不给他」）；
+ *   · 去掉在职过滤（`status` 判定）⇒ 红 **3 条**（停职回落 / 本楼无在职 / 无楼的停职归属）。
+ */
+describe('pickContactLeader（截单代退找谁 · 归属优先、缺失回落本楼）', () => {
+  const leader = (id: number, buildingId: number | null, status = 1) => ({
+    id,
+    buildingId,
+    status,
+  });
+
+  it('订单归属在职且同楼 ⇒ 就用他（即使不是 id 最小的那个）', () => {
+    const rows = [leader(6, 1), leader(9, 1)];
+    expect(pickContactLeader(rows, 9, 1)?.id).toBe(9);
+  });
+
+  it('订单没归属（未选团长 / 跨楼绑定落 NULL）⇒ 回落本楼在职团长，不再返回 null', () => {
+    const rows = [leader(7, 1), leader(6, 1)];
+    expect(pickContactLeader(rows, null, 1)?.id).toBe(6);
+  });
+
+  it('订单归属已停职 ⇒ 回落本楼在职团长（不能把停职者的手机号给用户）', () => {
+    const rows = [leader(1, 1, 2), leader(6, 1, 1)];
+    expect(pickContactLeader(rows, 1, 1)?.id).toBe(6);
+  });
+
+  it('订单归属是跨楼脏数据 ⇒ 不给他，回落本楼（团长只服务本楼）', () => {
+    const rows = [leader(1, 4, 1), leader(6, 1, 1)];
+    expect(pickContactLeader(rows, 1, 1)?.id).toBe(6);
+  });
+
+  it('本楼没有在职团长 ⇒ null（调用方改口「联系平台客服」）', () => {
+    expect(pickContactLeader([leader(1, 1, 2)], null, 1)).toBeNull();
+    expect(pickContactLeader([], null, 1)).toBeNull();
+  });
+
+  it('订单连楼都没有（历史脏数据）⇒ 只认归属那条，且必须在职', () => {
+    expect(pickContactLeader([leader(6, null), leader(8, null)], 6, null)?.id).toBe(6);
+    expect(pickContactLeader([leader(6, null, 2)], 6, null)).toBeNull();
+  });
+
+  it('同分时取 id 最小：同一单每次给同一个人（可复现，不在每次请求里换人）', () => {
+    const rows = [leader(9, 1), leader(6, 1), leader(7, 1)];
+    expect(pickContactLeader(rows, null, 1)?.id).toBe(6);
   });
 });
