@@ -13,6 +13,7 @@ import { UserStatus } from '../../common/constants/user-status';
 import { JwtPayload } from '../../common/decorators/auth.decorator';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { money, toYuan } from '../../common/utils/money';
+import { leaderServesBuilding } from '../../common/utils/leader-scope';
 import { LeaderLookupService } from '../../common/services/leader-lookup.service';
 import { parseReferralCode } from '../team-leader/share.service';
 import {
@@ -161,6 +162,9 @@ export class AuthService {
    *    归属错位是钱的事；USR 只是「谁推荐你当团长」，缺失仅意味着没有推荐奖励归属）。
    * 3. **已有归属时换绑只改 `ab_user`**：楼栋**不动**（他还在原来那栋楼吃饭；
    *    把他从 A 楼搬到 B 楼是「办公楼变更」，属 L15 需后台审核的事项，不由扫码决定）。
+   *    ⭐ 2026-11-29 追加：**跨楼团长码不写绑定** —— 团长只服务本楼，
+   *    写了也会被 `MealService` / `OrderService` 判为无效（见下方 `crossBuilding`）。
+   *    只保留推荐关系（`bindOnInvite`），团长招募统计不受影响。
    * 4. **邀请关系不改写**（`bindOnInvite` 内部保证）—— 邀请人是历史事实。
    * 5. **USR 码不绑定 `teamLeaderId` / `buildingId`**：推荐人是普通用户，没有可跟随的团长；
    *    被推荐人归属其自身办公楼即可（申请成为团长时再决定服务楼）。
@@ -178,7 +182,22 @@ export class AuthService {
       const leader = await this.leaderLookup.requireActiveByCode(inviteCode); // 无效/停职 → 30007
 
       const patch: { teamLeaderId?: number; buildingId?: number } = {};
-      if (Number(user.teamLeaderId ?? 0) !== Number(leader.id)) patch.teamLeaderId = leader.id;
+      /**
+       * ⚠️ 2026-11-29：**跨楼团长码不写绑定**（团长只服务本楼）
+       *
+       * 这一段此前会把「别栋团长」直接写进 `team_leader_id`，而楼保持不变 ——
+       * 于是库里出现「楼在 D 座、团长在 A 座」。下游现在两处都会把它当无效：
+       * `MealService.resolveLeader` 判 `leaderServesBuilding` 失败返回 null，
+       * `OrderService.resolveLeader` 同样不归他。结果就是**用户扫了链接、
+       * 首页却显示「尚未选择团长」**，看起来像坏了。
+       *
+       * 所以这里直接不写，只保留推荐关系（下面 `bindOnInvite` 仍记 inviterLeaderId，
+       * 团长招募统计不受影响）。同楼码、或用户还没有楼（首次扫码补楼）时行为不变。
+       */
+      const crossBuilding = !leaderServesBuilding(leader.buildingId, user.buildingId);
+      if (!crossBuilding && Number(user.teamLeaderId ?? 0) !== Number(leader.id)) {
+        patch.teamLeaderId = leader.id;
+      }
       // ⚠️ 楼栋**只在还没有归属时**补 —— 换团长不换楼（见本方法头注 ③）。
       if (!user.buildingId && leader.buildingId) patch.buildingId = leader.buildingId;
 
