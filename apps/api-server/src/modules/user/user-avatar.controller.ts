@@ -1,13 +1,13 @@
 import { Controller, Post, UseInterceptors, UploadedFile, Inject, HttpCode } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags, ApiOperation, ApiConsumes } from '@nestjs/swagger';
-import { extname } from 'path';
 import { randomUUID } from 'crypto';
 
 import { CurrentUser, JwtPayload } from '../../common/decorators/auth.decorator';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { ErrorCode } from '../../common/constants/error-code';
 import { STORAGE_PROVIDER, StorageProvider } from '../../providers/storage/storage.provider';
+import { detectImageKind, extOfKind, mimeOfKind } from '../../common/utils/image-magic';
 import { UserService } from './user.service';
 
 /**
@@ -26,10 +26,12 @@ import { UserService } from './user.service';
  * ## 限制
  * 头像压到 ≤2MB（chooseAvatar 拿到的微信头像通常几百 KB）；表单字段名 `file`。
  */
+/**
+ * 只取 `buffer` —— 与 `media.controller.ts` 同一条裁定（2026-11-29 H6）：
+ * 扩展名与 Content-Type 由**字节**决定，不由 `originalname` / `mimetype` 决定。
+ */
 interface UploadedShape {
   buffer: Buffer;
-  originalname?: string;
-  mimetype?: string;
 }
 
 @ApiTags('用户·头像')
@@ -55,12 +57,15 @@ export class UserAvatarController {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BizException(ErrorCode.PARAM_INVALID, '缺少上传文件');
     }
-    const ext = extname(file.originalname ?? '').toLowerCase() || '.png';
-    const key = `avatars/${user.sub}/${randomUUID()}${ext}`;
+    const kind = detectImageKind(file.buffer);
+    if (!kind) {
+      throw new BizException(ErrorCode.PARAM_INVALID, '只支持 PNG / JPEG / WebP / GIF 图片');
+    }
+    const key = `avatars/${user.sub}/${randomUUID()}${extOfKind(kind)}`;
     const res = await this.storage.upload({
       key,
       buffer: file.buffer,
-      contentType: file.mimetype,
+      contentType: mimeOfKind(kind),
     });
     await this.userService.updateAvatar(user.sub, res.url);
     return { url: res.url };

@@ -9,10 +9,10 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags, ApiOperation, ApiConsumes } from '@nestjs/swagger';
-import { extname } from 'path';
 import { randomUUID } from 'crypto';
 
 import { STORAGE_PROVIDER, StorageProvider } from '../../providers/storage/storage.provider';
+import { detectImageKind, extOfKind, mimeOfKind } from '../../common/utils/image-magic';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { Roles } from '../../common/decorators/auth.decorator';
 import { BizException } from '../../common/exceptions/biz.exception';
@@ -33,11 +33,15 @@ import { ErrorCode } from '../../common/constants/error-code';
  * 当前主要为「门店实拍 / 证照照片」（供应商照片墙）。上传拿到 url 后由
  * `PUT /admin/suppliers/:id/photos` 写入 `ab_supplier.store_photos`。
  */
-// 仅取必要字段，避免强依赖 @types/multer（与项目其它处一致的结构化轻量类型）
+/**
+ * 只取 `buffer` —— **刻意不声明 `originalname` / `mimetype`**
+ *
+ * 2026-11-29 H6：这两个字段是客户端声明，用它们决定落盘扩展名正是「扩展名与内容
+ * 不符」的成因。类型上不给出，后来者想用就得显式加回来，而 `scripts/check-image-magic.mjs`
+ * 会盯着这两处上传是否仍走字节判定。
+ */
 interface UploadedShape {
   buffer: Buffer;
-  originalname?: string;
-  mimetype?: string;
 }
 
 @ApiTags('后台·媒体上传')
@@ -64,13 +68,24 @@ export class MediaController {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BizException(ErrorCode.PARAM_INVALID, '缺少上传文件');
     }
-    const ext = extname(file.originalname ?? '').toLowerCase() || '.jpg';
+    /**
+     * ⚠️ 2026-11-29 H6：**扩展名与 Content-Type 一律由字节决定**
+     *
+     * 原写法 `extname(originalname) || '.jpg'` + `mimetype` 是纯客户端声明 ——
+     * 把 PNG 改名成 `.jpg` 就能落一个扩展名与内容不符的对象（细节见
+     * `common/utils/image-magic.ts` 头注释）。判不出格式就拒绝，不猜。
+     */
+    const kind = detectImageKind(file.buffer);
+    if (!kind) {
+      throw new BizException(ErrorCode.PARAM_INVALID, '只支持 PNG / JPEG / WebP / GIF 图片');
+    }
+    const ext = extOfKind(kind);
     const datePart = new Date().toISOString().slice(0, 10);
     const key = `uploads/${datePart}/${randomUUID()}${ext}`;
     const res = await this.storage.upload({
       key,
       buffer: file.buffer,
-      contentType: file.mimetype,
+      contentType: mimeOfKind(kind),
     });
     return { url: res.url };
   }

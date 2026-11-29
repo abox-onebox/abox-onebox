@@ -385,6 +385,51 @@ const GATES = {
    */
   'mp:ux-terms': { cwd: '.', cmd: 'node scripts/check-mp-ux-terms.mjs' },
   /**
+   * ⛔ H6-1（2026-11-29）：**分享卡片封面不得再用本地静态图**
+   *
+   * 缺陷本体：`onShareAppMessage` 曾传 `imageUrl: '/static/share-cover.jpg'`，那张是
+   * **「四菜一饭」热食实拍**，而在售的是预包装食品 —— 卡片与货架对不上，且持续对外
+   * 暗示「这家做热食」，与申报的经营定性相反。它**不会报错**：路径指向不存在的图，
+   * 微信照样转发成功，编译 / e2e / 任何构建都是绿的。
+   *
+   * 判据：① 分享回调里的 `imageUrl` 必须是 `https://` 字面量（模板串/变量也不放行，
+   * 静态判不了指向就等于不知道会不会又是热食实拍）；② `src/static` 下位图必须为 0
+   * （uni 全量复制 static，图会进主包且躲过一切审查）。③ 分享回调数 <2 ⇒ broken。
+   * 自带 7 条自证，含「模板串必报」「static 位图必报」「目录不存在返回 null 不许当 0」。
+   */
+  'share:cover': { cwd: '.', cmd: 'node scripts/check-share-cover.mjs' },
+  /**
+   * ⛔ H6-2（2026-11-29）：**团长归属写入口台账**（双向全等 + 守卫必须真被调用）
+   *
+   * 病根不是判据写错，而是**判据存在 ≠ 每条写入路径都调用它**：团长扫自己的码时
+   * `bindInvite` 没调 `isSelfLeader`，直接 `patch.teamLeaderId = leader.id`
+   * ⇒ 端上出现「跟随团长：自己」，落地页还弹「已加入」。编译不报错、e2e 覆盖不到。
+   *
+   * 判据：① 扫到的写入点集合 == 台账登记集合（按「文件 + 锚字符串」比对，不用行号）；
+   * ② 每条台账的 guard **必须在写入点所在方法体内被调用**（只 import 不够 ——
+   * 「函数在文件里、这条分支没调它」正是缺陷形态）；③ 四个判据函数不得被复制第二份；
+   * ④ 覆盖面 < 台账去重后的位置数 ⇒ broken。
+   * 反证已跑：摘掉 `isSelfLeader` 守卫 ⇒ 立刻红并点名 `auth.service.ts:235`。
+   */
+  'leader:attribution': { cwd: '.', cmd: 'node scripts/check-leader-attribution.mjs' },
+  /**
+   * ⛔ H6-3（2026-11-29）：**上传链路的扩展名必须由字节决定**
+   *
+   * 缺陷本体：`/admin/uploads` 与 `/me/avatar` 都用 `extname(originalname)` 决定落盘
+   * 扩展名、并把客户端 `mimetype` 原样传给存储层 —— 把 PNG 改名成 `.jpg` 就能落一个
+   * 扩展名与内容不符的对象。微信 `<image>` 能容错渲染 ⇒ **长期不一致而无人发现**。
+   *
+   * 判据：① 用真源 `detectImageKind` 自证四种签名 + 非图片/超短/空值必须 null；
+   * ② 两个上传端点（剥注释后）必须出现 `detectImageKind(`，且不得出现 `extname(` /
+   * `file.mimetype` / `file.originalname`；③ 端点少一个 ⇒ broken。
+   * ⚠️ 附加项「仓库内被跟踪位图扩展名 ↔ 魔数」当前是 0 张，每次都会显式打印「未适用」，
+   *    **不记 OK**（0 样本记 OK 就是恒绿）。
+   */
+  'img:magic': {
+    cwd: 'apps/api-server',
+    cmd: 'ts-node -r tsconfig-paths/register src/common/media/image-magic-audit.ts',
+  },
+  /**
    * ⛔ 小程序端不得出现「踩踏式清态」（P1-16 防复发）。
    *
    * 缺陷本体：`pages/order-list/order-list.vue` 的四档计数是**裸调** `fetchOrders`
@@ -719,6 +764,12 @@ const ALIASES = {
     'mp:no-font',
     // S9 收口：用户端文案去餐化术语一致性 —— 纯静态、毫秒级；扫描类门禁自带 0 样本守卫
     'mp:ux-terms',
+    // H6-1（2026-11-29）：分享卡片封面不得用本地静态图（热食实拍防复发）—— 纯静态、毫秒级
+    'share:cover',
+    // H6-2（2026-11-29）：团长归属写入口台账（新增写入口必须显式登记 + 守卫真被调用）—— 秒级
+    'leader:attribution',
+    // H6-3（2026-11-29）：上传链路按字节判格式（扩展名/类型不得由客户端声明决定）—— 约 3 秒
+    'img:magic',
   ],
 };
 
@@ -835,6 +886,16 @@ const REPORT_RE = {
   'mp:auth-state': [/^ {4}陈旧裁决: .*$/m, /^✅ 全部通过.*$/m],
   // mp:no-bare-call：自证汇总 + 覆盖面（调用点总数；0 样本时脚本自行 exit 2，不会静默）
   'mp:no-bare-call': [/^\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖面：\s*\d+ 个页面文件.*$/m],
+  // share:cover：自证汇总 + 覆盖面（分享回调数；<2 时脚本自行 exit 2，不会静默）
+  'share:cover': [/^\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖面：\s*\d+ 个分享回调.*$/m],
+  // leader:attribution：自证汇总 + 覆盖面（写入点数 / 判据定义唯一性）
+  'leader:attribution': [/^\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖面：\s*\d+ 个源文件.*$/m],
+  // img:magic：自证汇总 + 覆盖面 + **附加项显式状态**（0 张时必须看到「未适用」，不许静默记 OK）
+  'img:magic': [
+    /^\[自证\] 汇总 \d+\/\d+.*$/m,
+    /^③ 覆盖面：\s*\d+ 个上传端点.*$/m,
+    /^④ 附加项：.*$/m,
+  ],
 };
 
 /**
