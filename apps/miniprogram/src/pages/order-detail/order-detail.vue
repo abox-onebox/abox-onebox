@@ -257,12 +257,28 @@
           </view>
         </template>
         <template v-else>
-          <!-- 本页是阅读页，唯一「向前」的动作是回首页看今日组合。
-               ⚠️ 取消订单属破坏性操作：改造前它是红渐变大按钮、且排在第一位，
-               视觉重量高于一切，既抢注意力又容易误触 ⇒ 改为红色文字链置底。 -->
-          <button class="action-primary" hover-class="action-primary--hover" @tap="goHome">
+          <!-- ⭐ 2026-11-29 修：待支付时主按钮是「去支付」
+               此前本页只有「返回首页 / 取消订单」，用户一旦离开支付结果页，
+               整条链路上**再也找不到付款入口**，只能重新下单 —— 实测已产生废单
+               （订单一直停在 pending_pay，用户以为漏付了）。
+               取消订单仍保持红字置底：破坏性操作不该抢主位。 -->
+          <button
+            v-if="payable"
+            class="action-primary"
+            hover-class="action-primary--hover"
+            :disabled="paying"
+            @tap="goPay"
+          >
+            {{ paying ? '支付中…' : `去支付 ${fenToYuanText(detail.payAmountFen)}` }}
+          </button>
+          <button v-else class="action-primary" hover-class="action-primary--hover" @tap="goHome">
             返回首页
           </button>
+          <view v-if="payable" class="action-row">
+            <button class="action-ghost" hover-class="action-ghost--hover" @tap="goHome">
+              返回首页
+            </button>
+          </view>
           <button
             v-if="cancellable"
             class="action-text action-text--danger"
@@ -299,6 +315,7 @@ import type { OrderDetailResult, OrderTimelineNode } from '@abox/shared-types';
 import { fetchOrderDetail, submitOrderRating } from '@/api/order';
 import { ApiError } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
+import { useWechatPay } from '@/composables/use-wechat-pay';
 import { SLOT_LABEL, fenToYuanText, formatDateTime, formatMealDate } from '@/utils/format';
 import { buildUrl, navigateTo, pageQuery, switchTab } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
@@ -315,6 +332,39 @@ const cancellable = computed(() => {
   const s = detail.value?.status;
   return s === OrderStatus.PENDING_PAY || s === OrderStatus.PAID;
 });
+
+/**
+ * 可继续支付：仅待支付。
+ *
+ * ⭐ 2026-11-29：本页此前**没有**任何支付入口（只有状态文案「30 分钟内完成支付」），
+ *    用户离开支付结果页后再也付不了，只能重新下单 —— 实测已产生废单。
+ *
+ * ⚠️ 端上**不自己判超时**：30 分钟自动取消由服务端兜底。本地时钟与服务端不一致时，
+ *    「端上以为还能付」比「点下去服务端报错」更难排查，故一律以服务端返回为准。
+ */
+const payable = computed(() => detail.value?.status === OrderStatus.PENDING_PAY);
+
+const { pay, paying } = useWechatPay();
+
+/** 继续支付：`pay()` 内部走「拉预支付 → 唤起收银台 → 轮询 U8」，回来按服务端状态重载 */
+async function goPay(): Promise<void> {
+  try {
+    const res = await pay(orderNo.value);
+    uni.showToast({
+      title: res.paid ? '支付成功' : '支付未完成',
+      icon: res.paid ? 'success' : 'none',
+    });
+    await load();
+  } catch (e) {
+    // 用户在收银台点「取消」是正常操作，不该弹成错误
+    const msg = e instanceof Error ? e.message : '';
+    if (/cancel/i.test(msg)) {
+      uni.showToast({ title: '已取消支付', icon: 'none' });
+    } else {
+      toastApiError(e);
+    }
+  }
+}
 
 /**
  * 异常态 = 取消 / 退款族（原型用灰渐变卡片表示「这单不再往前走」）

@@ -78,12 +78,24 @@ export class ShareService {
     //    端上无需自行拼 LDR+id（避免邀请码规则在端上留第二份真源）。
     const scene = inviteCode;
     const size = Math.min(Math.max(Math.floor(width) || 430, 280), 1280);
-    const key = `qrcodes/${scene}-${size}.png`;
+    /**
+     * ⭐ 2026-11-29 修复：**扩展名必须是 `.jpg`，微信返回的是 JPEG 不是 PNG**
+     *
+     * 故障现场：原写成 `.png`，注释还写着「微信返回的是 PNG 流」（错的那句就是病根）。
+     * 实测 `od -c` 该文件头为 `377 330`（0xFFD8）、`file` 判为 `JPEG image data, 430x430`；
+     * 而 nginx 按扩展名回 `Content-Type: image/png`，响应头又带 `X-Content-Type-Options: nosniff`
+     * ⇒ 客户端**不允许按内容嗅探**，只能按声明的 PNG 去解 JPEG，于是二维码只画出残缺一角。
+     *
+     * ⚠️ 改扩展名即可，不需要转码：小程序 `<image>` 与 canvas `drawImage` 都按内容解码。
+     * ⚠️ 旧 key（`.png`）留在磁盘上的文件成了孤儿，且内容本就是 JPEG —— 部署后删掉即可，
+     *    不要「重命名成 .png 继续用」，那会把同一个坑留着。
+     */
+    const key = `qrcodes/${scene}-${size}.jpg`;
 
     let cached = this.qrcodeCache.get(key);
     if (!cached) {
       const { buffer, contentType } = await this.wxMini.getUnlimitedQRCode(scene, size);
-      // 微信返回的是 PNG 流，storage key 固定 .png；contentType 仅作记录
+      // ⚠️ 不信任 contentType 的字面值（历史包袱：这里曾误以为是 PNG），扩展名以实测格式为准
       const saved = await this.storage.upload({ key, buffer, contentType });
       cached = { url: saved.url, base64: buffer.toString('base64') };
       this.qrcodeCache.set(key, cached);

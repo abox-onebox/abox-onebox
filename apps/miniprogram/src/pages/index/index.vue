@@ -634,11 +634,14 @@ onShow(() => {
   void loadSupplierPhotos();
 });
 
-// 首页右上角「···→转发」出标准小程序卡片：真实产品图封面 + 产品名/价格，落到首页。
+// 首页右上角「···→转发」出标准小程序卡片：落到首页，封面用微信默认截屏。
+// ⚠️ 2026-11-29 去掉自定义 imageUrl：原指向 `/static/share-cover.jpg`，
+//    那是「四菜一饭」的热食实拍（11-21 换入），而小程序内在售的是预包装食品——
+//    卡片上放一个我们并不卖的东西，既对不上商品，也在持续提示「这家在做热食」。
+//    宁可用微信截的当前页（首页本身是品牌配色 + 真实套餐），也不放错图。
 onShareAppMessage(() => ({
   title: 'ABox 一盒 · ¥25.80 / 份',
   path: '/pages/index/index',
-  imageUrl: '/static/share-cover.jpg',
 }));
 </script>
 

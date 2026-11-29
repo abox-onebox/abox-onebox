@@ -257,7 +257,7 @@ export class OrderService {
     const recipientName = inName ?? user.recipientName ?? null;
     const workstation = inStation ?? user.workstation ?? null;
 
-    // ④ 团长归属（邀请码优先，回落用户默认绑定）→ 30007
+    // ④ 团长归属（邀请码优先，回落用户默认绑定）；**都没有 → null（本楼未归属）**
     const leader = await this.resolveLeader(dto.leaderCode, user);
 
     // ⑤ 楼群与分配矩阵命中 → 30005
@@ -412,7 +412,7 @@ export class OrderService {
       const entity = m.getRepository(Order).create({
         orderNo,
         userId,
-        teamLeaderId: leader.id,
+        teamLeaderId: leader?.id ?? null,
         buildingId: user.buildingId!,
         buildingGroupId,
         setMealId: assignment.setMealId,
@@ -1775,14 +1775,38 @@ export class OrderService {
   }
 
   /**
-   * 团长归属：邀请码优先，回落用户默认绑定
+   * 团长归属：邀请码优先，回落用户默认绑定；**都没有则返回 `null`（无归属）**
    *
    * ⚠️ M5-11（缺陷 #92 收口）：**邀请码解析已收敛到 `LeaderLookupService`** ——
    *    此前本方法内联抄了一份与 `MealService.findLeaderByCode` 同样的正则，
    *    「同一件事的第二份表述」。本方法现在只剩「无效 / 停职即抛 30007」这条**策略**，
    *    解析与查表交给那唯一一份实现。
+   *
+   * ## ⭐ 2026-11-29 去掉「猜团长」的兜底（真实故障复盘）
+   *
+   * 原第三条分支：`buildingId` 有值就取该楼 `status=1` 里 **id 最小**的团长兜底。
+   * 实测后果（2026-11-29 生产）：合作伙伴经分享卡片进入后点了「跳过」未绑定，
+   * 下单被静默挂给 **#1 李明**（种子假团长、phone 18600000001）——
+   * 订单在真团长的「本楼订单」里查不到，佣金也记到一个不存在的真人头上。
+   * 「id 最小」在任何业务口径下都不是「该给谁」，这是**猜测**而不是**归属规则**。
+   *
+   * 现在的语义：
+   *   · 有邀请码 → 用它（无效/停职照旧抛 30007）；
+   *   · 有绑定且在职 → 用它；
+   *   · 都没有 → `null` ⇒ 订单 `team_leader_id` 落 NULL（该列可空，已核实 schema）。
+   *     此时**不阻断下单**（转化优先），订单进入「本楼未归属」池：
+   *     `LeaderWorkbenchService.scopeOrders` 的
+   *     `(team_leader_id IS NULL AND building_id = :bid)` 分支本来就能捞到它，
+   *     团长看得见、可事后指派；`team_leader_id` 为空的单不产生佣金对象
+   *     （见本文件顶部 `autoConfirmByDate` 的相关说明），不会把钱记给错人。
+   *
+   * ⚠️ 与 `availability.reason === 'leader_unavailable'`（楼里**一个在职团长都没有**）
+   *    是两件事，那条硬拦保留：楼里有人但不能确定是谁，与楼里根本没人，处置不同。
    */
-  private async resolveLeader(leaderCode: string | undefined, user: User): Promise<TeamLeader> {
+  private async resolveLeader(
+    leaderCode: string | undefined,
+    user: User,
+  ): Promise<TeamLeader | null> {
     if (leaderCode) {
       return this.leaderLookup.requireActiveByCode(leaderCode);
     }
@@ -1792,14 +1816,7 @@ export class OrderService {
       : null;
     if (own && own.status === LeaderStatus.ACTIVE) return own;
 
-    if (user.buildingId) {
-      const fallback = await this.leaderRepo.findOne({
-        where: { buildingId: user.buildingId, status: 1 },
-        order: { id: 'ASC' },
-      });
-      if (fallback) return fallback;
-    }
-    throw new BizException(ErrorCode.LEADER_NOT_FOUND, '未绑定团长，请通过团长邀请链接进入');
+    return null;
   }
 
   /**
@@ -1808,9 +1825,9 @@ export class OrderService {
    * ⚠️ 返回 `{ building, groupId }`：`building.status` 要喂给可订性判定，
    *    只带 `groupId` 出去等于在这一步丢掉楼宇状态（N1 的洞）。
    *
-   * ⚠️ `resolveLeader` 上方那行「未绑定团长，请通过团长邀请链接进入」（`LEADER_NOT_FOUND`）
-   *    **与本方法无关，不要一起改** —— 「未绑团长」与「未绑楼」是两件事，
-   *    而且两行的旧文案里都有「请通过团长邀请链接进入」，极易被顺手清掉。
+   * ⚠️ 与「未绑团长」是两件事，不要混改：「未绑楼」在这里报 `USER_BUILDING_UNBOUND`(20016)，
+   *    端上据此换「去选楼」空态；而「未绑团长」自 2026-11-29 起**不再报错**（订单落 NULL 无归属，
+   *    见 `resolveLeader` 注释）—— 旧注释里那句「请通过团长邀请链接进入」已随兜底一并删除。
    */
   private async resolveGroup(user: User): Promise<{ building: Building; groupId: number }> {
     if (!user.buildingId) {

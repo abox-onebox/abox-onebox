@@ -42,6 +42,18 @@
       </view>
     </view>
 
+    <!-- 交付日期切换（⭐ 2026-11-29）
+         用户「今天下单」买的是「明天送达」的餐。此前本页固定查今天，
+         于是新进来的单永远不在这页出现 —— 团长以为没单，实际是看错了日子。 -->
+    <view class="datebar">
+      <view class="datebar__item" :class="{ 'is-active': dayOffset === 0 }" @tap="switchDay(0)">
+        <text class="datebar__label">今天送达</text>
+      </view>
+      <view class="datebar__item" :class="{ 'is-active': dayOffset === 1 }" @tap="switchDay(1)">
+        <text class="datebar__label">明天送达</text>
+      </view>
+    </view>
+
     <!-- 筛选（原型无此条，保留为可用性优化：本楼订单可到 40+ 单） -->
     <scroll-view class="tabs" scroll-x :show-scrollbar="false">
       <view class="tabs__inner">
@@ -183,13 +195,35 @@ const tabs = [
 
 const { run, loading } = useRequest();
 
+/**
+ * 北京日期串（`YYYY-MM-DD`），**不依赖设备时区**
+ *
+ * ⚠️ 不用 `toISOString().slice(0, 10)`：那是 UTC 日期，北京时间晚 8 点后会差一天。
+ *    这里把「当前 UTC 毫秒 + 8 小时」当作北京墙钟，再取它自己的 UTC 日期分量
+ *    —— 等价于北京日历日，且不受手机时区设置影响。
+ */
+function bjDateStr(offsetDays = 0): string {
+  const bj = new Date(Date.now() + 8 * 3600_000 + offsetDays * 86_400_000);
+  const m = String(bj.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(bj.getUTCDate()).padStart(2, '0');
+  return `${bj.getUTCFullYear()}-${m}-${d}`;
+}
+
 const list = ref<LeaderOrderItem[]>([]);
 const activeStatus = ref('');
 const keyword = ref('');
 const page = ref(1);
 const hasMore = ref(false);
 const total = ref(0);
-const mealDate = ref('');
+/**
+ * 交付日期：**默认明天**
+ *
+ * ⭐ 2026-11-29 修：此前 `mealDate` 恒由服务端默认成「今天」，而用户今天下单买的是
+ *    **明天**的餐 ⇒ 团长在「本办公楼订单」里永远看不到新单（工作台汇总有数、明细为空）。
+ *    默认改成明天（新单落这一天），另留「今天」切换（团长早上要看今天要送的那批）。
+ */
+const dayOffset = ref(1);
+const mealDate = ref(bjDateStr(1));
 const abnormalCount = ref(0);
 const abnormalQuantity = ref(0);
 
@@ -217,6 +251,7 @@ const summaryFoot = computed(() => {
 async function fetchPage(target: number): Promise<void> {
   const res = await run(() =>
     fetchLeaderOrders({
+      mealDate: mealDate.value || undefined,
       status: activeStatus.value || undefined,
       keyword: keyword.value.trim() || undefined,
       page: target,
@@ -280,6 +315,16 @@ async function loadMore(): Promise<void> {
 function switchStatus(value: string): void {
   if (value === activeStatus.value) return;
   activeStatus.value = value;
+  list.value = [];
+  void reload();
+}
+
+/** 切换交付日期（今天 / 明天）—— 换日期与换状态一样要清列表重拉，否则新旧两天会混在一页 */
+function switchDay(offset: number): void {
+  if (offset === dayOffset.value) return;
+  dayOffset.value = offset;
+  mealDate.value = bjDateStr(offset);
+  page.value = 1;
   list.value = [];
   void reload();
 }
@@ -448,6 +493,34 @@ onShow(() => {
 }
 
 // ---- 筛选 / 搜索 ----
+/* 交付日期切换：与下方状态筛选同款 pill，避免两排筛选长得不一样 */
+.datebar {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  padding: $space-3 $space-4 0;
+
+  &__item {
+    padding: $space-2 $space-3;
+    border: 1px solid $c-border;
+    border-radius: $radius-pill;
+
+    &.is-active {
+      background: $c-text;
+      border-color: $c-text;
+    }
+  }
+
+  &__label {
+    font-size: $fs-caption;
+    color: $c-text-weak;
+  }
+
+  &__item.is-active &__label {
+    color: $c-surface;
+  }
+}
+
 .tabs {
   padding: $space-3 0 $space-2;
   white-space: nowrap;

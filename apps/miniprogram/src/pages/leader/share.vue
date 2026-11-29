@@ -408,20 +408,21 @@ function copyCopy(): void {
 /**
  * 转发给好友 / 群：带上邀请码，落地页自动归属团长（C3 推荐关系）
  *
- * ⭐ imageUrl 用代码包内封面图（微信官方支持「代码包文件路径」，5:4 比例）：
- *    不设时微信默认截当前页（一串按钮列表），卡片又丑又单薄。
- *    图放 `src/static/share-cover.jpg`（uni 全量复制 static → 产物 /static/share-cover.jpg），
- *    专门生成、裁 5:4、无品牌字/水印、161KB，契合预包装食品定性。
- *    ⚠️ 不用网络 URL：避免依赖上传接口/域名，且提审无外部图片加载风险。
+ * ⚠️ 2026-11-29 **去掉自定义封面**（原指 `/static/share-cover.jpg`）
+ *
+ * 那个文件是「四菜一饭」的热食实拍（2026-11-21 换入，此前一版也是盒饭静物），
+ * 而小程序内在售的是预包装食品、也没有这道商品 —— 卡片与货架对不上，
+ * 更麻烦的是它一直在对外暗示「这家卖热食」，与我们申报的经营定性相反。
+ *
+ * 故改为不传 `imageUrl`，由微信截当前页作为封面。代价是卡片观感不如精修图，
+ * 但那一页本身就是品牌配色 + 真实邀请信息，宁可朴素，不放错的东西。
+ * 将来要做封面，必须是**在售商品的实拍**，且与食安/经营定性口径一致。
  */
-const SHARE_COVER = '/static/share-cover.jpg';
-
 onShareAppMessage(() => ({
   title: material.value?.title ?? 'ABox 一盒 · 本日精选 ¥25.80',
   path: material.value
     ? `${material.value.path}?${material.value.shareQuery}`
     : '/pages/index/index',
-  imageUrl: SHARE_COVER,
 }));
 
 onShow(() => {
