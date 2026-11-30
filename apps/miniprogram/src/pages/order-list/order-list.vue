@@ -58,6 +58,21 @@
             <text class="order__no">{{ item.orderNo }}</text>
             <text class="order__amount">{{ fenToYuanText(item.totalAmountFen) }}</text>
           </view>
+
+          <!-- 待支付单的直接续付入口（2026-11-30 补）：
+               此前只有详情页有「去支付」，从列表要「点卡片 → 再点按钮」两步，
+               实测被反馈成「找不到重新支付入口」。这里复用同一套 pay()，
+               不另写一份支付流程。.stop 阻止冒泡，否则会同时打开详情页。 -->
+          <view v-if="item.status === OrderStatus.PENDING_PAY" class="action-row order__act">
+            <button
+              class="action-ghost"
+              hover-class="action-ghost--hover"
+              :disabled="payingNo === item.orderNo"
+              @tap.stop="payNow(item.orderNo)"
+            >
+              {{ payingNo === item.orderNo ? '正在拉起支付…' : '去支付' }}
+            </button>
+          </view>
         </view>
       </view>
 
@@ -101,6 +116,7 @@ import type { OrderListItem } from '@abox/shared-types';
 
 import { fetchOrders } from '@/api/order';
 import { toastApiError, useRequest } from '@/composables/use-request';
+import { useWechatPay } from '@/composables/use-wechat-pay';
 import { fenToYuanText, formatMealDate } from '@/utils/format';
 import { PAGE_SIZE } from '@/constants';
 import { buildUrl, navigateTo, switchTab } from '@/utils/router';
@@ -118,6 +134,9 @@ const tabs: Tab[] = [
 ];
 
 const { run, loading } = useRequest();
+const { pay } = useWechatPay();
+/** 正在续付哪一单（`''` = 没在付）。逐单记录 —— 否则点一单会让全部待支付单都置灰 */
+const payingNo = ref('');
 
 const list = ref<OrderListItem[]>([]);
 /** 加载失败标志：区分「加载失败」与「真空」，避免失败被误显示成"还没有订单" */
@@ -222,6 +241,40 @@ function pillClass(status: string): string {
 
 function goDetail(orderNo: string): void {
   navigateTo(buildUrl('/pages/order-detail/order-detail', { orderNo }));
+}
+
+/**
+ * 列表内续付（2026-11-30 补）
+ *
+ * 与详情页 `goPay` 同一套 `pay()`：拉预支付 → 唤起收银台 → 轮询 U8 入账。
+ * **不新写支付流程** —— 两份实现迟早漂移，且支付是最贵的那类漂移。
+ *
+ * 取消收银台是正常操作（不是错误），单独给一句提示；
+ * 其余失败交给 `toastApiError` 统一翻译。
+ * 不论成败都重载列表与计数：服务端可能已把单推进到已支付 / 已取消，
+ * 端上不自己猜状态（与详情页同口径）。
+ */
+async function payNow(orderNo: string): Promise<void> {
+  if (payingNo.value) return;
+  payingNo.value = orderNo;
+  try {
+    const res = await pay(orderNo);
+    uni.showToast({
+      title: res.paid ? '支付成功' : '支付未完成',
+      icon: res.paid ? 'success' : 'none',
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '';
+    if (/cancel/i.test(msg)) {
+      uni.showToast({ title: '已取消支付', icon: 'none' });
+    } else {
+      toastApiError(e);
+    }
+  } finally {
+    payingNo.value = '';
+    await reload();
+    void loadCounts();
+  }
 }
 
 onPullDownRefresh(async () => {
@@ -380,6 +433,11 @@ onShow(() => {
     font-size: $fs-h2;
     font-weight: bold;
     color: $c-text;
+  }
+
+  // 续付按钮独占一行：与上方虚线金额行隔开，避免看成「金额的一部分」
+  &__act {
+    margin-top: $space-3;
   }
 }
 

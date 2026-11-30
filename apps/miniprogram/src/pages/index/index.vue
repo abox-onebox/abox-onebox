@@ -44,7 +44,7 @@
       <!-- 跟随团长卡（⭐ 2026-11-29：归属由用户自己选 · 点此打开本楼团长列表）
            旧实现「未绑定就按楼取 id 最小的在职团长」已废止：真实故障里它把订单
            记给了种子假团长，真团长在「本楼订单」里查不到、佣金也发不出去。 -->
-      <view v-if="daily.leader" class="card" @tap="openLeaderPicker">
+      <view v-if="daily.leader" class="card" hover-class="card--press" @tap="openLeaderPicker">
         <view class="leader-row">
           <view class="leader-row__left">
             <text class="leader-row__label">{{ leaderCardLabel }}</text>
@@ -61,7 +61,12 @@
            别的团里参团（服务端 `checkFollowTarget` 只拦「跟自已」）。此前这里盖了
            `!leaderStore.isLeader`，结果团长根本看不到入口 —— 想做参团用户也无路可走。
            候选池由服务端排除本人下发，端上不重复过滤。 -->
-      <view v-else-if="daily.leaders.length" class="card" @tap="openLeaderPicker">
+      <view
+        v-else-if="daily.leaders.length"
+        class="card"
+        hover-class="card--press"
+        @tap="openLeaderPicker"
+      >
         <view class="leader-row">
           <view class="leader-row__left">
             <text class="leader-row__label">尚未选择团长</text>
@@ -885,6 +890,12 @@ onShareAppMessage(() => ({
     letter-spacing: 1rpx;
     color: $c-text;
   }
+}
+
+// 整卡可点时的按压反馈（团长卡两处：已选 / 未选）
+// 与 .leader-banner--hover 同口径（只用透明度，不位移，避免列表里跳动）
+.card--press {
+  opacity: 0.92;
 }
 
 // ---- 跟随团长卡 ----

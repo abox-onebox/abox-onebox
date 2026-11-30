@@ -211,7 +211,14 @@ function onPick(leaderId: number): void {
 }
 
 .lp__close {
-  padding: 8rpx 4rpx 8rpx 24rpx;
+  /* 触摸热区补到 88rpx（字号与视觉位置都不动）：
+     line-height 撑满 88rpx 让热区够大，再用 -19rpx 的上下负边距把多出来的
+     38rpx 收回去 —— 占位高度仍是原来的 50rpx，标题与列表不会位移。
+     文字中心：88/2 - 19 = 25rpx，与原 padding-top 8 + 行盒中心 17 完全一致。 */
+  min-height: 88rpx;
+  line-height: 88rpx;
+  margin: -19rpx 0;
+  padding: 0 4rpx 0 24rpx;
   font-size: $fs-caption;
   color: $c-text-weak;
 }
