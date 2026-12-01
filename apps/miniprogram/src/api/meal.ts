@@ -41,9 +41,20 @@ export function fetchHistory(page = 1, pageSize = 20): Promise<PageResult<HomeHi
   return http.get<PageResult<HomeHistoryItem>>(`/home/history${query({ page, pageSize })}`);
 }
 
-/** U3 · 团长邀请落地（免登录，只读） */
-export function fetchInviteLanding(leaderCode: string): Promise<LeaderInviteLanding> {
+/**
+ * U3 · 团长邀请落地（免登录，只读）
+ *
+ * ⚠️ 调用点**仍需**显式传 `{ keepAuthState: true }`：`mp:no-bare-call` 是静态闸门，
+ *    只认页面调用点括号里的 flag，看不见这里。本接口是公开只读信息，
+ *    无权裁决登录态是否有效 —— 不能因为一次邀请查询失败就触发重登、清 session。
+ */
+export function fetchInviteLanding(
+  leaderCode: string,
+  options: { keepAuthState?: boolean } = {},
+): Promise<LeaderInviteLanding> {
   return http.get<LeaderInviteLanding>(`/leader/invite/${encodeURIComponent(leaderCode)}`, {
     auth: false,
+    keepAuthState: true,
+    ...options,
   });
 }

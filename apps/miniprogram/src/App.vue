@@ -5,6 +5,7 @@ import { useLeaderStore } from '@/stores/leader';
 import { applyDevIdentity } from '@/utils/dev-identity';
 import { clearAuthStorage } from '@/utils/storage';
 import { ensureLogin } from '@/utils/auth';
+import { readInviteCode, setPendingInviteCode } from '@/utils/invite-entry';
 import { fetchMe } from '@/api/auth';
 
 /**
@@ -52,6 +53,9 @@ onLaunch((options) => {
   if (applyDevIdentity(readDevCode(options))) {
     clearAuthStorage();
   }
+
+  // 冷启动：分享卡片 / 海报二维码带进来的团长邀请码（首页取走后渲染邀请条）
+  setPendingInviteCode(readInviteCode(options));
 
   // C3 · 登录态：仅微信授权，不取手机号与地址（L9）
   useUserStore().restore();
@@ -104,6 +108,18 @@ async function reconcileLeaderOnForeground(): Promise<void> {
 }
 
 onShow(() => {
+  /*
+   * 热启动补采邀请码（2026-12-01）
+   *
+   * ⚠️ 不能写成 `onShow((options) => …)`：uni-app 的 `onShow` 类型是 `() => void`，
+   *    回调里拿不到 query（tsc 会直接拦下来）。
+   *    改用 `getEnterOptionsSync()` 取「本次进入」的 query / scene —— 冷启动与热启动都覆盖。
+   */
+  try {
+    setPendingInviteCode(readInviteCode(uni.getEnterOptionsSync()));
+  } catch {
+    // 基础库过低：退化为只认冷启动参数，不影响浏览与下单
+  }
   // 每次前台恢复时：① 校正倒计时（截单 T-1 24:00）② 重新对账团长身份（见上）
   void reconcileLeaderOnForeground();
 });

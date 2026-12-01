@@ -26,6 +26,22 @@
         </view>
       </view>
 
+      <!-- 团长邀请提示条（⭐ 2026-12-01：分享卡片与海报二维码都落首页）
+           只做提示、不静默改归属 —— 点「跟随」才写。不点也能下单：归属为空不计佣，
+           订单仍由本楼团长送到工位（`LeaderOrderService.applyScope`）。 -->
+      <view v-if="inviteVisible && inviteLanding" class="invite">
+        <view class="invite__main">
+          <text class="invite__title">{{ inviteLanding.leaderName }} 邀请你一起订</text>
+          <text class="invite__sub">
+            {{ inviteLanding.building || '本楼' }} · {{ inviteLanding.deliverAt }} 送到工位
+          </text>
+        </view>
+        <view class="invite__btn" hover-class="invite__btn--hover" @tap.stop="joinInvite">
+          <text class="invite__btn-text">{{ inviteJoining ? '处理中' : '跟随' }}</text>
+        </view>
+        <text class="abi abi-16 invite__close" @tap.stop="dismissInvite">{{ I.close }}</text>
+      </view>
+
       <!-- 团长身份横幅（L10：仅 isLeader=true 时显示 → 团长工作台 P11） -->
       <view
         v-if="leaderStore.isLeader"
@@ -274,10 +290,10 @@
  */
 import { computed, ref } from 'vue';
 import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
-import type { HomeDailyResult, MealItemView } from '@abox/shared-types';
+import type { HomeDailyResult, LeaderInviteLanding, MealItemView } from '@abox/shared-types';
 import { LEADER_LEVEL_META, LeaderLevel } from '@abox/shared-types';
 
-import { fetchDaily } from '@/api/meal';
+import { fetchDaily, fetchInviteLanding } from '@/api/meal';
 import { fetchMe } from '@/api/auth';
 import { bindLeader as bindLeaderApi } from '@/api/user';
 import { fetchSupplierQualifications } from '@/api/traceability';
@@ -285,9 +301,12 @@ import { ApiError, CODE_BUILDING_UNBOUND } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { useCountdown } from '@/composables/use-countdown';
 import { buildUrl, navigateTo } from '@/utils/router';
+import { bindLeaderByInvite } from '@/utils/auth';
+import { takePendingInviteCode } from '@/utils/invite-entry';
 import { formatMealDate, formatTime } from '@/utils/format';
 import { ORDER_MAX_QUANTITY, SALES_PAUSED_UNAFFECTED_NOTICE } from '@/constants';
 import { useLeaderStore } from '@/stores/leader';
+import { useUserStore } from '@/stores/user';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 import { ENV } from '@/constants/env';
 
@@ -303,6 +322,7 @@ const STATIC_BASE = ENV.apiBaseUrl.replace(/\/api\/v1\/?$/, '') + '/static/';
 const BLIND_BOX_IMG = `${STATIC_BASE}blind-box.jpg?v=7`;
 
 const leaderStore = useLeaderStore();
+const userStore = useUserStore();
 const { run, loading } = useRequest();
 const { remainSec, start } = useCountdown();
 
@@ -317,6 +337,20 @@ const loadError = ref<ApiError | null>(null);
  *    但语义是错的）。这里取 A2 `buildingName`，才是「您是 X 楼团长」的事实。
  */
 const myBuildingName = ref('');
+/**
+ * 团长邀请提示条（分享卡片 / 海报二维码带进来的 `leaderCode`）
+ *
+ * ⭐ 2026-12-01：分享落点从 `pages/leader-invite` 改回首页。旧形态下同事点开卡片
+ * 先看到一个「团长邀请你加入」的中间页，一盒套餐都看不到，与「分享的是今天这盒」
+ * 这个预期不符。现在落首页，顶部给一条提示，**点「跟随」才写归属** ——
+ * 与「归属只能由用户自己定」同一条口径（另一条入口是首页「选择团长」）。
+ *
+ * ⚠️ 不点「跟随」直接下单也没问题：归属为空、不计佣，订单仍由本楼团长送到工位。
+ */
+const inviteLanding = ref<LeaderInviteLanding | null>(null);
+const inviteVisible = ref(false);
+const inviteJoining = ref(false);
+
 /** 份数（原型 P1 的 stepper；带入 P3 下单确认） */
 const quantity = ref(1);
 
@@ -704,6 +738,65 @@ async function pickLeader(leaderId: number): Promise<void> {
 }
 
 /**
+ * 读取邀请落地信息（免登录），决定要不要显示提示条
+ *
+ * 三种情况不显示：码无效 / 团长已停职（`valid=false`）、用户已经在跟这位团长、
+ * **邀请人就是自己**（团长点开自己发的卡片）。后两种都用服务端下发的 `leaderId` 比，
+ * 不要在端上从邀请码反解 id —— 「LDR + 4 位」这份规则只应该在服务端有一份。
+ */
+async function loadInviteBanner(leaderCode: string): Promise<void> {
+  try {
+    // 显式挂 `keepAuthState: true`：本接口 `auth:false`（免登录只读），不该参与鉴权态清理；
+    // `mp:no-bare-call` 是静态扫描，看不出 api 层里的 `auth:false`。
+    const landing = await fetchInviteLanding(leaderCode, { keepAuthState: true });
+    if (!landing.valid || landing.leaderId === null) return;
+    if (Number(userStore.info?.teamLeaderId ?? 0) === landing.leaderId) return;
+    if (leaderStore.isLeader && Number(leaderStore.info?.id ?? 0) === landing.leaderId) return;
+    inviteLanding.value = landing;
+    inviteVisible.value = true;
+  } catch {
+    // 邀请码无效 / 网络失败：静默降级为普通首页，不阻断浏览与下单
+  }
+}
+
+function dismissInvite(): void {
+  inviteVisible.value = false;
+}
+
+/**
+ * 「跟随」→ 登录 + 写归属（同一趟）
+ *
+ * 复用 `bindLeaderByInvite` 而不是 `PUT /me/leader`：后者要求用户**已有办公楼**，
+ * 而点分享卡片进来的新同事多半还没选楼；服务端 `bindInvite` 在「同楼」前提下
+ * 会顺带把楼补上。`self` / 跨楼的判定仍在服务端，端上不重写第二份。
+ */
+async function joinInvite(): Promise<void> {
+  const landing = inviteLanding.value;
+  if (!landing || inviteJoining.value) return;
+  inviteJoining.value = true;
+  try {
+    const { bound, message } = await bindLeaderByInvite(landing.leaderCode);
+    inviteVisible.value = false;
+    if (bound) {
+      uni.showToast({
+        title: landing.leaderName ? `已跟随 ${landing.leaderName}` : '已跟随该团长',
+        icon: 'none',
+      });
+      await load();
+    } else {
+      uni.showModal({
+        title: '邀请未生效',
+        content: message || '可直接在本楼选择团长',
+        showCancel: false,
+        confirmText: '知道了',
+      });
+    }
+  } finally {
+    inviteJoining.value = false;
+  }
+}
+
+/**
  * 用权威 `GET /auth/me` 对账团长身份（2026-10-21 修复 · 首页三标识打架根因）。
  *
  * ⚠️ 端上 `leaderStore.isLeader` 只在登录时由 JWT 派生、持久化本地，而
@@ -737,6 +830,10 @@ onShow(() => {
   void load();
   void syncLeader();
   void loadSupplierPhotos();
+  // 邀请入口（分享卡片 / 海报二维码）：由 App 层收集，这里取走并消费 ——
+  // 冷启动与热启动（小程序在后台点卡片时首页 `onLoad` 不会重跑）都走这一条
+  const inviteCode = takePendingInviteCode();
+  if (inviteCode) void loadInviteBanner(inviteCode);
 });
 
 // 首页右上角「···→转发」出标准小程序卡片：落到首页，封面用微信默认截屏。
@@ -829,6 +926,60 @@ onShareAppMessage(() => ({
       padding-top: $space-1;
       border-top: 1px solid rgba(255, 255, 255, 0.35);
     }
+  }
+}
+
+// ---- 团长邀请提示条（分享卡片 / 海报二维码落地 · 米金浅底 + 金棕描边）----
+.invite {
+  display: flex;
+  align-items: center;
+  margin: $space-3 $space-4 0;
+  padding: $space-2 $space-3;
+  background: $c-gold-bg;
+  border: 2rpx solid $c-gold-bd;
+  border-radius: $radius-md;
+
+  &__main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__title {
+    display: block;
+    font-size: $fs-body;
+    color: $c-text;
+  }
+
+  &__sub {
+    display: block;
+    margin-top: 6rpx;
+    font-size: $fs-caption;
+    color: $c-text-weak;
+  }
+
+  &__btn {
+    flex-shrink: 0;
+    margin-left: $space-2;
+    padding: 10rpx $space-3;
+    background: $c-text;
+    border-radius: $radius-pill;
+  }
+
+  &__btn--hover {
+    opacity: 0.92;
+  }
+
+  &__btn-text {
+    font-size: $fs-caption;
+    color: $c-bg;
+  }
+
+  // 关闭：字面 16 号，靠 padding 把触摸热区撑到 44rpx 见方
+  &__close {
+    flex-shrink: 0;
+    margin-left: $space-1;
+    padding: $space-2;
+    color: $c-text-weak;
   }
 }
 

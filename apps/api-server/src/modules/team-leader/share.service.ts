@@ -34,9 +34,24 @@ export class ShareService {
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
   ) {}
 
-  /** ⭐ 2026-11-11 收口：邀请落地页读 `leaderCode` 并调 `bindLeaderByInvite`；
-   *   原指首页，而首页与 `App.vue` 都不读 `leaderCode` ⇒ 拉新归属链路不通。 */
-  private static readonly LANDING_PATH = 'pages/leader-invite/leader-invite';
+  /**
+   * ⭐ 2026-12-01：分享卡片与海报二维码**都落首页**（恢复 2026-11-11 之前的落点）
+   *
+   * 历史：2026-11-11 把落点从首页改到 `pages/leader-invite`，原因是当时
+   * 「首页与 `App.vue` 都不读 `leaderCode`」⇒ 落在首页就绑不上团长，拉新白干。
+   * 代价是同事点开卡片先看到一个「团长邀请你加入」的中间页，看不到任何套餐，
+   * 与「分享的是商品/套餐」这一预期不符（用户 2026-12-01 实测反馈）。
+   *
+   * 现在改回首页，前提是两件事都已落地，缺一件就退回老形态：
+   *   ① `App.vue` 的 `onLaunch` / `onShow` 都收集 `leaderCode` / `scene`，
+   *      `pages/index/index` 取走后渲染「XX 邀请你一起订」提示条；
+   *   ② 归属**不再由登录静默写入**，必须由用户点提示条上的「跟随」才写
+   *      （`bindLeaderByInvite`，判据仍在服务端 `bindInvite` 里）。
+   *
+   * ⚠️ 别改回 `pages/leader-invite`：那个页面仍保留，但只作**已发出的旧分享卡片**
+   *    的兼容落地点（旧卡片 path 写死在客户端，改不回来）。新卡片一律走这里。
+   */
+  private static readonly LANDING_PATH = 'pages/index/index';
 
   /** L2 · 分享物料 */
   getShareMaterial(leader: TeamLeader) {

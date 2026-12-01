@@ -220,6 +220,8 @@ export class MealService {
     if (!leader || leader.status !== LeaderStatus.ACTIVE) {
       return {
         leaderCode,
+        // 无效码没有团长可指，显式 null —— 端上据此不渲染「跟随」入口
+        leaderId: null,
         leaderName: '',
         building: null,
         floor: null,
@@ -235,6 +237,7 @@ export class MealService {
 
     return {
       leaderCode,
+      leaderId: Number(leader.id),
       leaderName: leader.realName,
       building: building?.name ?? null,
       floor: null,

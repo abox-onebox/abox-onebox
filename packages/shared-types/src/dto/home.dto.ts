@@ -151,6 +151,16 @@ export interface HomeHistoryItem {
 /** U3 团长邀请落地（免登录） */
 export interface LeaderInviteLanding {
   leaderCode: string;
+  /**
+   * 团员 id（无效邀请码为 null）
+   *
+   * ⭐ 2026-12-01 新增：邀请入口从落地页改到**首页**后，首页需要判断
+   * 「用户是不是已经在跟这位团长」——否则同一张卡片点第二次、团长点自己发的卡片，
+   * 都会再弹一次「XX 邀请你一起订」。
+   *
+   * ⚠️ 端上**不要**从 `leaderCode` 反解 id（`LDR` + 4 位的规则只在服务端有一份）。
+   */
+  leaderId: number | null;
   leaderName: string;
   building: string | null;
   floor: string | null;

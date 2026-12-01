@@ -105,15 +105,17 @@ export class RealWxMiniProvider extends WxMiniProvider {
     }
 
     // scene 最长 32 个可见字符（微信硬限制）；调用方传的是团长邀请码 `LDR0001`，远小于此。
-    // ⚠️ 必须指定 page 为邀请落地页：不传则微信默认跳首页，而首页不读 scene ⇒ 扫码用户绑不到团长。
-    //    落地页直接把 scene 当邀请码读（2026-11-20 起 scene 与邀请码同源，旧 `l=<id>` 已废弃）。
+    // ⭐ 2026-12-01：page 由邀请落地页改回**首页**，与分享卡片同口径 —— 扫码的人先看到
+    //    套餐，首页读 `scene` 当邀请码并渲染「XX 邀请你一起订」，点「跟随」才写归属。
+    //    ⚠️ 改这里之前先确认首页真的读了 `scene`：不传 page 时微信默认落首页，
+    //    「首页不读 scene」正是 2026-11-11 被迫指定邀请页的原因。
     const { data, headers } = await axios.post(
       `https://api.weixin.qq.com/wxa/getwxacodeunlimit?access_token=${accessToken}`,
       {
         scene,
         width,
         check_path: false,
-        page: 'pages/leader-invite/leader-invite',
+        page: 'pages/index/index',
       },
       { responseType: 'arraybuffer', timeout: 10000 },
     );

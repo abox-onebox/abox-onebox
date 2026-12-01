@@ -319,7 +319,9 @@ export function scanPages(srcRoot, deadAllow = DEAD_PAGE_ALLOW) {
  */
 export const DEAD_PAGE_ALLOW = {
   'pages/leader-invite/leader-invite':
-    '扫码/分享卡片落地页，由微信直接打开，代码内不存在 navigateTo 指向它（入口是 onShareAppMessage）',
+    '2026-12-01 起新分享卡片与海报二维码都改落首页（`pages/index/index`），本页不再被新代码引用；' +
+    '保留注册只为**已发出的旧分享卡片**仍能打开 —— 旧卡片的 path 写死在客户端，改不回来。' +
+    '（新入口见 `share.service.ts` 的 `LANDING_PATH` 与首页邀请条）',
   'pages/supplier/detail':
     '供应商执照墙，2026-11-26 随预包装零售路线废止 —— 品牌方营业执照我方既无权公示也拿不到，' +
     '该公示的是平台自身的「仅销售预包装食品备案」，入口已统一收敛到「关于我们」' +
