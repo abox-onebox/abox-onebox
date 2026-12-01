@@ -430,6 +430,34 @@ const GATES = {
     cmd: 'ts-node -r tsconfig-paths/register src/common/media/image-magic-audit.ts',
   },
   /**
+   * ⛔ 提审一致性（小程序「页面 ↔ 声明 ↔ 文案」四组判据）—— 2026-12-01 收编
+   *
+   * 它一直在磁盘上、也一直能跑绿，但**从未进过 `gate.mjs`、也不在 CI**（`check-gate-parity`
+   * 只校验「已登记的跑没跑」，不校验「该登记的登记没登记」⇒ 它静默隐形了很久）。
+   * 判据：① `privacy` 声明 ↔ 代码实际调用的隐私接口；② 用户可见禁词；③ `pages.json`
+   * 注册 ↔ 页面文件双向一致；④ 死页白名单（每条必须带理由）。
+   * 提审前唯一的自动化把关，靠人记 = 迟早漏。
+   */
+  'mp:release': { cwd: '.', cmd: 'node scripts/check-mp-release.mjs' },
+  /**
+   * ⛔ `@InjectRepository(X)` 必须在 `forFeature` 里登记（含 `CommonModule`）—— 2026-12-01 收编
+   *
+   * 为什么必须有自动化：**`tsc` 拦不住**。缺登记时编译、lint、单测全绿，只有**启动即崩**
+   * （Nest 解析 DI 才报「Nest can't resolve dependencies」），而崩溃发生在部署后。
+   * 判据：扫全仓 `@InjectRepository` 注入点（当前 213 处），逐个核对所在模块 + 全局模块的
+   * `forFeature` 清单；同时核对模块目录与登记实体（12 个全局 / 31 个模块目录）。
+   */
+  'di:forfeature': { cwd: '.', cmd: 'node scripts/check-di-forfeature.mjs' },
+  /**
+   * ⛔ 提现审批规则（D45 / D46 系列）静态契约面 —— 2026-12-01 收编
+   *
+   * 提现是**钱出平台**的唯一出口，其规则散落在服务端多处（状态机守卫、三路解冻共用
+   * `releaseFrozen()`、`total_out` 按申请额计、到账不写流水、解冻前 fail-closed `40015`）。
+   * 这些一旦被「顺手重构」改掉，jest 只覆盖它断言过的路径，e2e 只看终态金额 ⇒
+   * 面板仍全绿，账已经错。判据 13 条（当前 13/13 绿），全部按源码结构断言。
+   */
+  'withdraw:rules': { cwd: '.', cmd: 'node scripts/check-d3-withdraw-rules.mjs' },
+  /**
    * ⛔ 小程序端不得出现「踩踏式清态」（P1-16 防复发）。
    *
    * 缺陷本体：`pages/order-list/order-list.vue` 的四档计数是**裸调** `fetchOrders`
@@ -770,6 +798,13 @@ const ALIASES = {
     'leader:attribution',
     // H6-3（2026-11-29）：上传链路按字节判格式（扩展名/类型不得由客户端声明决定）—— 约 3 秒
     'img:magic',
+    // 2026-12-01 收编（三道具绿、秒级，但此前**一道都没进门禁**）：
+    // ① 提审一致性（页面注册 ↔ 文件 ↔ 隐私接口 ↔ 禁词 ↔ 死页理由）—— 约 0.7 秒
+    'mp:release',
+    // ② DI 登记对账（`@InjectRepository` 必须在 forFeature；`tsc` 拦不住，缺了**启动即崩**）
+    'di:forfeature',
+    // ③ 提现审批规则静态面（钱出平台的唯一出口；jest 只覆盖走过的路径）—— 13 条，约 0.3 秒
+    'withdraw:rules',
   ],
 };
 
@@ -1047,7 +1082,19 @@ const stopOnError = process.argv.includes('--stop');
 if (process.argv.includes('--json')) {
   const aliases = {};
   for (const k of Object.keys(ALIASES)) aliases[k] = expand([k]);
-  console.log(JSON.stringify({ gates: Object.keys(GATES), aliases }));
+  /**
+   * 每道门禁**引用到的 `scripts/` 下文件**（`ci.yml` 之外的第二个消费方是 `check-gate-parity`）。
+   *
+   * 为什么必须自报：一致性门禁要判「磁盘上的检查脚本有没有一个是没人跑的」，
+   * 它需要知道「谁被引用了」。若它自己去正则扒本文件的 `cmd:` 行 ⇒ 又多一份会漂移的表述
+   * （正是它要治的病）。**唯一真源以可读形式自报**，与 `gates` / `aliases` 同一原则。
+   */
+  const scripts = {};
+  for (const [k, v] of Object.entries(GATES)) {
+    const found = [...String(v.cmd).matchAll(/scripts\/[A-Za-z0-9_.\-/]+\.(?:mjs|py|sh)/g)].map((m) => m[0]);
+    scripts[k] = [...new Set(found)];
+  }
+  console.log(JSON.stringify({ gates: Object.keys(GATES), aliases, scripts }));
   process.exit(0);
 }
 

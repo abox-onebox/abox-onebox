@@ -2330,10 +2330,14 @@ export class SalesPause {
       return /REFUND_APPLYING|REFUNDING/.test(cond);
     },
     // 破化方向 = 把三元两端**对调**（backend 那个变异的接线面版本）
+    // ⚠️ 锚点**不许**写死缩进与换行（2026-12-01 修）：原先锚的是两行形态
+    //    `? 'refund'\n      : 'fulfill',`，prettier 把三元折成单行后 `replace` 命中 0 次
+    //    ⇒ 破化"没生效" ⇒ 自证恒红（EXIT=2，而这条自证的本意正是"检查器可信"）。
+    //    改为**空白无关**的正则捕获（`\s*` 同时吃空格与换行），源码换行形态再变也不会静默失效。
     mutate: (t) =>
       t.replace(
-        "? 'building_suspend_refund'\n                  : 'building_suspend_fulfill',",
-        "? 'building_suspend_fulfill'\n                  : 'building_suspend_refund',",
+        /(\?\s*)'building_suspend_refund'(\s*:\s*)'building_suspend_fulfill'/,
+        "$1'building_suspend_fulfill'$2'building_suspend_refund'",
       ),
   },
   {

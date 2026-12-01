@@ -35,13 +35,28 @@
  *        <!-- gate-count: all=20 verify=4 -->
  *      （标记由本脚本消费；文档正文其余地方一律**不要再写死条数**。）
  *
+ *   ④ **磁盘上的检查脚本必须有人跑**（2026-12-01 补 · 本文件此前最大的缺口）
+ *      判据 ①② 只有一个方向：「已登记的跑了没有」。它们**看不见**「该登记的没登记」——
+ *      于是任何新增的 `check-*.mjs`，只要作者忘了往 `GATES` 加一行，就会**永久隐形**，
+ *      而且没有任何门禁会报错（它连"自己没被跑"这件事都不存在）。
+ *
+ *      实测（2026-12-01）：`scripts/` 下 29 个检查脚本，**8 个**不在任何门禁里 ——
+ *      其中 `check-mp-release` 是**提审前唯一的自动化把关**、`check-di-forfeature`
+ *      查的是「`tsc` 拦不住的 DI 缺失」（缺了启动即崩）。它们全靠人记着手工跑。
+ *
+ *      ⇒ 判据：`scripts/` 根目录下每个 `check-*` / `verify-*` / `assert-*`（`.mjs/.py/.sh`）
+ *        必须**要么**被某个门禁的 `cmd` 引用（真源由 `gate.mjs --json` 自报，本文件不重复解析），
+ *        **要么**在 `ORPHAN_ALLOW` 里登记并写明「为什么可以没人跑」。
+ *        豁免项同样防腐烂：文件没了、或已被引用，都必须删掉登记。
+ *        `status: 'broken'` 的豁免项**每次运行都单独打印**（可见，不假装绿）。
+ *
  * ── 自证（必做，恒绿的检查比没有检查更糟）────────────────────────────────────
  * 内置 14 个合成样本：「必报的报得出 / 必不报的不报」，任一侧不符即 **exit 2**。
  * 样本数由脚本**自算后打印**，不写死（写死的计数本身就是本文件要治的病）。
  *
  * 退出码：0 通过 · 1 有违规 · 2 自证失败（检查器自身坏掉 ⇒ 显式失败，不静默放行）
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnCapture } from './lib/spawn-capture.mjs';
@@ -90,6 +105,50 @@ const CI_EXEMPT = {
   'format:write': '写命令（自动改代码）—— CI 只应**校验**格式（`format`），不应在 CI 里改文件',
   'seed:demo': '演示数据，与 e2e 的「库里只有基础种子」前提互斥（见 gate.mjs `seed:demo` 注释）',
   'design:docs': '语料是工作区根 `_ABox一盒*` 设计文档，**不在仓库内**，CI 里跑只会得到一次「装作绿」',
+};
+
+/**
+ * 刻意**不**进 `gate.mjs` 的检查脚本（孤儿豁免表）—— 判据 ④ 的唯一出口
+ *
+ * ⚠️ 表内必须是「有理由不挂门禁」，**不是**「忘了注册」。理由少于 20 字一律判红：
+ *    「TODO」「暂时」这类占位会把这张表变成第二个垃圾桶。
+ *
+ * `status` 语义（`broken` 会**每次运行单独打印**，其余静默计入豁免数）：
+ *   · `broken`    —— 检查器自身**现在不可信**，挂进 `all` 等于让全量门禁常红；必须修完才能注册
+ *   · `needs-env` —— 需要 CI/沙箱不具备的依赖（现网库、凭据）
+ *   · `manual`    —— 发布后人工核对的巡检工具，不是提交前门禁
+ *   · `called`    —— 不独立跑，由另一个脚本在流程内调用
+ */
+const ORPHAN_ALLOW = {
+  'scripts/check-n1n2-w1-suspend-rules.mjs': {
+    status: 'broken',
+    why:
+      '停职体系（N1/N2/W1）的静态契约面。**自证已修**（2026-12-01：破化锚点原先写死两行缩进，' +
+      'prettier 把三元折成单行后 `replace` 命中 0 次 ⇒ 自证恒红 EXIT=2，而那正好**盖住**了主判据的红 —— ' +
+      '修好后才看见真实结论）。**但主判据仍有 2 条真红**（N1-13 / N1-18），定性前不能注册：' +
+      '挂进 `all` 只会让全量门禁天天红，然后被当成噪声忽略。',
+  },
+  'scripts/check-biz-config-parity.mjs': {
+    status: 'needs-env',
+    why:
+      '配置对账要**连得上现网 MySQL（3306）**才能比「库里配置 ↔ 代码读取点」，' +
+      'CI 与本地沙箱都没有该依赖。它自带离线 `--selftest`，但 selftest 绿 ≠ 对账绿，' +
+      '把 selftest 挂进去会让人误以为「配置已对账」。',
+  },
+  'scripts/check-h5-gate.sh': {
+    status: 'manual',
+    why: 'H5 线上巡检：需要 8081 服务在跑 + 线上凭据，属**发布后**人工核对，不是提交前门禁。',
+  },
+  'scripts/verify-deploy.sh': {
+    status: 'manual',
+    why: '部署后的验证工具（运维手动调用），输入是「刚部署的那个 tag」而不是仓库状态，无法在提交前跑。',
+  },
+  'scripts/assert-deploy-boundary.sh': {
+    status: 'called',
+    why:
+      '不独立跑：由 `scripts/verify-deploy.sh:175` 在部署验证流程内调用（投递边界六特征）。' +
+      '⚠️ `deploy.sh:24` 只在**注释**里提到它，别据此认为部署链会自动调它 —— 实际调用点在 verify-deploy。',
+  },
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -208,6 +267,62 @@ function checkExemptFresh(truth) {
   return out;
 }
 
+/**
+ * ④ 磁盘上的检查脚本必须有人跑 —— 判据 ①② 的反方向
+ *
+ * ⚠️ 只扫 `scripts/` **根目录一层**：`scripts/probes/` 是取证探针（一次性的线上排查脚本，
+ *    会越积越多且大多只跑过一次），把它们纳入「必须有人跑」只会逼出一长串豁免表。
+ *    根目录才是「常驻检查器」的边界。
+ *
+ * `referenced` 来自 `gate.mjs --json` 的 `scripts` 字段（每个门禁 `cmd` 里出现的
+ * `scripts/*.{mjs,py,sh}`）。**本文件不去解析 gate.mjs 源码** —— 那又是第二份表述。
+ */
+function listCheckScripts(root = ROOT) {
+  const dir = join(root, 'scripts');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => /^(check-|verify-|assert-).+\.(mjs|py|sh)$/.test(f))
+    .map((f) => `scripts/${f}`)
+    .sort();
+}
+
+function checkOrphanScripts(scriptFiles, truth, allow = ORPHAN_ALLOW) {
+  if (!truth.scripts || typeof truth.scripts !== 'object') {
+    return [
+      '`gate.mjs --json` 未提供 `scripts` 字段 —— 本判据无法得知「谁被引用了」。' +
+        '请先让它自报每个门禁 `cmd` 里引用的脚本（否则这里只能靠猜，而猜出来的东西会把全部脚本判成孤儿）',
+    ];
+  }
+  const referenced = new Set(Object.values(truth.scripts).flat());
+  const out = [];
+  for (const rel of scriptFiles) {
+    if (referenced.has(rel)) continue;
+    const a = allow[rel];
+    if (!a) {
+      out.push(
+        `${rel} 没有被任何门禁引用 —— 要么在 \`gate.mjs\` 的 \`GATES\` 里注册，` +
+          `要么在 \`ORPHAN_ALLOW\` 里登记并写明「为什么可以没人跑」`,
+      );
+    } else if (typeof a.why !== 'string' || a.why.trim().length < 20) {
+      out.push(`ORPHAN_ALLOW 里 ${rel} 的理由为空或过短（< 20 字）—— 豁免必须写清原因，否则这张表就是垃圾桶`);
+    }
+  }
+  return out;
+}
+
+/** ④ 豁免表新鲜度：文件必须还在，且必须**仍未被**门禁引用（否则该删登记） */
+function checkOrphanAllowFresh(scriptFiles, truth, allow = ORPHAN_ALLOW) {
+  const referenced = new Set(Object.values(truth.scripts ?? {}).flat());
+  const onDisk = new Set(scriptFiles);
+  const out = [];
+  for (const rel of Object.keys(allow)) {
+    if (!onDisk.has(rel)) out.push(`ORPHAN_ALLOW 里的 ${rel} 已不在磁盘上 —— 豁免项腐烂了，请删掉它`);
+    else if (referenced.has(rel)) out.push(`ORPHAN_ALLOW 里的 ${rel} 已被门禁引用 —— 这条豁免是假的，请删掉它`);
+  }
+  return out;
+}
+
+
 /** ② CI 不得另抄一份门禁清单（同一个取数函数，口径与 ① 强制一致） */
 function checkCiNoDuplicate(ciText) {
   const out = [];
@@ -248,6 +363,8 @@ function checkDocMarker(docText, truth, label) {
 const SYNTH_TRUTH = {
   gates: ['lint', 'jest', 'b', 'c', 'e2e'],
   aliases: { all: ['lint', 'jest', 'b', 'c'], verify: ['e2e'], shared: [] },
+  // ④ 用：两道门禁各引用一个脚本，`check-x.sh` 之类故意不在其中 ⇒ 可造「孤儿」样本
+  scripts: { lint: ['scripts/check-a.mjs'], jest: ['scripts/check-b.mjs'] },
 };
 
 function selfTest() {
@@ -343,6 +460,61 @@ function selfTest() {
   // ③ 必不报：标记正确
   t('③ 标记正确应不报', checkDocMarker('<!-- gate-count: all=4 verify=1 -->', SYNTH_TRUTH, '样本').length === 0);
 
+  // ④ 必报：磁盘上有、但没有任何门禁引用、也没登记的检查脚本（本批要治的本体）
+  t(
+    '④ 未注册且未豁免的脚本应报出',
+    checkOrphanScripts(['scripts/check-a.mjs', 'scripts/check-ghost.mjs'], SYNTH_TRUTH).some((x) =>
+      /check-ghost\.mjs 没有被任何门禁引用/.test(x),
+    ),
+  );
+  // ④ 必不报：已被门禁引用的脚本
+  t('④ 已被引用的脚本应不报', checkOrphanScripts(['scripts/check-a.mjs'], SYNTH_TRUTH).length === 0);
+  // ④ 必不报：豁免表里有该项且理由充分（证明长度门槛不误伤正常理由）
+  t(
+    '④ 已豁免且理由充分应不报',
+    checkOrphanScripts(['scripts/check-x.sh'], SYNTH_TRUTH, {
+      'scripts/check-x.sh': {
+        status: 'manual',
+        why: '合成样本：这是一条足够长的理由，用于证明长度门槛不会误伤正常登记的豁免项。',
+      },
+    }).length === 0,
+  );
+  // ④ 必报：豁免理由为空 / 过短（防这张表变成垃圾桶）
+  t(
+    '④ 豁免理由过短应报出',
+    checkOrphanScripts(['scripts/check-x.sh'], SYNTH_TRUTH, {
+      'scripts/check-x.sh': { status: 'manual', why: 'TODO' },
+    }).some((x) => x.includes('理由为空或过短')),
+  );
+  // ④ 必报：真源没自报 `scripts`（旧版 gate.mjs）—— 这时不许静默「全部算孤儿」或「全部算被引用」
+  t(
+    '④ 真源缺 scripts 字段应报出',
+    checkOrphanScripts(['scripts/check-a.mjs'], { gates: ['lint'], aliases: { all: ['lint'] } }).some((x) =>
+      x.includes('未提供'),
+    ),
+  );
+  // ④ 必报：豁免项文件已消失（腐烂）
+  t(
+    '④ 豁免项文件已消失应报出',
+    checkOrphanAllowFresh(['scripts/check-a.mjs'], SYNTH_TRUTH, {
+      'scripts/check-gone.sh': { status: 'manual', why: 'x'.repeat(30) },
+    }).some((x) => x.includes('已不在磁盘上')),
+  );
+  // ④ 必报：豁免项其实已被门禁引用（这条豁免是假的，会掩护真正的新孤儿）
+  t(
+    '④ 豁免项已被引用应报出',
+    checkOrphanAllowFresh(['scripts/check-a.mjs'], SYNTH_TRUTH, {
+      'scripts/check-a.mjs': { status: 'manual', why: 'x'.repeat(30) },
+    }).some((x) => x.includes('这条豁免是假的')),
+  );
+  // ④ 必不报：豁免项新鲜（文件在磁盘 ∧ 未被引用）
+  t(
+    '④ 豁免项新鲜应不报',
+    checkOrphanAllowFresh(['scripts/check-x.sh'], SYNTH_TRUTH, {
+      'scripts/check-x.sh': { status: 'manual', why: 'x'.repeat(30) },
+    }).length === 0,
+  );
+
   if (bad.length) {
     console.error('✘ 门禁自证失败（检查器本身不可信，拒绝给出结论）：');
     for (const b of bad) console.error(`   · ${b}`);
@@ -364,10 +536,14 @@ if (!existsSync(CI_PATH)) {
 const truth = loadTruth();
 const ciText = readFileSync(CI_PATH, 'utf8');
 
+const scriptFiles = listCheckScripts();
+
 const findings = [
   ...checkCiCoverage(ciText, truth),
   ...checkCiNoDuplicate(ciText),
   ...checkExemptFresh(truth),
+  ...checkOrphanScripts(scriptFiles, truth),
+  ...checkOrphanAllowFresh(scriptFiles, truth),
 ];
 
 for (const rel of MARKED_DOCS) {
@@ -403,3 +579,15 @@ console.log(
     `CI 覆盖 ${nCovered} 道（豁免 ${exemptNames.length} 道：${exemptNames.join(' / ')}）· ` +
     `无孤儿门禁 · 无重复表述 · 文档标记 ${MARKED_DOCS.length}/${MARKED_DOCS.length} 对齐`,
 );
+
+// ④ 的可见性：豁免了几道、其中几道是「坏着」的 —— 不假装绿
+const referencedSet = new Set(Object.values(truth.scripts ?? {}).flat());
+const nCoveredScripts = scriptFiles.filter((f) => referencedSet.has(f)).length;
+const brokenOrphans = Object.entries(ORPHAN_ALLOW).filter(([, v]) => v.status === 'broken');
+console.log(
+  `✔ 检查脚本有人跑：磁盘 ${scriptFiles.length} 个 · 被门禁引用 ${nCoveredScripts} 个 · ` +
+    `孤儿豁免 ${Object.keys(ORPHAN_ALLOW).length} 个（门禁 cmd 共引用 ${referencedSet.size} 个脚本路径）`,
+);
+for (const [rel, v] of brokenOrphans) {
+  console.log(`  ⚠️  ${rel} 豁免状态 = broken ⇒ 该检查器**当前不给出可信结论**，别拿它的绿当证据`);
+}
