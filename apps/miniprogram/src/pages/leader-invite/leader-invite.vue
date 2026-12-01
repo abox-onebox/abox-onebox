@@ -1,17 +1,19 @@
 <template>
   <view class="page">
-    <!-- ⭐ 版式基准 = prototype/index.html renderP10（v4.10.0）：
-         楼栋大标题 + 「团长邀请你加入」→ 团长身份卡 → 加入后说明 →
-         来源说明条 → ✅ 三条 → 授权加入 / 暂不加入 -->
+    <!-- ⭐ 2026-12-01 简化（用户实测：页面很乱、反人性）：
+         楼栋标题 → 团长卡 → 授权加入 / 暂不加入，只此三块。
+         已删：「您是怎么进来的？」来源说明条（那是给开发看的技术解释，
+         普通用户读到「含团长 ID 参数」「系统按办公楼匹配」只会困惑）
+         与三条承诺（授权登录 / 无需填地址 / 可预订明日，全属废话）。 -->
 
     <ab-loading v-if="loading" text="正在读取邀请信息" />
 
     <template v-else>
-      <!-- 楼栋大标题 -->
+      <!-- 楼栋大标题（2026-12-01：副标题改「邀请你一起订」——「邀请你加入」没说加入什么） -->
       <view class="head">
         <text class="abi abi-deco-40 head__icon">{{ I.home }}</text>
         <text class="head__building">{{ landing?.building || '本楼预订' }}</text>
-        <text class="head__sub">团长邀请你加入</text>
+        <text class="head__sub">{{ landing?.leaderName || '本楼团长' }} 邀请你一起订</text>
       </view>
 
       <!-- 团长卡 -->
@@ -30,39 +32,8 @@
         <!-- ⚠️ 时刻来自响应（`landing.deliverAt`）—— 曾写死 `11:30`（PR-02 收口）；
              本页**免登录**，无法借其它接口取值，故随落地响应一并下发 -->
         <text class="card__desc">
-          加入后，你将自动跟随该办公楼预订，明天
-          {{ landing?.deliverAt || '' }} 由团长统一派送到工位。
+          加入后，你的单由团长统一送到工位，明天 {{ landing?.deliverAt || '' }} 送达。
         </text>
-      </view>
-
-      <!-- 来源说明条（左金边 · 原型 v4.6 新增段） -->
-      <view class="tips">
-        <text class="tips__title"
-          ><text class="abi abi-16">{{ I.info }}</text> 您是怎么进来的？</text
-        >
-        <text class="tips__line">· 团长分享的链接（含团长 ID 参数）→ 自动匹配该团长</text>
-        <text class="tips__line">· 自己搜索进入 / 扫海报二维码 → 系统按办公楼匹配团长</text>
-        <text class="tips__line">
-          · 所在办公楼<text class="tips__strong">没有团长</text
-          >时，首页「跟随团长」会显示「立即申请成为团长」入口
-        </text>
-      </view>
-
-      <!-- 三条承诺 -->
-      <view class="promise">
-        <text class="promise__line"
-          ><text class="abi abi-16">{{ I['ok-circle'] }}</text> 微信授权登录即可</text
-        >
-        <text class="promise__line"
-          ><text class="abi abi-16">{{ I['ok-circle'] }}</text> 无需填地址、随团长预订</text
-        >
-        <!-- ⭐ 2026-10-07 复查⑰：原写「每天 14:00 - 24:00 可预订明日套餐」。
-             开团/截单是本仓**可配**的生效时间轴，而 `LeaderInviteLanding` 只下发
-             `deliverAt`（送达），没有开团与截单 ⇒ 这里**不写时刻**，而不是抄一份写死的。
-             （真要显示时段，应由服务端在 landing 里下发，与本页 `deliverAt` 同源。） -->
-        <text class="promise__line"
-          ><text class="abi abi-16">{{ I['ok-circle'] }}</text> 可预订明日组合，随团长统一派送</text
-        >
       </view>
 
       <view class="action-group">
@@ -306,49 +277,6 @@ onLoad((options) => {
   &__role {
     margin-top: $space-1;
     font-size: $fs-caption;
-    color: $c-text-weak;
-  }
-}
-
-// ---- 来源说明条（左金边） ----
-.tips {
-  margin-top: $space-4;
-  padding: $space-3;
-  background: $c-surface-3;
-  border-left: 6rpx solid $c-gold;
-  border-radius: $radius-sm;
-  text-align: left;
-
-  &__title {
-    display: block;
-    font-size: $fs-caption;
-    font-weight: bold;
-    color: $c-text;
-  }
-
-  &__line {
-    display: block;
-    margin-top: $space-1;
-    font-size: $fs-caption;
-    line-height: 1.7;
-    color: $c-text-weak;
-  }
-
-  &__strong {
-    font-weight: bold;
-    color: $c-text;
-  }
-}
-
-// ---- 三条承诺 ----
-.promise {
-  margin: $space-5 $space-2 0;
-  text-align: left;
-
-  &__line {
-    display: block;
-    font-size: $fs-caption;
-    line-height: 2;
     color: $c-text-weak;
   }
 }

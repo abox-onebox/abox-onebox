@@ -8,6 +8,11 @@
       </text>
     </view>
 
+    <!-- 推荐人：只在拿得到 LDR 码对应姓名时出现（不编造） -->
+    <view v-if="inviterName" class="inviter">
+      <text class="inviter__text">{{ inviterName }} 邀请你成为团长</text>
+    </view>
+
     <!-- 服务办公楼（C3：来自邀请链接绑定，端上不读定位） -->
     <view class="section">
       <view class="section__hd">
@@ -139,6 +144,7 @@ import { LEADER_AGREEMENT_VERSION, LEADER_LEVEL_META, LeaderLevel } from '@abox/
 
 import { fetchMe } from '@/api/auth';
 import { applyLeader } from '@/api/leader';
+import { fetchInviteLanding } from '@/api/meal';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { useSubscribeMessage } from '@/composables/use-subscribe-message';
 import { useLeaderStore } from '@/stores/leader';
@@ -168,6 +174,19 @@ const agreed = ref(false);
 const submitting = ref(false);
 /** 推荐码（来自分享链接 `?ref=USRxxxx` / `?ref=LDRxxxx`）；缺失 = 自荐 */
 const refCode = ref('');
+
+/**
+ * 推荐人姓名（2026-12-01 补）
+ *
+ * ⚠️ 团长在「邀请」页发出的**招募卡**带 `?ref=LDRxxxx`，对方点开落的就是本页。
+ *    此前本页对推荐码**只回传、不显示** —— 申请人看到一张干巴巴的申请表，
+ *    不知道是谁让他来的，团长也无从确认自己那张卡真的带上了码。
+ *
+ * 数据源：`GET /leader/invite/{leaderCode}`（**免登录**，与首页邀请条同源）。
+ * 只对 `LDR` 码可查（`USR` 码没有免登录查询接口）——查不到就**不显示**，
+ * 绝不编一句「有人推荐你」。
+ */
+const inviterName = ref('');
 
 const hasBuilding = computed(() => !!userStore.info?.buildingId);
 const buildingText = computed(() =>
@@ -288,11 +307,26 @@ async function submit(): Promise<void> {
   }
 }
 
+/** 查推荐人姓名：只对 `LDR` 码请求（USR 无免登录接口），失败一律静默降级 */
+async function loadInviter(): Promise<void> {
+  const code = refCode.value.trim();
+  if (!/^LDR\d{4,}$/i.test(code)) return;
+  try {
+    // ⚠️ 必须走 `run()`：`mp:no-bare-call` 要求任何 api 调用点都受 `run()` 保护
+    //    （裸调遇上旧 token 会触发 `clearAuthStorage()`，把别的腿刚写的新 token 删掉）
+    const landing = await run(() => fetchInviteLanding(code));
+    if (landing.valid && landing.leaderName) inviterName.value = landing.leaderName;
+  } catch {
+    // 静默：拿不到推荐人姓名不影响申请本身
+  }
+}
+
 onLoad((options) => {
   // 预加载订阅模板清单（**不在点击回调里拉** —— 见 `use-subscribe-message` 头注）
   void subscribe.preload();
   // 2026-10-23：接收分享链接里的推荐码（如 `?ref=USR0001`），提交时回传服务端
   refCode.value = pageQuery(options as Record<string, unknown> | undefined, 'ref');
+  void loadInviter();
   void refresh();
 });
 
@@ -333,6 +367,21 @@ function goBindBuilding(): void {
     font-size: $fs-caption;
     line-height: 1.7;
     color: $c-text-weak;
+  }
+}
+
+// ---- 推荐人（左金边条，与邀请落地页同一视觉语言） ----
+.inviter {
+  margin-top: $space-3;
+  padding: $space-2 $space-3;
+  background: $c-surface-3;
+  border-left: 6rpx solid $c-gold;
+  border-radius: $radius-sm;
+
+  &__text {
+    font-size: $fs-caption;
+    line-height: 1.7;
+    color: $c-text;
   }
 }
 

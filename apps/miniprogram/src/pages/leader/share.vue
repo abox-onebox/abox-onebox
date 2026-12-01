@@ -1,14 +1,15 @@
 <template>
   <view class="page">
-    <!-- ⭐ 版式基准 = prototype/index.html renderP19（v4.10.0）：
-         渐变大卡（分享给同事 + 链接 + 复制）→ 2 种分享方式 → 当前等级奖励
-         （实装另保留：邀请码 / 小程序码 / 分享文案 / 我的推荐 —— 原型未画但都是已实装能力） -->
+    <!-- 版式基准 = prototype/index.html renderP19 的**简化重写**（2026-12-01 · 用户裁定）：
+         旧版把「请同事下单」与「请人当团长」混在同一屏，还挂着海报 / 小程序码 /
+         邀请码 / 复制文案 / 等级奖励五块 ——— 用户原话「很乱、反人性」。
+         现结构只有三段：01 请同事下单 → 02 请人当团长 → 我邀请来的人。 -->
 
-    <ab-loading v-if="loading && !material" text="正在加载分享物料" />
+    <ab-loading v-if="loading && !material" text="正在加载" />
 
     <ab-empty-state
       v-else-if="!material"
-      text="分享物料加载失败"
+      text="加载失败"
       hint="请稍后重试"
       illustration="warn-tri"
       action-text="重试"
@@ -16,247 +17,167 @@
     />
 
     <template v-else>
-      <!-- ① 渐变大卡 -->
-      <view class="hero">
-        <text class="abi abi-deco-40 hero__icon">{{ I.share }}</text>
-        <text class="hero__title">分享给同事</text>
-        <!-- ⚠️ 原文案是「顺手赚点零花钱」—— 属收益诱导表述（提审红线）。
-             改中性：只讲场景便利，不承诺收益。 -->
-        <text class="hero__sub">每天顺路帮同事带物，省一趟跑腿</text>
-
-        <!-- ⭐ 原「复制链接」删掉：复制的是 `pages/leader-invite/...?leaderCode=` 这种
-             小程序内部路径串，粘到微信聊天只是不可点击的纯文本，同事打不开。
-             改为微信原生卡片转发（open-type=share），与主流做法一致。 -->
-        <text class="hero__tip">转发小程序卡片给同事，点开即绑定到你这栋楼</text>
-        <button class="hero__btn" open-type="share" hover-class="hero__btn--hover">
-          转发卡片给同事
-        </button>
+      <view class="head">
+        <text class="head__sub">一张请同事下单，一张请人当团长</text>
       </view>
 
-      <!-- ② 2 种分享方式 -->
-      <view class="card">
-        <text class="card__title"
-          ><text class="abi abi-16">{{ I.share }}</text> 2 种分享方式</text
+      <!-- ① 请同事下单 -->
+      <view class="pane">
+        <view class="pane__hd">
+          <text class="abi abi-20 pane__icon">{{ I.share }}</text>
+          <text class="pane__no">01</text>
+          <text class="pane__t">请同事下单</text>
+        </view>
+        <text class="pane__desc">
+          转发套餐卡片。同事点开就是今天的套餐，下单自动跟着你，你统一送到工位，按件计佣。
+        </text>
+        <button
+          class="pane__btn"
+          open-type="share"
+          data-kind="order"
+          hover-class="pane__btn--hover"
         >
-
-        <!-- ⭐ 卡片转发：open-type="share" 拉起微信转发面板，走 onShareAppMessage
-             （标题/邀请码 path 已配好）。改为卡片而非复制文本——复制文本发出去是链接，
-             与团长"分享给同事应是卡片"的预期不符。 -->
-        <button class="way way--share" open-type="share" hover-class="way--hover">
-          <text class="abi abi-24 way__icon">{{ I.message }}</text>
-          <view class="way__body">
-            <text class="way__title">转发卡片到微信群</text>
-            <text class="way__sub">带邀请码，同事点开即绑定到你这栋楼</text>
-          </view>
-          <text class="way__arrow"
-            ><text class="abi abi-16">{{ I.chev }}</text></text
-          >
+          转发套餐卡片
         </button>
+        <text class="pane__note">发给个人、或发到群里，都是这一张</text>
+      </view>
 
-        <view
-          v-if="material && !material.mock"
-          class="way"
-          hover-class="way--hover"
-          @tap="makePoster"
+      <!-- ② 请人当团长 -->
+      <view class="pane">
+        <view class="pane__hd">
+          <text class="abi abi-20 pane__icon">{{ I.users }}</text>
+          <text class="pane__no">02</text>
+          <text class="pane__t">请人当团长</text>
+        </view>
+        <text class="pane__desc">
+          转发招募卡片。对方点开是《成为团长》申请页，申请后跟着你；他升到正式团长，才算你「介绍 1
+          名转正团长」，用于晋级。
+        </text>
+        <button
+          class="pane__btn pane__btn--ghost"
+          open-type="share"
+          data-kind="leader"
+          hover-class="pane__btn--hover"
         >
-          <text class="abi abi-24 way__icon">{{ I.image }}</text>
-          <view class="way__body">
-            <text class="way__title">生成邀请海报</text>
-            <text class="way__sub">生成后直接分享给同事</text>
-          </view>
-          <text class="way__arrow"
-            ><text class="abi abi-16">{{ I.chev }}</text></text
-          >
-        </view>
-      </view>
-
-      <!-- ③ 当前等级奖励 -->
-      <view class="card">
-        <text class="card__title"
-          ><text class="abi abi-16">{{ I.gift }}</text> 当前等级奖励</text
-        >
-
-        <view class="reward">
-          <text class="reward__level">{{ levelLabel }}团长</text>
-          <text class="reward__rate">{{ ratePercent }}%</text>
-          <!-- ⚠️ 原文案是「订单分佣（同事每订 1 单 = X% 进账）」——「分佣」「进账」
-               都是收益诱导表述（提审红线）。改为中性陈述比例，不写成「每单赚多少」。 -->
-          <text class="reward__desc">订单佣金比例 {{ ratePercent }}%（按实发件数计）</text>
-        </view>
-
-        <view class="rule">
-          <text class="rule__text">
-            <text class="abi abi-16">{{ I.info }}</text> 佣金按<text class="rule__strong"
-              >实发件数</text
-            >计佣：同事取货确认后才计佣， 次日自动入账到你的余额。
-          </text>
-        </view>
-
-        <!-- ⚠️ 原按钮名「推荐新团长」：既踩「发展下线」的表述红线，又与**实际行为不符**。
-             改为「邀请同事拼团」+ 卡片转发（open-type=share），与行为一致、无发展人员含义。 -->
-        <button class="btn btn--gold" open-type="share" hover-class="btn--hover">
-          <text class="abi abi-20">{{ I.share }}</text> 转发卡片邀请同事
+          转发招募卡片
         </button>
+        <text class="pane__note">这张卡片点开不是套餐，是申请页</text>
       </view>
 
-      <!-- ④ 邀请码（原型未画，保留：线下口头传播的最短路径） -->
-      <view class="card">
-        <text class="card__title">我的邀请码</text>
-        <text class="code">{{ material.inviteCode }}</text>
-        <text class="card__desc">{{ material.desc }}</text>
-
-        <view class="pair">
-          <button class="btn btn--ghost" hover-class="btn--hover" @tap="copyCode">
-            复制邀请码
-          </button>
-          <button class="btn btn--ghost" hover-class="btn--hover" @tap="copyCopy">复制文案</button>
+      <!-- ③ 我邀请来的人 -->
+      <view class="list">
+        <view class="list__hd">
+          <text class="list__title">我邀请来的人</text>
+          <text class="list__count">{{ invites?.summary.totalCount ?? 0 }} 人</text>
         </view>
-      </view>
-
-      <!-- ⑤ 小程序码（能力未接入时整块隐藏，不暴露未完成态文案） -->
-      <view v-if="qrcode && !qrcode.mock" class="card card--center">
-        <text class="card__title">小程序码</text>
-
-        <view class="qr">
-          <image v-if="qrImage" class="qr__img" :src="qrImage" mode="aspectFit" />
-          <view v-else class="qr__ph">
-            <text class="qr__ph-text">分享小程序码</text>
-            <text class="qr__ph-hint">{{ qrcode?.tips || '可先复制邀请码或链接分享给同事' }}</text>
-          </view>
-        </view>
-
-        <button class="btn btn--ghost btn--block" hover-class="btn--hover" @tap="makeQrcode">
-          {{ qrcode ? '重新生成' : '生成小程序码' }}
-        </button>
-      </view>
-
-      <!-- ⑥ 我的推荐（L21） -->
-      <view class="card">
-        <view class="card__hd">
-          <text class="card__title">我的推荐</text>
-          <text class="card__count">
-            共 {{ invites?.summary.totalCount ?? 0 }} 人 · 已转正
-            {{ invites?.summary.formalCount ?? 0 }} 人
-          </text>
-        </view>
-
-        <text class="inv__rule">
-          晋级看两个条件：本月完成件数 +
-          已转正人数（须同时满足）。被邀请人升到「正式」及以上才算转正。
+        <text class="list__rule">
+          来下单的同事会一直跟着你配送；来当团长的，转正之后才计入晋级。
         </text>
 
-        <view v-if="!inviteList.length" class="inv__empty">
-          <text class="inv__empty-text">还没有邀请记录</text>
-          <text class="inv__empty-hint">把邀请码或小程序码发给同楼同事即可开始</text>
+        <view v-if="!inviteList.length" class="list__empty">
+          <text class="list__empty-t">还没有人</text>
+          <text class="list__empty-h">用上面两张卡片各发一次就够了</text>
         </view>
 
-        <view v-for="it in inviteList" :key="it.id" class="inv">
-          <view class="inv__left">
-            <!-- 昵称常为空（微信不返回），优先显示对方下单时填的取餐人称呼 -->
-            <text class="inv__name">{{ displayOr(it.recipientName, it.nickname) }}</text>
-            <text class="inv__time">
-              {{ formatDateTime(it.bindAt) }} · {{ channelLabel(it.channel) }}
-            </text>
+        <view v-for="it in inviteList" :key="it.id" class="row">
+          <view class="row__main">
+            <text class="row__name">{{ displayOr(it.recipientName, it.nickname) }}</text>
+            <text class="row__time">{{ formatDateTime(it.bindAt) }}</text>
           </view>
-          <text class="inv__tag" :class="{ 'is-formal': it.isFormal }">
-            {{ it.isFormal ? '已转正' : it.isLeader ? '见习中' : '未成为团长' }}
-          </text>
+          <text class="row__tag" :class="tagClass(it)">{{ tagText(it) }}</text>
         </view>
 
         <button
           v-if="invites?.hasMore"
-          class="btn btn--ghost btn--block"
-          hover-class="btn--hover"
+          class="more"
+          hover-class="more--hover"
           :disabled="loadingMore"
           @tap="loadMoreInvites"
         >
           {{ loadingMore ? '加载中…' : '加载更多' }}
         </button>
       </view>
-
-      <text class="tips">{{ material.tips }}</text>
     </template>
-
-    <!-- 海报画布（离屏合成；尺寸 750×1100，绘制后导出图片保存相册） -->
-    <canvas id="posterCanvas" canvas-id="posterCanvas" class="poster-canvas" />
   </view>
 </template>
 
 <script setup lang="ts">
 /**
- * P19 · 分享中心
+ * P19 · 邀请（含分享 + 我邀请来的人）
  *
- * ⭐ 版式基准 = prototype/index.html renderP19（v4.10.0）
+ * ## ⚠️ 2026-12-01 整体简化（用户实测反馈：很乱、反人性）
  *
- * 数据来源：L2 `GET /leader/share` + L3 `POST /leader/share/qrcode` + L21 我的推荐。
+ * 旧版一屏挤了 5 块：渐变大卡 / 2 种分享方式（卡片 + 海报）/ 我的邀请码 / 小程序码 /
+ * 等级奖励 / 我的推荐。用户明确要求「要么邀请同事下单，要么邀请别人当团长」。
  *
- * ⚠️ 邀请码是**确定性生成**的（`LDR` + 4 位零填充团长 id），与 U6 的 `leaderCode`
- *    同一套规则 —— 邀请落地页 P10 用它反查团长，端上不要自行拼装。
- * ✅ 小程序码 2026-11-20 已接入真微信 wxacode.getUnlimited：服务端返回真 `qrcodeUrl`
- *    且 `mock=false`。端上「生成邀请海报」调 L3 拿码图 → canvas 合成海报 → 分享给好友。
- *    （2026-11-25 起用 showShareImageMenu 分享，不再写相册：相册写入是隐私接口需声明。）
- *    mock 模式（本地联调）下入口与卡片按 `:mock` 隐藏，不暴露未完成态。
- * ⚠️ 推荐列表**只回昵称**（§1.6 无手机号）；转正与否以服务端 `isFormal` 为准，
- *    端上不得用「是否已成为团长」代替「是否已转正」（见习不算转正）。
- * ⚠️ 原型大卡里的链接形如 `https://abox.com/leader/liming?b=guomao-3-A`，那是演示域名。
- *    实装显示**小程序内的真实跳转串**（`pages/index/index?leaderCode=LDRxxxx`）——
- *    我们没有 web 分享域名，编一个 https 链接会让团长复制出去打不开。
+ * ### 删掉的东西与理由（都有据，不是审美判断）
+ * - **生成海报**：用户裁定多余；且 `canvas-id` 旧接口按 canvas **像素**坐标绘制，
+ *   而 `.poster-canvas` 宽度写的是 `750rpx`（375 屏上只有 375px）⇒
+ *   `drawImage(…, 0, 0, 750, …)` 只能画出左上角，**必然残缺**。删功能，不修。
+ * - **我的邀请码 + 复制邀请码 + 复制文案**：`LDR0006` 这种码在**全端没有任何输入框**
+ *   （已 grep 核实：`pages/**` 里没有「输入邀请码」的 input）⇒ 团长复制出去，
+ *   同事在小程序里无处粘贴 ⇒ 死功能，只制造「我还要再做点什么」的错觉。
+ * - **小程序码区块**：用户要求「就一个方式＝分享卡片」；码图本是海报的输入。
+ * - **当前等级奖励**：与「邀请」无关，佣金比例在 `pages/leader/commission` 看。
+ *
+ * ### 留下的两条链路（必须一直是两条，不能合并）
+ * | 卡 | 落点 | 服务端效果 |
+ * |---|---|---|
+ * | 01 请同事下单 | `pages/index/index?leaderCode=LDRxxxx` | 对方点「跟随」→ `ab_user.team_leader_id`，**只影响配送与佣金** |
+ * | 02 请人当团长 | `pages/leader-apply/leader-apply?ref=LDRxxxx` | 对方申请 → `ab_leader_invite.inviter_leader_id`，转正后 `is_formal=1`，**只影响晋级审计** |
+ *
+ * ⚠️ 两张卡片靠 `data-kind` + `res.target.dataset` 分流（同一页只能有一个
+ *    `onShareAppMessage`）。右上角菜单转发（`from='menu'`）默认走 01，因为那是高频动作。
+ * ⚠️ 招募卡必须用 **LDR** 码而不是 USR 码：`parseReferralCode` 对 LDR 记
+ *    `inviter_leader_id`（计入 `countFormal`，驱动晋级），对 USR 只记 `inviter_user_id`
+ *    （仅返 5 元券、**不计晋级**）。团长要的是前者。
+ *
+ * 数据来源：L2 `GET /leader/share`（邀请码 / 标题 / 落地路径）+ L21 我的推荐。
+ * 邀请码由服务端确定性生成（`LDR` + 4 位零填充团长 id），端上不自行拼装。
  */
-import { computed, ref } from 'vue';
+import { ref } from 'vue';
 import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
-import { LEADER_LEVEL_META } from '@abox/shared-types';
 
-import { fetchMyInvites, fetchShareMaterial, generateLeaderQrcode } from '@/api/leader';
-import type {
-  LeaderInvitesResult,
-  LeaderInviteItem,
-  LeaderQrcodeData,
-  LeaderShareMaterialData,
-} from '@/api/leader';
+import { fetchMyInvites, fetchShareMaterial } from '@/api/leader';
+import type { LeaderInvitesResult, LeaderInviteItem, LeaderShareMaterialData } from '@/api/leader';
 import { toastApiError, useRequest } from '@/composables/use-request';
-import { useLeaderStore } from '@/stores/leader';
 import { displayOr, formatDateTime } from '@/utils/format';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
-import { C_BG, C_GOLD_BD, C_TEXT, C_TEXT_WEAK } from '@/constants/runtime-colors';
 
 const { run, loading } = useRequest();
-const leaderStore = useLeaderStore();
 
 const material = ref<LeaderShareMaterialData | null>(null);
-const qrcode = ref<LeaderQrcodeData | null>(null);
 
-/** L21 我的推荐（分页累积） */
+/** L21 我邀请来的人（分页累积） */
 const invites = ref<LeaderInvitesResult | null>(null);
 const inviteList = ref<LeaderInviteItem[]>([]);
 const loadingMore = ref(false);
 
-/** 服务端未接入微信能力时为 null —— 用 v-if 守住，绝不给 image 传假 URL */
-const qrImage = ref('');
+/** 招募卡落点（申请成为团长页，读 `?ref=`） */
+const APPLY_PATH = 'pages/leader-apply/leader-apply';
 
-const CHANNEL_LABEL: Record<string, string> = {
-  link: '链接邀请',
-  qrcode: '小程序码',
-  poster: '海报',
-  self: '自荐',
-};
+/**
+ * 三种身份标签 —— 这正是旧版最混淆的地方：
+ * 「已转正 / 见习中 / 未成为团长」说的是**团长等级**，却和「邀请同事下单」混排，
+ * 团长看不出「这人是来买饭的，还是来当团长的」。
+ */
+function tagText(it: LeaderInviteItem): string {
+  if (it.isFormal) return '已转正团长';
+  if (it.isLeader) return '见习团长';
+  return '下单同事';
+}
 
-const levelLabel = computed(() =>
-  leaderStore.info ? LEADER_LEVEL_META[leaderStore.info.level]?.label : '见习',
-);
-const ratePercent = computed(() => {
-  const r = Number(leaderStore.info?.commissionRate ?? 0);
-  return r ? (r * 100).toFixed(0) : '--';
-});
-
-function channelLabel(channel: string): string {
-  return CHANNEL_LABEL[channel] ?? channel;
+function tagClass(it: LeaderInviteItem): string {
+  if (it.isFormal) return 'is-formal';
+  if (it.isLeader) return 'is-trainee';
+  return '';
 }
 
 async function reload(): Promise<void> {
   try {
     material.value = await run(() => fetchShareMaterial());
   } catch (e) {
-    toastApiError(e, '分享物料加载失败');
+    toastApiError(e, '加载失败');
   }
   await loadInvites(1);
 }
@@ -283,147 +204,29 @@ function loadMoreInvites(): void {
   void loadInvites(invites.value.page + 1);
 }
 
-async function makeQrcode(): Promise<void> {
-  try {
-    const res = await run(() => generateLeaderQrcode(430));
-    qrcode.value = res;
-    qrImage.value = res.qrcodeUrl ?? '';
-  } catch (e) {
-    toastApiError(e, '生成小程序码失败');
-  }
-}
-
 /**
- * 码图 base64 → 本地临时路径。
- * ⭐ 不下载网络 URL：当前小程序只配了 request 合法域名、未配 downloadFile 白名单，
- *    直接 downloadFile 会在真机失败。改用 FileSystemManager 写本地文件，不受域名约束。
+ * 转发分流：靠触发分享的按钮 `data-kind`
+ *
+ * ⚠️ 不传 `imageUrl`：2026-11-29 已去掉自定义封面（原 `/static/share-cover.jpg` 是
+ *    热食实拍，与预包装快照对不上，且暗示错误的经营定性）。由微信截当前页作封面。
  */
-function writeQrcodeLocal(base64: string): string {
-  // 与 leader/orders.vue 导出 CSV 同一范式：可选链取 env/fs，避免个别端无此能力时崩溃
-  const uniLike = uni as unknown as {
-    env?: { USER_DATA_PATH?: string };
-    getFileSystemManager?: () => { writeFileSync: (p: string, d: string, e?: string) => void };
-  };
-  const dir = uniLike.env?.USER_DATA_PATH;
-  const fs = uniLike.getFileSystemManager?.();
-  if (!dir || !fs) throw new Error('当前环境不支持本地文件写入');
-  const path = `${dir}/abox-qrcode-${Date.now()}.png`;
-  fs.writeFileSync(path, base64, 'base64');
-  return path;
-}
+onShareAppMessage((res) => {
+  const kind = (res?.target as { dataset?: { kind?: string } } | undefined)?.dataset?.kind;
 
-/**
- * 生成并保存邀请海报：米色底 + 品牌标题 + 卖点 + 小程序码 + 邀请码。
- * 用 2d 旧接口（canvas-id）以兼容基础库；字号/配色沿用品牌规范。
- */
-async function makePoster(): Promise<void> {
-  if (!material.value) return;
-  try {
-    uni.showLoading({ title: '生成海报中…', mask: true });
-
-    // 1. 确保拿到真码（复用已生成的码，否则重新取）
-    let code = qrcode.value;
-    if (!code) {
-      code = await run(() => generateLeaderQrcode(430));
-      qrcode.value = code;
-      qrImage.value = code.qrcodeUrl ?? '';
-    }
-    if (!code.qrcodeBase64) throw new Error('小程序码暂不可用');
-    const localQr = writeQrcodeLocal(code.qrcodeBase64);
-
-    // 2. 离屏绘制（750×1100 设计稿坐标）
-    const ctx = uni.createCanvasContext('posterCanvas');
-    ctx.setFillStyle(C_BG);
-    ctx.fillRect(0, 0, 750, 1100);
-
-    ctx.setTextAlign('center');
-    ctx.setFillStyle(C_TEXT);
-    ctx.setFontSize(56);
-    ctx.fillText('ABox 一盒', 375, 150);
-
-    ctx.setFillStyle(C_TEXT_WEAK);
-    ctx.setFontSize(30);
-    ctx.fillText('次日送到工位 · ¥25.80 / 份', 375, 215);
-
-    ctx.setStrokeStyle(C_GOLD_BD);
-    ctx.setLineWidth(2);
-    ctx.beginPath();
-    ctx.moveTo(180, 260);
-    ctx.lineTo(570, 260);
-    ctx.stroke();
-
-    // 码图居中（430→显示 380×380 留白）
-    ctx.drawImage(localQr, 185, 310, 380, 380);
-
-    ctx.setFillStyle(C_TEXT);
-    ctx.setFontSize(28);
-    ctx.fillText('长按识别 · 加入本楼团', 375, 740);
-
-    ctx.setFillStyle(C_TEXT_WEAK);
-    ctx.setFontSize(24);
-    ctx.fillText(`邀请码 ${material.value.inviteCode}`, 375, 800);
-
-    await new Promise<void>((resolve) => {
-      ctx.draw(false, () => resolve());
-    });
-
-    // 3. 导出图片 → 调起微信「分享图片」菜单（发给好友 / 保存到相册由用户自选）
-    // ⭐ 不用 uni.saveImageToPhotosAlbum：那是微信隐私接口（相册写入），
-    //    调用前必须在《用户隐私保护指引》声明；而 shareImageMenu 不属于隐私接口，
-    //    业务目的本就是「发给同事」，分享比存相册更直达，也免去声明与审核等待。
-    const exportRes = await new Promise<{ tempFilePath: string }>((resolve, reject) => {
-      uni.canvasToTempFilePath({
-        canvasId: 'posterCanvas',
-        success: resolve,
-        fail: () => reject(new Error('海报导出失败')),
-      });
-    });
-
-    const shareApi = globalThis as unknown as {
-      wx?: { showShareImageMenu?: (o: { path: string; fail?: () => void }) => void };
+  if (kind === 'leader') {
+    return {
+      title: 'ABox 一盒 · 楼里招团长，点开就能申请',
+      path: `${APPLY_PATH}?ref=${material.value?.inviteCode ?? ''}`,
     };
-    if (shareApi.wx?.showShareImageMenu) {
-      shareApi.wx.showShareImageMenu({ path: exportRes.tempFilePath });
-    } else {
-      // 兜底（H5 / 低版本）：预览图，用户可长按保存或转发，同样不需要相册权限声明
-      uni.previewImage({ urls: [exportRes.tempFilePath] });
-    }
-  } catch (e) {
-    toastApiError(e, '生成海报失败');
-  } finally {
-    uni.hideLoading();
   }
-}
 
-function copyCode(): void {
-  if (!material.value) return;
-  uni.setClipboardData({ data: material.value.inviteCode });
-}
-
-function copyCopy(): void {
-  if (!material.value) return;
-  uni.setClipboardData({ data: `${material.value.title}\n${material.value.desc}` });
-}
-
-/**
- * 转发给好友 / 群：带上邀请码，落地页自动归属团长（C3 推荐关系）
- *
- * ⚠️ 2026-11-29 **去掉自定义封面**（原指 `/static/share-cover.jpg`）
- *
- * 那个文件是「四菜一饭」的热食实拍（2026-11-21 换入，此前一版也是盒饭静物），
- * 而小程序内在售的是预包装食品、也没有这道商品 —— 卡片与货架对不上，
- * 更麻烦的是它一直在对外暗示「这家卖热食」，与我们申报的经营定性相反。
- *
- * 故改为不传 `imageUrl`，由微信截当前页作为封面。代价是卡片观感不如精修图，
- * 但那一页本身就是品牌配色 + 真实邀请信息，宁可朴素，不放错的东西。
- * 将来要做封面，必须是**在售商品的实拍**，且与食安/经营定性口径一致。
- */
-onShareAppMessage(() => ({
-  title: material.value?.title ?? 'ABox 一盒 · 本日精选 ¥25.80',
-  path: material.value
-    ? `${material.value.path}?${material.value.shareQuery}`
-    : '/pages/index/index',
-}));
+  return {
+    title: material.value?.title ?? 'ABox 一盒 · 本日精选 ¥25.80',
+    path: material.value
+      ? `${material.value.path}?${material.value.shareQuery}`
+      : '/pages/index/index',
+  };
+});
 
 onShow(() => {
   void reload();
@@ -437,50 +240,66 @@ onShow(() => {
   box-sizing: border-box;
 }
 
-// ---- ① 渐变大卡 ----
-.hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 44rpx $space-4;
-  background: linear-gradient(135deg, $c-gold, $c-gold-deep);
-  border-radius: 36rpx;
-  color: #ffffff;
-  text-align: center;
-  box-shadow: 0 10rpx 28rpx rgba(110, 84, 53, 0.18);
-
-  &__icon {
-    line-height: 1;
-  }
-
-  &__title {
-    margin-top: $space-2;
-    font-size: 38rpx;
-    font-weight: bold;
-  }
+// ---- 页头（标题在导航栏，这里只留一句说明） ----
+.head {
+  padding: $space-3 $space-2 $space-2;
 
   &__sub {
-    margin-top: $space-1;
+    display: block;
     font-size: $fs-caption;
-    opacity: 0.95;
+    color: $c-text-weak;
+  }
+}
+
+// ---- 两张卡（同构，权重一致：谁都不是附属） ----
+.pane {
+  margin-top: $space-3;
+  padding: $space-4;
+  background: $c-surface;
+  border: 1px solid $c-border;
+  border-radius: $radius-lg;
+  box-shadow: $shadow-card;
+
+  &__hd {
+    display: flex;
+    align-items: center;
+    gap: $space-2;
   }
 
-  &__tip {
-    margin-top: $space-4;
+  &__icon {
+    flex: none;
+    color: $c-gold-deep;
+  }
+
+  &__no {
+    font-size: 22rpx;
+    font-weight: bold;
+    letter-spacing: 2rpx;
+    color: $c-gold-fg;
+  }
+
+  &__t {
+    font-size: $fs-h2;
+    font-weight: bold;
+    color: $c-text;
+  }
+
+  &__desc {
+    display: block;
+    margin-top: $space-3;
     font-size: $fs-caption;
-    line-height: 1.6;
-    opacity: 0.95;
+    line-height: 1.75;
+    color: $c-text-weak;
   }
 
   &__btn {
-    width: 60%;
-    height: 72rpx;
+    height: 84rpx;
     margin-top: $space-4;
-    line-height: 72rpx;
-    color: $c-text;
+    line-height: 84rpx;
     font-size: $fs-body;
     font-weight: bold;
-    background: rgba(255, 255, 255, 0.95);
+    color: #ffffff;
+    background: linear-gradient(135deg, $c-gold, $c-gold-deep);
     border: none;
     border-radius: $radius-pill;
 
@@ -491,39 +310,43 @@ onShow(() => {
     &--hover {
       opacity: 0.88;
     }
+
+    // 次操作降为描边，与主操作区分「哪个是常做的」
+    &--ghost {
+      color: $c-text;
+      background: $c-surface;
+      border: 1px solid $c-gold;
+    }
+  }
+
+  &__note {
+    display: block;
+    margin-top: $space-2;
+    font-size: $fs-micro;
+    line-height: 1.6;
+    color: $c-text-weak;
+    text-align: center;
   }
 }
 
-// ---- 通用卡片 ----
-.card {
-  margin-top: $space-3;
+// ---- 我邀请来的人 ----
+.list {
+  margin-top: $space-4;
   padding: $space-4;
   background: $c-surface;
   border: 1px solid $c-border;
   border-radius: $radius-lg;
-  box-shadow: $shadow-card;
-
-  &--center {
-    text-align: center;
-  }
 
   &__hd {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    margin-bottom: $space-2;
   }
 
   &__title {
-    display: block;
-    margin-bottom: $space-2;
     font-size: $fs-h2;
     font-weight: bold;
     color: $c-text;
-  }
-
-  &__hd &__title {
-    margin-bottom: 0;
   }
 
   &__count {
@@ -531,176 +354,34 @@ onShow(() => {
     color: $c-text-weak;
   }
 
-  &__desc {
+  &__rule {
     display: block;
     margin-top: $space-2;
-    font-size: $fs-caption;
-    line-height: 1.7;
-    color: $c-text-weak;
-  }
-}
-
-// ---- ② 分享方式 ----
-.way {
-  display: flex;
-  align-items: center;
-  padding: $space-3 0;
-  border-bottom: 1px dashed $c-border-strong;
-
-  // open-type=share 必须是 button：清掉微信 button 默认边框/背景/圆角，
-  // 让它和原来的 view 行外观一致（否则会出现一层灰色按钮底）。
-  &--share {
-    width: 100%;
-    background: transparent;
-    border: none; // 清微信 button 默认边框
-    border-bottom: 1px dashed $c-border-strong; // 补回基础 .way 的分隔线（border:none 会清掉它）
-    border-radius: 0;
-    line-height: normal;
-    font-size: inherit;
-    text-align: left;
-
-    &::after {
-      border: none;
-    }
-  }
-
-  &:last-child {
-    border-bottom: none;
-  }
-
-  &--hover {
-    opacity: 0.82;
-  }
-
-  &__icon {
-    flex: none;
-  }
-
-  &__body {
-    flex: 1;
-    min-width: 0;
-    margin-left: $space-3;
-  }
-
-  &__title {
-    display: block;
-    font-size: $fs-body;
-    font-weight: bold;
-    color: $c-text;
-  }
-
-  &__sub {
-    display: block;
-    margin-top: 4rpx;
-    font-size: 22rpx;
+    font-size: $fs-micro;
+    line-height: 1.65;
     color: $c-text-weak;
   }
 
-  &__arrow {
-    flex: none;
-    color: $c-text-weak;
-  }
-}
-
-// ---- ③ 等级奖励 ----
-.reward {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: $space-2 0;
-
-  &__level {
-    font-size: $fs-body;
-    font-weight: bold;
-    color: $c-text;
-  }
-
-  &__rate {
-    margin: $space-2 0;
-    font-size: 72rpx;
-    font-weight: bold;
-    color: $c-gold-fg;
-  }
-
-  &__desc {
-    font-size: $fs-caption;
-    color: $c-text-weak;
-  }
-}
-
-.rule {
-  margin-top: $space-2;
-  padding: $space-2 $space-3;
-  background: $c-surface-3;
-  border-radius: $radius-sm;
-
-  &__text {
-    font-size: 22rpx;
-    line-height: 1.7;
-    color: $c-text-weak;
-  }
-
-  &__strong {
-    font-weight: bold;
-    color: $c-text;
-  }
-}
-
-.code {
-  display: block;
-  margin: $space-2 0;
-  font-size: 48rpx;
-  font-weight: bold;
-  letter-spacing: 4rpx;
-  color: $c-gold-fg;
-  text-align: center;
-}
-
-.qr {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 320rpx;
-  margin: $space-2 0;
-  padding: $space-3;
-  background: $c-bg;
-  border-radius: $radius-md;
-
-  &__img {
-    width: 320rpx;
-    height: 320rpx;
-  }
-
-  &__ph {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-  }
-
-  &__ph-text {
-    font-size: $fs-body;
-    color: $c-text-weak;
-  }
-
-  &__ph-hint {
-    margin-top: $space-1;
-    font-size: 22rpx;
-    line-height: 1.6;
-    color: $c-text-weak;
+  &__empty {
+    padding: $space-5 0 $space-3;
     text-align: center;
   }
 
-  &__mock {
+  &__empty-t {
     display: block;
-    font-size: 22rpx;
-    line-height: 1.7;
+    font-size: $fs-body;
+    color: $c-text;
+  }
+
+  &__empty-h {
+    display: block;
+    margin-top: $space-1;
+    font-size: $fs-caption;
     color: $c-text-weak;
-    text-align: left;
   }
 }
 
-// ---- 推荐列表 ----
-.inv {
+.row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -711,33 +392,7 @@ onShow(() => {
     border-bottom: none;
   }
 
-  &__rule {
-    display: block;
-    margin-bottom: $space-2;
-    font-size: 22rpx;
-    line-height: 1.7;
-    color: $c-text-weak;
-  }
-
-  &__empty {
-    padding: $space-4 0;
-    text-align: center;
-  }
-
-  &__empty-text {
-    display: block;
-    font-size: $fs-body;
-    color: $c-text;
-  }
-
-  &__empty-hint {
-    display: block;
-    margin-top: $space-1;
-    font-size: $fs-caption;
-    color: $c-text-weak;
-  }
-
-  &__left {
+  &__main {
     flex: 1;
     min-width: 0;
   }
@@ -751,7 +406,7 @@ onShow(() => {
   &__time {
     display: block;
     margin-top: 4rpx;
-    font-size: 22rpx;
+    font-size: $fs-micro;
     color: $c-text-weak;
   }
 
@@ -759,10 +414,15 @@ onShow(() => {
     flex: none;
     margin-left: $space-3;
     padding: 4rpx $space-2;
-    font-size: 22rpx;
+    font-size: $fs-micro;
     color: $c-text-weak;
     background: $c-bg;
     border-radius: $radius-sm;
+
+    &.is-trainee {
+      color: $c-gold-fg;
+      background: rgba(110, 84, 53, 0.1);
+    }
 
     &.is-formal {
       color: $c-ok-fg;
@@ -771,17 +431,14 @@ onShow(() => {
   }
 }
 
-// ---- 按钮 ----
-.pair {
-  display: flex;
-  margin-top: $space-2;
-}
-
-.btn {
-  flex: 1;
+.more {
   height: 72rpx;
+  margin-top: $space-3;
   line-height: 72rpx;
   font-size: $fs-caption;
+  color: $c-text;
+  background: $c-surface;
+  border: 1px solid $c-border;
   border-radius: $radius-pill;
 
   &::after {
@@ -791,45 +448,5 @@ onShow(() => {
   &--hover {
     opacity: 0.88;
   }
-
-  &--block {
-    display: block;
-    margin-top: $space-3;
-  }
-
-  &--gold {
-    color: #ffffff;
-    font-weight: bold;
-    background: linear-gradient(135deg, $c-gold, $c-gold-deep);
-    border: none;
-  }
-
-  &--ghost {
-    color: $c-text;
-    background: $c-surface;
-    border: 1px solid $c-border;
-
-    & + & {
-      margin-left: $space-2;
-    }
-  }
-}
-
-.tips {
-  display: block;
-  margin-top: $space-3;
-  font-size: 22rpx;
-  line-height: 1.7;
-  color: $c-text-weak;
-  text-align: center;
-}
-
-// 离屏海报画布：必须在渲染树内且非零尺寸，不能用 display:none（否则 canvas 绘制为空）
-.poster-canvas {
-  position: fixed;
-  left: -9999rpx;
-  top: 0;
-  width: 750rpx;
-  height: 1100rpx;
 }
 </style>

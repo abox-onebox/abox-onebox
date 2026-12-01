@@ -130,7 +130,7 @@
 
         <view class="level__acts">
           <button class="level__btn" hover-class="level__btn--hover" @tap="goShare">
-            <text class="abi abi-20">{{ I.share }}</text> 邀请同事拼团
+            <text class="abi abi-20">{{ I.share }}</text> 请人当团长
           </button>
           <button
             class="level__btn level__btn--ghost"

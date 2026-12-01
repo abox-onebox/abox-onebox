@@ -108,7 +108,7 @@
     },
     {
       "path": "pages/leader/share",
-      "style": { "navigationBarTitleText": "分享中心" }
+      "style": { "navigationBarTitleText": "邀请" }
     },
     {
       "path": "pages/leader/profile",
