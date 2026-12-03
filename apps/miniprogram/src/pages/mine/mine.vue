@@ -31,9 +31,11 @@
       </view>
     </view>
 
-    <!-- 团长身份横幅（L10 叠加身份：仅 isLeader=true 显示） -->
+    <!-- 团长身份横幅（L10 叠加身份）
+         ⚠️ 判据是 `isLeaderView`（服务端现值优先、无值时退回本地快照），
+            不是裸 `leaderStore.isLeader` —— 理由见该 computed 的注释。 -->
     <view
-      v-if="leaderStore.isLeader"
+      v-if="isLeaderView"
       class="leader-card"
       hover-class="leader-card--hover"
       @tap="goWorkbench"
@@ -68,7 +70,10 @@
       </view>
     </view>
 
-    <!-- 非团长：申请引导（C3 提交即生效） -->
+    <!-- 非团长：申请引导（C3 提交即生效）
+         ⚠️ 保持 `v-else`（与上面横幅**互斥**）：这两块是二选一，拆成两个独立 `v-if`
+            迟早出现「横幅和申请卡同时在」的中间态。停职团长读到的是这一支 ——
+            `apply()` 走 `existed` 分支复用档案、重置见习，所以这张卡同时是他的**复职入口**。 -->
     <view v-else class="apply" hover-class="apply--hover" @tap="goApply">
       <text class="abi abi-deco-28 apply__icon">{{ I.crown }}</text>
       <view class="apply__main">
@@ -80,8 +85,11 @@
       >
     </view>
 
-    <!-- 团长专属入口 -->
-    <view v-if="leaderStore.isLeader" class="menu">
+    <!-- 团长专属入口
+         ⚠️ 与横幅同一个判据（`isLeaderView`）：三入口里「佣金中心 / 分享 / 团长资料」
+            都是团长专属接口。若这里留 `leaderStore.isLeader`，停职或弱网时就可能出现
+            「横幅没了、三入口还在」—— 点一个 403 一个。 -->
+    <view v-if="isLeaderView" class="menu">
       <view class="menu__item" hover-class="menu__item--hover" @tap="goCommission">
         <text class="menu__label"
           ><text class="abi abi-16">{{ I.wallet }}</text> 佣金中心（佣金余额
@@ -304,6 +312,30 @@ const followText = computed(() => {
 });
 
 const orderCountText = computed(() => (orderTotal.value === null ? '—' : String(orderTotal.value)));
+
+/**
+ * 本页「团长视角」是否成立 —— ⚠️ **复合判据**，两段各有理由，别随手简化
+ *
+ * · `me` 有值 ⇒ 用它。`/auth/me` 的 `isLeader` 是服务端现算的
+ *   `leader.status === ACTIVE`（`auth.service.ts:358`）——唯一真源，
+ *   此时**本地快照一律作废**（`loadProfile()` 已按它 `setLeader` / `clear`）。
+ * · `me` 为 null（首屏未回来 / 请求失败）⇒ 退回 `leaderStore.isLeader`。
+ *   ⚠️ 这个退回**不是**「拿本地快照当凭据」，而是「还没拿到真值之前，不要把一个在职
+ *      团长的横幅换成申请卡」。请求真失败时它会保留旧值 —— 那是**可接受的错**
+ *      （最多多给一个入口，点进去服务端按现状处理），比下面那条便宜得多。
+ *
+ * ⛔ 为什么不直接写 `me?.isLeader`：`me` 首屏是 `null` ⇒ 假 ⇒ **每个在职团长每次
+ *    进这一页都会先闪一瞬「我也想成为团长」**，再被 `loadProfile` 换成横幅。
+ *    拿一个窄口子（弱网/502 时横幅谎留）换一个高频闪烁，是亏的。
+ * ⛔ 也别写成 `me?.isLeader ?? leaderStore.isLeader`：结果在契约下等价，但
+ *    「`me` 有值就只信 `me`」这个意图会被 `??` 模糊掉 —— 真遇到字段缺失时它又会
+ *    静默退回本地快照，而那正是本判据要撇清的东西。三元把「谁说了算」写在明面上。
+ *
+ * 消费者（三处必须同一个值，否则会出现「横幅没了、三入口还在」这种自相矛盾的页面）：
+ *   ① 团长身份横幅  ② 非团长申请卡（它的 `v-else`，与横幅互斥 —— 别改成独立 `v-if`）
+ *   ③ 团长三入口（本月佣金 / 今日待分发 / 团长资料 —— 全是团长专属接口）
+ */
+const isLeaderView = computed(() => (me.value ? me.value.isLeader === true : leaderStore.isLeader));
 
 const leaderSubText = computed(() => {
   const building = me.value?.buildingName ?? '未绑定办公楼';
@@ -605,6 +637,11 @@ onShow(() => {
   // 而这个标志位正是 loadProfile 在回调里置位的 —— 并发时冷启动必然早退，
   // 「本月佣金 / 待分发」永远显示「—」（横幅是响应式的，随后又出现，更显得自相矛盾）。
   // loadProfile 自身经过 `run()`（→ `ensureLogin`），等它也顺带保证后续调用已有 token。
+  //
+  // ⚠️ 2026-12-03：模板改用 `isLeaderView`（服务端现值优先），但**这两条取数仍留在
+  //    `leaderStore.isLeader` 上**，不是漏改：它们被 `await loadProfile()` 排在后面，
+  //    跑的时候 store 已经按 `/auth/me` 刷过一遍，两个判据在这一刻必然同值；
+  //    换成 `isLeaderView` 只是把同一件事写两遍，反而让人以为两者会有分歧。
   //
   // ⚠️ 这跳 `await` **仍然承担的是上面这两件事（isLeader 闸门 + 冷启动 token）**，
   //    而**不再是**登录态的护栏 —— 后者已经下沉为结构型开关：五条旁路各自带

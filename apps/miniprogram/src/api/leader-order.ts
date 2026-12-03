@@ -78,7 +78,16 @@ export interface LeaderOrdersQuery {
   pageSize?: number;
 }
 
-/** L4 · 所辖订单列表（本团 + 本楼未归属订单；手机号脱敏） */
+/**
+ * L4 · 所辖订单列表（**归属本人的单 + 本人的自购单**；手机号脱敏）
+ *
+ * ⚠️ 2026-12-03 起**不再包含他人的无归属单**：本文件此前写的是「本团 + 本楼未归属订单」，
+ *    那是「同楼团长共同照看未归属池」时代的口径，该兜底已删除（下单强制二选一后，
+ *    无归属单只可能是团长自购，服务端可见范围收窄到「只看自己的」）。
+ *    照旧口径写页面，会做出一个**永远空**的「本楼未归属」列表，然后来问「为什么没数据」。
+ * ⚠️ 自购单（`team_leader_id` 为空、由团长自己下的）**同样在列表里** —— 他要给自己
+ *    确认交付，别因为「不是团里的单」把它过滤掉。
+ */
 export function fetchLeaderOrders(params: LeaderOrdersQuery = {}): Promise<LeaderOrdersData> {
   return http.get<LeaderOrdersData>(
     `/leader/orders${query({

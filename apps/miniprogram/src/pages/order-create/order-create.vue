@@ -123,16 +123,36 @@
             </view>
           </view>
           <!-- ② 自团长本人下单（`daily.leader` 恒为 null：他自荐时 `team_leader_id` 落 null，
-               系统也不允许跟随自己）。订单归 NULL ⇒ **不产生佣金**。
-               ⚠️ 这句必须写在付款前：不写他就会以为「这单的返点被公司扣了」——
-                  实际上是自己买自己送，本来就没有可结算的佣金。
+               系统也不允许跟随自己）。订单归 NULL —— 佣金要不要给，看**他自己有没有解锁**。
+               ⚠️ 这句必须写在付款前：不写他就会以为「这单的返点被公司扣了」。
                ⚠️ 条件必须写全 `!daily.leader && isActiveLeader`：只写 `isActiveLeader`
                   会让「团长跟随了别人」（`leader` 有值 + `isActiveLeader` 也是 true）
-                  落进这一支，把参团单说成自购单。 -->
+                  落进这一支，把参团单说成自购单。
+               ⚠️⚠️ **必须分两态**（2026-12-03 自购返点上线后，旧文案变成半真半假）：
+                  已解锁的团长看到「不产生佣金」会以为被扣了钱，而钱其实**到账了**，
+                  只是不涨晋级进度。两种口径必须分别说，不能合成一句含糊话。
+                  已解锁那一支里「不计入晋级进度」**不能省**：钱到账、月单不涨，
+                  不说清他就会认定系统算错或被人动了手脚。 -->
           <view v-else-if="!daily.leader && isActiveLeader" class="self-leader">
             <text class="self-leader__title">这是你的自购单</text>
-            <text class="self-leader__text">
+            <!-- 已解锁：钱给，但不进晋级 -->
+            <text v-if="selfUnlocked" class="self-leader__text">
+              本单由你自己送到工位；会正常计佣金，但<text class="self-leader__strong"
+                >不计入晋级进度</text
+              >——月单只算团里其他人的订单。
+            </text>
+            <!-- 未解锁：钱不给（说的是旧的真话），下面再给一句出路 -->
+            <text v-else class="self-leader__text">
               本单由你自己送到工位；自购订单不产生佣金，也不会从你已得的佣金里扣。
+            </text>
+            <!-- 未解锁的出路句。
+                 ⚠️ 措辞写「过了截单」而不是「同事付了款就算」：后端解锁判据是
+                    `SELF_UNLOCK_ORDER_STATUSES`（`cut_off` 及之后，**刻意不含 `paid`** ——
+                    `paid` 可全额退款 ⇒ 零成本刷永久返点）。端上若写「成交/付款就算数」，
+                    团长会在同事付款后的第二天发现自己的单还没计佣，又是一轮「公司说话不算」。
+                    同一缺陷的另一个写法见同批后端 `leader-scope.ts` 那段注释。 -->
+            <text v-if="!selfUnlocked" class="self-leader__text">
+              邀请同事一起订：他们的订单过了截单（不可退款）就算数，之后你自己的自购单也能计佣金。
             </text>
           </view>
           <!-- ⚠️ 时刻来自响应（`daily.deliverAt`）—— 曾写死 `11:30`（PR-02 收口） -->
@@ -310,26 +330,68 @@ const errorHint = ref('请返回首页重试');
 const userStore = useUserStore();
 
 /**
- * 登录人本人**是不是在职团长**（`daily.isActiveLeader`，后端同批加到 U1 出参）
+ * 登录人本人的两个标志，都由服务端在 U1 出参里**现算**：
+ *   · `isActiveLeader` —— 本人是不是在职团长
+ *   · `selfUnlocked`   —— 本人的自购单是否已开始计佣（规则见下面 `selfUnlocked` 注释）
  *
- * 为什么要单独一个字段，而不是看 `daily.leader` 是否为空：
+ * 为什么要 `isActiveLeader` 这个字段，而不是看 `daily.leader` 是否为空：
  *   在职团长本人下单是**放行**的（自购单，归属落 NULL）。而他的 `daily.leader`
  *   恒为 null —— 自荐时 `team_leader_id` 就写 null，系统也不允许跟随自己。
  *   ⇒ 只判 `!daily.leader` 会把「自团长每次下单都被要求去选团长」，恰恰把
  *     用户拍板的主路径（陌生人大概率自己当团长）做反。
  *
- * ⚠️ 字段按**可选**接（交叉类型放宽），**不改 `packages/shared-types`** ——
- *    后端正在改同一个文件，两边同时改必冲突。后端落地后本类型自动退化成本体。
+ * ⚠️ 2026-12-03：契约已落地，`HomeDailyResult` 上两者都是**必填**，原先那个
+ *    `HomeDailyResult & { isActiveLeader?: boolean; selfUnlocked?: boolean }` 交叉类型
+ *    **已删除** —— 「字段永远可选」是技术债的一种形态：它逼端上永远为「后端可能没下发」
+ *    写兜底，而下一个改口径的人会把它当历史包袱删掉，届时默认方向就靠运气了。
+ *    契约里有了就按必填接。（两个 computed 里仍写 `=== true`，那是**判据**不是兜底，
+ *    理由见各自注释，别当重复代码删。）
  * ⚠️ 也不用本地 `leaderStore.isLeader`：那是登录时派生的本地快照，服务端把他停职后
  *    本地仍是 true（首页每次进来的 `syncLeader` 就是在纠这个偏差）。服务端现算的这一份
  *    才只有一处真源；本地那份只负责「团长 tab 显不显示」。
  */
-type DailyWithLeaderFlag = HomeDailyResult & { isActiveLeader?: boolean };
 
-const isActiveLeader = computed(() => {
-  const d = daily.value as DailyWithLeaderFlag | null;
-  return d?.isActiveLeader === true;
-});
+/**
+ * 本人是不是在职团长
+ *
+ * `=== true` 而不是真值判断 —— ⚠️ 这**不是**「防御缺字段」（字段已是契约必填），
+ * 而是**决定错误类型**：`undefined`（`daily` 首帧为 null / 灰度期拿不到）落 `false`
+ * 时的后果是「多给一个入口」；落 `true` 的后果是「对普通人渲染『你可以自购』」。
+ * 方向由代价决定，所以字段变必填**不构成**删掉 `=== true` 的理由。
+ */
+const isActiveLeader = computed(() => daily.value?.isActiveLeader === true);
+
+/**
+ * 自购返点是否已解锁 —— **团长本人 + 已解锁**两个条件都成立才算
+ *
+ * 规则（后端 `leader-scope.ts` · `SELF_UNLOCK_ORDER_STATUSES`）：在职团长拉到
+ * **≥1 笔他人订单过了截单**（`cut_off` 及之后，**刻意不含 `paid`** —— `paid` 可全额退款
+ * ⇒ 付费即解锁等于零成本刷永久返点）后，本人的自购单也开始计佣金，且**永久解锁**。
+ * 但这条佣金**不计入晋级月单**（防刷费率），故卡片文案必须两态分开说。
+ *
+ * 还有一个容易误判的细节：`daily.selfUnlocked` 是**只读探测**（U1 是 GET，不写库），
+ * 取值是「`self_unlocked_at` 有值 **或** 现算命中一笔他人成交」 ⇒ 「早就拉了同事、
+ * 但自己还没确认过任何自购单」的团长**也会拿到 `true`**。这不是错，端上照它渲染
+ * 「会正常计佣金」是对的；别拿「他还没走过一次自购计佣」去反推 `false`。
+ *
+ * ⚠️ **字段已必填，但这两个 `=== true` 不是「防御缺字段」，而是「决定错误类型」**：
+ *    兜底方向选错，代价就是一个更贵的谎（见下面第二条）。所以「字段都已经必填了、
+ *    为什么还判 `=== true`」**不构成删除理由** —— 想删之前先把下面三条读完。
+ *
+ * ⚠️ 两个 `=== true` 都不能省，且理由各不相同：
+ *    · `isActiveLeader` —— 服务端对**停职团长**算出来的 `selfUnlocked` 恒为 `false`
+ *      （口径 `isLeaderActive(status) && …`）。两个都判 = 对「身份失效」多一层独立校验：
+ *      将来某一版只改了其中一个，端上也不会突然对着一个停职团长渲染「这单计佣金」。
+ *    · `selfUnlocked` —— 灰度 / 回滚期间拿不到（`undefined`）时落进「未解锁」那一支。
+ *      那一支说的是旧的真话（本单不产生佣金），哪怕实际已解锁也只是「少说了好消息」；
+ *      反过来兜底成已解锁就是「承诺了没到账的钱」，属于更贵的错。
+ *    · `daily` 首帧为 `null` ⇒ 两个 false ⇒ 未解锁那一支；此时整页还在骨架/空态
+ *      （模板头部 `v-if="loading && !daily"` / `v-else-if="!daily"`），这张卡根本没渲染，
+ *      所以不存在「先闪一句不产生佣金再改口」。
+ */
+const selfUnlocked = computed(
+  () => daily.value?.isActiveLeader === true && daily.value?.selfUnlocked === true,
+);
 
 /** 卡头身份标签：跟随团长 / 团长自购 / 待选择团长（三态与模板一致） */
 const shipModeLabel = computed(() => {
@@ -1117,6 +1179,8 @@ onLoad((options) => {
 // 刻意**不用** `leader-need` 那套金调底：金色在这里代表「有事要做」，
 // 而自购单没有动作可做，只是一条要读的告知 ⇒ 次级面（surface-2）+ 普通描边，
 // 视觉权重低于引导卡，但仍明显高于背景（这是与钱有关的说明，不能藏）。
+// ⚠️ 两态共用这一套样式（已解锁「计佣但不进晋级」/ 未解锁「不计佣 + 出路」）：
+//    两态是同一件事实的两面，换皮会让人以为是两个不同的东西。
 .self-leader {
   margin-top: $space-2;
   padding: $space-3;
@@ -1137,6 +1201,13 @@ onLoad((options) => {
     font-size: $fs-caption;
     line-height: 1.7;
     color: $c-text-weak;
+  }
+
+  /* 「不计入晋级进度」—— 全卡唯一加粗处：钱到账、月单不涨的那一刻，
+     他要能一眼抓到「这是规则，不是算错」。用正文色不用强调色，不做第二套强调语言。 */
+  &__strong {
+    font-weight: bold;
+    color: $c-text;
   }
 }
 
