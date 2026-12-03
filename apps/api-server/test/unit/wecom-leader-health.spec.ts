@@ -211,6 +211,8 @@ describe('describeLeader', () => {
     );
     const text = describeLeader(it);
     expect(text).toContain('未绑收款');
-    expect(text).toContain('差 18 单 / 1 人');
+    // 2026-12-03 晋级口径由「且」改「或」：两条腿只要达标一条即可，
+    // 故文案是「A 或 B（任一即可）」，并点名下一级（旧版打的是 `formal` 这个裸 key）
+    expect(text).toContain('距正式还差 18 单 或 1 人（任一即可）');
   });
 });

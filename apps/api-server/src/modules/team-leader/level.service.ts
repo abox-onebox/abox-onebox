@@ -50,11 +50,14 @@ export class LeaderLevelService {
   constructor(private readonly bizConfig: BizConfigService) {}
 
   /**
-   * L16 · 4 级佣金规则 + C2 双条件门槛
+   * L16 · 4 级佣金规则 + C2 门槛（2026-12-03 起为**单条件任一达标**）
    *
    * ⚠️ `rate` 走配置（真源），**不是** `LEADER_LEVEL_META.rate`（出厂兜底）。
    * 故本方法必须是 async —— 同步版本无法读配置，只能退回常量，
    * 那正是「改了配置、页面显示不变」的来源。
+   *
+   * ⚠️ `condition` 文案里的连接词与服务端判据**必须同源**：判据在
+   *    `@abox/shared-types` 的 `resolveLevel()`（`||`），这里就不能再写「且」。
    */
   async rules(): Promise<LevelRuleItem[]> {
     return Promise.all(
@@ -67,14 +70,14 @@ export class LeaderLevelService {
           condition:
             key === LeaderLevel.TRAINEE
               ? '提交申请即生效'
-              : `月单 > ${meta.monthlyOrders} 且 介绍 ${meta.referrals} 名转正团长`,
+              : `月单 > ${meta.monthlyOrders} 或 介绍 ${meta.referrals} 名转正团长（任一达标即可）`,
         };
       }),
     );
   }
 
   /**
-   * 依据业绩判定「应处等级」（C2 双条件须**同时满足**）
+   * 依据业绩判定「应处等级」（C2 · 两条门槛**任一达标**即升级）
    * @param monthOrders 当月完成份数
    * @param invitedFormalCount 经本人邀请且已转正的团长数
    */
@@ -85,8 +88,10 @@ export class LeaderLevelService {
   /**
    * 晋级进度（供 P16 等级进度条 / P20 资料页）
    *
-   * 进度取**双条件中较慢的一方**（木桶原理）—— 与 C2「AND」语义一致：
-   * 任一条未达标都不能升级，故只报最短板。
+   * 进度取**两条门槛中较快的达成度**（2026-12-03 起为「或」语义）：
+   * 任一条达标即可升级，故报最有利的那一条 —— 旧版是 AND，取最短板（木桶原理）；
+   * 改成 OR 后若仍取 min，一个「已介绍够 3 人」的团长会看到进度条只有 10%，
+   * 而他其实**已经可以升到首席了**。
    *
    * ⭐ 2026-09-18 修缺陷 #94：**「下一级 / 进度」相对「生效等级」，不相对「业绩测算等级」**
    *
@@ -135,7 +140,7 @@ export class LeaderLevelService {
     const meta = LEADER_LEVEL_META[nextLevel];
     const byOrders = meta.monthlyOrders > 0 ? monthOrders / meta.monthlyOrders : 1;
     const byReferrals = meta.referrals > 0 ? invitedFormalCount / meta.referrals : 1;
-    const progress = Number(Math.min(1, Math.min(byOrders, byReferrals)).toFixed(2));
+    const progress = Number(Math.min(1, Math.max(byOrders, byReferrals)).toFixed(2));
 
     return { derivedLevel, nextLevel, progress };
   }

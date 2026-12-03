@@ -25,6 +25,17 @@ const AVATAR_PATH = '/me/avatar';
  * `filePath` 是 `chooseAvatar` 回调给的**临时路径**（会话结束即失效），
  * 必须经 `POST /me/avatar` 换成服务端持久 URL 并入库；返回的 `url` 才是可展示的头像。
  * 鉴权头与统一请求层同口径（`Authorization: Bearer <token>`）。
+ *
+ * ## ⛔ 2026-12-03 修掉一个「上传成功却永远报错」的缺陷
+ *
+ * 服务端**所有**接口都由 `ResponseInterceptor` 包成 `{ code, message, data }`
+ * （`POST /me/avatar` 不例外，它只是 `@HttpCode(201)`）。旧实现解析成
+ * `body.url` —— 顶层根本没有这个字段 ⇒ 恒 `undefined` ⇒ 即使上传已经落盘入库，
+ * 端上也一律走 `reject`，用户看到的是「点了没反应 / 报错，头像还是旧的」。
+ * 正确取法是 `body.data.url`。
+ *
+ * ⚠️ 这也是「按接口规范猜响应体」的经典翻车：`uni.uploadFile` **不走**统一请求层
+ * `http`，所以这里必须自己按同一份包装协议解析，而不是照 Controller 的返回值写。
  */
 export function uploadAvatar(filePath: string): Promise<{ url: string }> {
   return new Promise((resolve, reject) => {
@@ -34,22 +45,38 @@ export function uploadAvatar(filePath: string): Promise<{ url: string }> {
       name: 'file',
       header: { Authorization: `Bearer ${getToken()}` },
       success: (res) => {
-        let code: number | undefined;
-        let body: { url?: string; message?: string } = {};
+        let body: { code?: number; message?: string; data?: { url?: string } | null } = {};
         try {
-          body = JSON.parse(res.data) as { url?: string; message?: string };
-          code = (body as unknown as { code?: number }).code;
+          body = JSON.parse(res.data) as typeof body;
         } catch {
           reject(new Error('头像上传返回格式异常'));
           return;
         }
-        if (res.statusCode === 201 && code === 0 && body.url) {
-          resolve({ url: body.url });
-        } else {
-          reject(new Error(body.message || '头像上传失败'));
+        const url = body.data?.url;
+        if (res.statusCode === 201 && body.code === 0 && url) {
+          resolve({ url });
+          return;
         }
+        // 成功时 message 恒为 'ok'，直接弹给用户没有意义
+        reject(new Error(body.message && body.message !== 'ok' ? body.message : '头像上传失败'));
       },
-      fail: (err) => reject(new Error(err.errMsg || '头像上传失败')),
+      fail: (err) => {
+        const msg = err.errMsg || '';
+        /**
+         * 「uploadFile 合法域名」与「request 合法域名」是**两个独立的白名单**。
+         * 漏配时请求根本发不出去，**服务端一条日志都不会有** —— 不在这里点名，
+         * 就只能靠猜（真机上表现为「点了按钮没反应」）。
+         */
+        if (/domain list|not in domain|url not in/i.test(msg)) {
+          reject(
+            new Error(
+              '上传域名未配置：请在小程序后台「uploadFile 合法域名」里加入 https://api.xunlizhinian.cn',
+            ),
+          );
+          return;
+        }
+        reject(new Error(msg || '头像上传失败'));
+      },
     });
   });
 }

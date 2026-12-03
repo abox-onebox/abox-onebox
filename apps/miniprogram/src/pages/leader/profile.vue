@@ -17,9 +17,14 @@
     <template v-else>
       <!-- ① 头像卡 -->
       <view class="card card--center">
-        <view class="avatar">
-          <text class="abi abi-deco-34 avatar__icon">{{ I.users }}</text>
-        </view>
+        <!-- 头像（2026-12-03）：原来是写死的 `users` 图标，团长无法操作。
+             与「我的」页同一套口径 —— `open-type="chooseAvatar"` 唤起微信头像，
+             临时路径经 `POST /me/avatar` 换成持久 URL 再入库。 -->
+        <button class="avatar avatar--btn" open-type="chooseAvatar" @chooseavatar="onChooseAvatar">
+          <image v-if="avatarUrl" class="avatar__img" :src="avatarUrl" mode="aspectFill" />
+          <text v-else class="abi abi-deco-34 avatar__icon">{{ I.users }}</text>
+        </button>
+        <text class="avatar__hint">点一下换成微信头像</text>
         <text class="hero__name">{{ profile.realName }}</text>
         <view class="hero__tags">
           <text class="hero__tag">{{ profile.levelLabel }}团长</text>
@@ -339,6 +344,7 @@ import {
 } from '@/api/leader';
 import type { LevelRulesResult, LeaderProfile, PayoutType, QuitBlocker } from '@/api/leader';
 import { fetchMe } from '@/api/auth';
+import { uploadAvatar } from '@/api/user';
 import { ApiError } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { useLeaderStore } from '@/stores/leader';
@@ -358,6 +364,34 @@ const userStore = useUserStore();
 
 const profile = ref<LeaderProfile | null>(null);
 const rules = ref<LevelRulesResult | null>(null);
+
+/**
+ * 头像（2026-12-03 补）
+ *
+ * ⚠️ 头像属于**用户**（`ab_user.avatar_url`），不属于团长档案（`ab_team_leader`）——
+ *    故这里读 `userStore.info`，而不是给 L14 加一个字段：同一张脸在两处各存一份，
+ *    改了一边就会出现「我的」页与团长资料页头像不一致，且**两边都不报错**。
+ */
+const avatarUrl = computed(() => userStore.info?.avatarUrl || '');
+
+/**
+ * 采用微信头像（chooseAvatar 一键）
+ *
+ * ⚠️ `chooseAvatar` 给的是**临时路径**（会话结束即失效），必须经 `POST /me/avatar`
+ *    换成服务端持久 URL 再入库；失败只提示，不动现有头像。
+ * ⚠️ 必须包在 `run()` 里 —— 裸调会被 `mp:no-bare-call` 门禁判红（它无权裁决登录态）。
+ */
+async function onChooseAvatar(e: { detail?: { avatarUrl?: string } }): Promise<void> {
+  const tmp = e.detail?.avatarUrl;
+  if (!tmp) return;
+  try {
+    const { url } = await run(() => uploadAvatar(tmp));
+    userStore.patchInfo({ avatarUrl: url });
+    uni.showToast({ title: '头像已更新', icon: 'success' });
+  } catch (err) {
+    toastApiError(err);
+  }
+}
 
 /** 折叠面板：同时只展开一个（原型为菜单式 list，展开态由本批补） */
 const open = ref<'' | 'phone' | 'payout' | 'agree' | 'quit'>('');
@@ -673,10 +707,34 @@ onShow(() => {
   width: 144rpx;
   height: 144rpx;
   margin: 0 auto;
+  padding: 0;
   background: linear-gradient(135deg, $c-gold, $c-gold-deep);
   border-radius: 50%;
+  overflow: hidden;
+  line-height: 1;
+
+  // 去掉 button 默认边框/背景，保留圆形头像外观（同「我的」页）
+  &--btn {
+    border: none;
+
+    &::after {
+      border: none;
+    }
+  }
+
+  &__img {
+    width: 100%;
+    height: 100%;
+  }
 
   &__icon {
+  }
+
+  &__hint {
+    display: block;
+    margin-top: $space-1;
+    font-size: $fs-caption;
+    color: $c-text-weak;
   }
 }
 

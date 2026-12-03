@@ -78,7 +78,7 @@
     <view class="section">
       <view class="section__hd">
         <text class="section__title">4 级佣金</text>
-        <text class="section__tag">月单与介绍须同时满足</text>
+        <text class="section__tag">月单与介绍，任一达标即可</text>
       </view>
       <view class="card">
         <view v-for="row in levelRules" :key="row.key" class="rule">
@@ -213,7 +213,7 @@ const levelRules = computed(() =>
       condition:
         key === LeaderLevel.TRAINEE
           ? '提交申请即生效'
-          : `月单 > ${meta.monthlyOrders} 且介绍 ${meta.referrals} 名转正团长`,
+          : `月单 > ${meta.monthlyOrders} 或介绍 ${meta.referrals} 名转正团长（任一达标即可）`,
     };
   }),
 );

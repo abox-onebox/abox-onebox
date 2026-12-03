@@ -19,7 +19,8 @@
  *   · U17 `GET /me/support` —— 客服微信号由 `ab_config` 下发（一期不做在线客服）
  *   · L21 我的推荐明细与转正汇总（不含手机号）
  *   · L22 晋级审计 —— 月单**实算并落表**（覆盖种子演示值）+ **只升不降** +
- *     双条件达标升级 + `is_formal` 翻转 + 邀请人计数回写 + 链式审计
+ *     门槛达标升级（2026-12-03 起「月单 或 介绍」任一即可）+ `is_formal` 翻转 +
+ *     邀请人计数回写 + 链式审计
  *   · L20 退出团长 —— 资金闸门 20008（余额/冻结/在途提现）· 缺键 10001 ·
  *     停职保留档案 · 退出后全量 `/leader/*` 20003 · 可复职（重置见习）
  *
@@ -1327,7 +1328,7 @@ async function main() {
   const aa = auditApp.body?.data;
   assert(
     auditApp.body?.code === 0 && aa?.promoted === true && aa?.before === 'trainee' && aa?.after === 'formal',
-    'M2-2.9 双条件达标 → 见习升正式（月单 31 > 30 且 介绍转正 1）',
+    'M2-2.9 门槛达标 → 见习升正式（月单 31 > 30，或介绍转正 1 —— 两条腿都满足，任一即可）',
     `before=${aa?.before} after=${aa?.after} promoted=${aa?.promoted}`,
   );
   assert(

@@ -50,7 +50,7 @@ describe('团长协议全文 → 渲染块', () => {
     expect(table).toBeDefined();
     if (table?.kind !== 'table') throw new Error('表格块缺失');
 
-    expect(table.head).toEqual(['等级', '佣金费率', '晋升条件（须同时满足）']);
+    expect(table.head).toEqual(['等级', '佣金费率', '晋升条件（任一满足即可）']);
     expect(table.rows.map((r) => r[0])).toEqual(['见习', '正式', '金牌', '首席']);
     expect(table.rows.map((r) => r[1])).toEqual(['8%', '9%', '10%', '12%']);
     expect(table.rows).toHaveLength(4);

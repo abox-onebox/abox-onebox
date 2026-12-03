@@ -1493,13 +1493,19 @@ export class SalesPause {
   },
   {
     id: 'N1-13',
-    desc: '★ resolveGroup() 三处出口各归各位（1619 LEADER_NOT_FOUND 保留 · 1624 20016 · 1628 60011）',
+    desc: '★ 下单归属：resolveLeader 未绑定/跨楼一律落 NULL 不兜底 + resolveGroup 三处出口各归各位',
     file: 'order',
-    // ⚠️ **为什么整条重写**：旧版用「`ErrorCode.NOT_FOUND` 后 120 字内出现『你还未绑定办公楼』」
-    //    来判红 —— 而 1624 的**文案本次也要改**（「请通过团长邀请链接进入」是错的指引，
-    //    下单场景应给「你还没有选择办公楼，选好即可下单」）。于是存在一条作弊路径：
-    //    **只改文案、不改码** ⇒ 旧判据的正则失配 ⇒ 该红却绿。这正是 backend 提的陷阱。
-    //    ⇒ 判据必须以**枚举名**为准、以**文案**为辅，且必须**定位到函数体**分别检查三行。
+    // ⚠️ **为什么这条改判据（2026-12-03）**：旧判据钉的是 `LEADER_NOT_FOUND` 后
+    //    出现「未绑定团长，请通过团长邀请链接进入」。而 2026-11-29 用户已当面废止
+    //    「未绑定就取本楼 id 最小的在职团长」那条兜底 —— `resolveLeader` 改为
+    //    **落 null、不拦下单**，那句话随之删除，现在的 `LEADER_NOT_FOUND` 是
+    //    「该团长不服务你所在的办公楼」。
+    //    ⇒ 旧判据守的文本已被业务决策废止，**判据本身该改**（继续钉它只会逼人把
+    //      一句错指引加回去）。新判据守的是**那条决策本身**：
+    //      ① 未绑定必须 `return null`（不许抛错拦住下单）
+    //      ② 不许复活「按楼挑一个」的兜底（`order: {id:'ASC'}` / `take: 1` / `building_default`）
+    //      ③ 「团长只服务本楼」的唯一实现 `leaderServesBuilding()` 必须被调用
+    //      ④ 已废止的那句文案不许再出现（出现=有人把它当「正确文案」抄回来了）
     pred: (t) => {
       const src = stripComments(t);
       const g = methodOf(src, 'resolveGroup');
@@ -1513,15 +1519,40 @@ export class SalesPause {
         !/ErrorCode\.USER_BUILDING_UNBOUND[\s\S]{0,80}请通过团长邀请链接进入/.test(g);
       // ③ 「楼未归群」→ 60011
       const groupedOk = /ErrorCode\.BUILDING_NOT_GROUPED/.test(g);
-      // ④ 反向护栏：resolveLeader 里的 1619 必须原样保留（两行文案都含「请通过团长邀请链接进入」，
-      //    执行者极易一起改掉 ⇒ 必须单独钉住）
-      const kept = /LEADER_NOT_FOUND[\s\S]{0,120}未绑定团长，请通过团长邀请链接进入/.test(leader);
-      return noNotFound && unboundOk && groupedOk && kept;
+      // ④ 未绑定 / 跨楼 ⇒ 落 null（2026-11-29 口径：不拦下单、不猜归属）
+      const nullable = /return null;/.test(leader);
+      // ⑤ 反向护栏：已废止的那句指引不许回来（它是「按楼兜底」时代的产物）
+      const noStaleText = !/未绑定团长，请通过团长邀请链接进入/.test(leader);
+      // ⑥ 禁止复活「按楼挑一个」：按楼查 + 取 id 最小 / 只取一条 / 打 source 标记
+      const noFallbackPick =
+        !/order:\s*\{\s*id:\s*'(ASC|DESC)'\s*\}/.test(leader) &&
+        !/take:\s*1\b/.test(leader) &&
+        !/building_default/.test(leader);
+      // ⑦ 「团长只服务本楼」只允许有一个实现，且必须在方法体内被调用
+      const scopeGuard = /leaderServesBuilding\(/.test(leader);
+      return (
+        noNotFound &&
+        unboundOk &&
+        groupedOk &&
+        nullable &&
+        noStaleText &&
+        noFallbackPick &&
+        scopeGuard
+      );
     },
     sample: `
-  private async resolveLeader(leaderCode: string | undefined, user: User): Promise<TeamLeader> {
-    // …
-    throw new BizException(ErrorCode.LEADER_NOT_FOUND, '未绑定团长，请通过团长邀请链接进入');
+  private async resolveLeader(leaderCode: string | undefined, user: User): Promise<TeamLeader | null> {
+    if (leaderCode) {
+      const byCode = await this.leaderLookup.requireActiveByCode(leaderCode);
+      if (leaderServesBuilding(byCode.buildingId, user.buildingId)) return byCode;
+      throw new BizException(ErrorCode.LEADER_NOT_FOUND, '该团长不服务你所在的办公楼，请选择本楼的团长');
+    }
+    const own = user.teamLeaderId
+      ? await this.leaderRepo.findOne({ where: { id: user.teamLeaderId } })
+      : null;
+    if (!own || own.status !== LeaderStatus.ACTIVE) return null;
+    if (leaderServesBuilding(own.buildingId, user.buildingId)) return own;
+    return null;
   }
 
   private async resolveGroup(user: User): Promise<number> {
@@ -1534,12 +1565,12 @@ export class SalesPause {
     }
     return building.buildingGroupId;
   }`,
-    // 破化方向 = **backend 指出的那条作弊路径本身**：文案改了、码没改。
-    // 选它的理由：这正是「改文案比改码容易」时最可能发生的事，也是旧判据漏掉的那一条。
+    // 破化方向 = **那条已被废止的兜底复活**：不再落 null，改为「按楼查、取 id 最小的一条」。
+    // 选它的理由：这正是 2026-11-29 之前真实存在的写法，也是新人最容易"顺手补回来"的写法。
     mutate: (t) =>
       t.replace(
-        "throw new BizException(ErrorCode.USER_BUILDING_UNBOUND, '你还没有选择办公楼，选好即可下单');",
-        "throw new BizException(ErrorCode.NOT_FOUND, '你还没有选择办公楼，选好即可下单');",
+        'return null;',
+        "return this.leaderRepo.findOne({ where: { buildingId: user.buildingId }, order: { id: 'ASC' } });",
       ),
   },
   {

@@ -41,7 +41,7 @@
       <view class="note">
         <text class="note__text"
           ><text class="abi abi-16">{{ I.info }}</text>
-          升级条件：月单量与推荐人数须同时满足，缺一不可。</text
+          升级条件：月单量或推荐人数，任一达标即可（不必两条都满足）。</text
         >
         <text v-if="rules?.expireRule" class="note__text"
           ><text class="abi abi-16">{{ I['warn-tri'] }}</text> {{ rules.expireRule }}</text
@@ -314,7 +314,7 @@ const nextLevelName = computed(() => {
 });
 
 /**
- * 晋级进度（0–100）= 服务端 `mine.progress`（相对**生效等级**的双条件完成度，
+ * 晋级进度（0–100）= 服务端 `mine.progress`（相对**生效等级**的门槛完成度（月单 或 介绍，取更有利的一条），
  * 取较慢的一方即木桶原理，与 C2 的 AND 语义一致；已达最高等级 → 1）。
  */
 const progressPercent = computed(() => {

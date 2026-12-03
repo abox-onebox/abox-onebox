@@ -318,7 +318,7 @@ export class TeamLeaderService {
   }
 
   /**
-   * L16 · 4 级佣金规则 + C2 双条件门槛 + 我的晋级进度
+   * L16 · 4 级佣金规则 + C2 门槛（任一达标）+ 我的晋级进度
    *
    * ⭐ 2026-09-18 修缺陷 #94 —— `mine` 里的等级字段**拆成两个名字**，并让进度相对生效等级：
    *   · `effectiveLevel` = **实际生效等级**（与 L11/L14 的 `level` 是**同一列** `ab_team_leader.level`）

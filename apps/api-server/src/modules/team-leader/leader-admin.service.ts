@@ -974,7 +974,7 @@ export class LeaderAdminService {
           label: LEADER_LEVEL_META[k].label,
           rate,
           rateText: `${(rate * 100).toFixed(0)}%`,
-          /** C2 双条件（月单 + 介绍转正数）—— 前端只读展示，**不可编辑** */
+          /** C2 门槛（月单 或 介绍转正数）—— 前端只读展示，**不可编辑** */
           monthlyOrders: LEADER_LEVEL_META[k].monthlyOrders,
           referrals: LEADER_LEVEL_META[k].referrals,
         };

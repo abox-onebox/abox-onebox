@@ -120,14 +120,6 @@ const CI_EXEMPT = {
  *   · `called`    —— 不独立跑，由另一个脚本在流程内调用
  */
 const ORPHAN_ALLOW = {
-  'scripts/check-n1n2-w1-suspend-rules.mjs': {
-    status: 'broken',
-    why:
-      '停职体系（N1/N2/W1）的静态契约面。**自证已修**（2026-12-01：破化锚点原先写死两行缩进，' +
-      'prettier 把三元折成单行后 `replace` 命中 0 次 ⇒ 自证恒红 EXIT=2，而那正好**盖住**了主判据的红 —— ' +
-      '修好后才看见真实结论）。**但主判据仍有 2 条真红**（N1-13 / N1-18），定性前不能注册：' +
-      '挂进 `all` 只会让全量门禁天天红，然后被当成噪声忽略。',
-  },
   'scripts/check-biz-config-parity.mjs': {
     status: 'needs-env',
     why:

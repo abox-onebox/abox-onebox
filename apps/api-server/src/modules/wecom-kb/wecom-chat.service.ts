@@ -3610,9 +3610,13 @@ export class WecomChatService {
             : '  无（收款与协议都已齐备）';
 
           // 近晋级（推一把就能升级，最划算的激励抓手）
+          // ⚠️ 2026-12-03 晋级口径由「且」改「或」 ⇒ 判据跟着改 `||`：
+          //    两条门槛任一接近就算「近晋级」，否则「只差 3 单、介绍人数差 2」
+          //    这种已经能升的团长会被漏掉。
           const near = items.filter(
             (i) =>
-              i.gapToNextLevel && i.gapToNextLevel.orders <= 10 && i.gapToNextLevel.referrals <= 1,
+              i.gapToNextLevel &&
+              (i.gapToNextLevel.orders <= 10 || i.gapToNextLevel.referrals <= 1),
           );
           promoteSec = near.length
             ? near

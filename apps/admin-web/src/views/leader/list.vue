@@ -294,7 +294,7 @@
               />
             </el-select>
             <span class="dialog__tip">
-              建议保持「见习」，让 C2 双条件（月单 + 介绍转正）自然抬升，避免一上任就给高费率
+              建议保持「见习」，让 C2 门槛（月单 或 介绍转正）自然抬升，避免一上任就给高费率
             </span>
           </el-form-item>
           <el-form-item label="原因" required>

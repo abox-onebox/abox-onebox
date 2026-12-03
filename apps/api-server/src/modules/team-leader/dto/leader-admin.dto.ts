@@ -169,7 +169,7 @@ export class AppointLeaderDto {
   @ApiPropertyOptional({
     description:
       '起始等级（默认 trainee 见习）—— 后台手工任命时一般保持见习，' +
-      '让晋升审计（C2 双条件）自然抬升，避免一上任就给高费率',
+      '让晋升审计（C2 任一达标）自然抬升，避免一上任就给高费率',
     enum: LeaderLevel,
   })
   @IsOptional()

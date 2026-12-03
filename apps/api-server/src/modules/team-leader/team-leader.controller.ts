@@ -102,7 +102,7 @@ export class TeamLeaderController {
 
   @Get('level-rules')
   @UseGuards(LeaderGuard)
-  @ApiOperation({ summary: 'L16 4 级佣金规则 + C2 双条件升级门槛' })
+  @ApiOperation({ summary: 'L16 4 级佣金规则 + C2 升级门槛（任一达标）' })
   levelRules(@CurrentLeader() leader: TeamLeader) {
     return this.teamLeaderService.getLevelRules(leader.userId);
   }

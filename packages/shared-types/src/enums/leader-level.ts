@@ -26,12 +26,23 @@ export const LEADER_LEVEL_META: Record<
 };
 
 /**
- * 升级判定（C2：月单 **且** 介绍 N 名转正团长，双条件须同时满足）
+ * 升级判定（C2 · 2026-12-03 改口径：月单 **或** 介绍 N 名转正团长，任一达标即升级）
+ *
+ * ⚠️ **这条口径 2026-12-03 从「且」改成「或」**（业务决策：降低晋级难度）。
+ *    「且」时代要求「月单达标 **同时** 介绍 N 名转正团长」——
+ *    实测团长几乎不可能两条腿同时走通，晋级通道事实上是死的。
+ *
+ * ⚠️ 改动的直接后果（不是 bug，是必须知道的事实）：
+ *    · 单量一条腿即可一路升到首席（`> 100 单` ⇒ 12%），**不必**介绍任何团长；
+ *    · 「介绍转正团长」因此退化为**备用通道**，只对「人脉强、单量弱」的团长有用。
+ *    · 判定仍**只升不降**（`promotion.service` 的 `isHigher`），中途不会因为
+ *      「这月单量掉了」被降级。
+ *
  * 见习为申请即生效，例外处理。
  */
 export function resolveLevel(monthlyOrders: number, referrals: number): LeaderLevel {
-  if (monthlyOrders > 100 && referrals >= 3) return LeaderLevel.CHIEF;
-  if (monthlyOrders > 60 && referrals >= 2) return LeaderLevel.GOLD;
-  if (monthlyOrders > 30 && referrals >= 1) return LeaderLevel.FORMAL;
+  if (monthlyOrders > 100 || referrals >= 3) return LeaderLevel.CHIEF;
+  if (monthlyOrders > 60 || referrals >= 2) return LeaderLevel.GOLD;
+  if (monthlyOrders > 30 || referrals >= 1) return LeaderLevel.FORMAL;
   return LeaderLevel.TRAINEE;
 }

@@ -318,7 +318,7 @@ export function updateLeaderProfile(payload: {
 }
 
 /**
- * L16 · 4 级佣金规则 + C2 双条件升级门槛 + 我的晋级进度
+ * L16 · 4 级佣金规则 + C2 升级门槛（任一达标） + 我的晋级进度
  *
  * @param options 透传给请求层：best-effort 旁路取数（如佣金页的晋级规则区，
  *                刷不出来只影响那一块）请传 `{ keepAuthState: true }` ——

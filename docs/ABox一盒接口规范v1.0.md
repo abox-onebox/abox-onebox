@@ -829,9 +829,9 @@
 {
   "levels": [
     { "key":"trainee","name":"见习团长","rate":0.08,"condition":"提交申请即生效" },
-    { "key":"formal", "name":"正式团长","rate":0.09,"condition":"月单 > 30 且 介绍 1 名转正团长" },
-    { "key":"gold",   "name":"金牌团长","rate":0.10,"condition":"月单 > 60 且 介绍 2 名转正团长" },
-    { "key":"chief",  "name":"首席团长","rate":0.12,"condition":"月单 > 100 且 介绍 3 名转正团长" }
+    { "key":"formal", "name":"正式团长","rate":0.09,"condition":"月单 > 30 或 介绍 1 名转正团长（任一达标）" },
+    { "key":"gold",   "name":"金牌团长","rate":0.10,"condition":"月单 > 60 或 介绍 2 名转正团长（任一达标）" },
+    { "key":"chief",  "name":"首席团长","rate":0.12,"condition":"月单 > 100 或 介绍 3 名转正团长（任一达标）" }
   ],
   "mine": {
     "effectiveLevel": "chief",
@@ -1212,7 +1212,7 @@ ab_meal_assignment(status=active) × ab_set_meal_item
 | **集散映射全派生** | 主/备集散中心与路线号 R1…Rn **不落库**，由 `ab_distribution_center.service_groups` 实时派生（主 = 服务该楼群且启用中 id 最小者；R 按主集散中心 id 升序；路线内站点按楼栋 id 升序） | 落库就要有定时任务刷；M3-6 刚把「集散 → 楼群」做成配置驱动，楼栋上再存一份副本必然出现「改了配置、楼栋还显示老集散」。跨批次夹具已验：D30 挂载后 D13 的 `gap` 立刻翻转 |
 | **不返回距离/时长** | `delivery-map` **不返回** `distanceKm` / `durationMin` | 需地图与真实路况数据，一期不具备；原型上的 km/分钟是演示值，写进交付口径就是对外承诺 |
 | **D13 `gap` 出参** | 派生值 + `gapLabel` 文案由服务端给（映射在 `@abox/shared-types`） | 端上不维护第二份中文（M3-4 起的统一纪律） |
-| **D13 `canOrder`** | = 营业中 ∧ 已归群 | 与 U1「今日这盒」是否可下单同一判据；未归群的楼无法被分配套餐 |
+| **D13 `canAssign`** | = 配置上能不能开团（营业中 ∧ 已归群 ∧ 所属楼群未停用），**无时间维度** | 与 U1「今日这盒」是否可下单**不是**同一判据（后者还含截单窗口）；未归群的楼无法被分配套餐 |
 | **D13 列表筛选** | 状态/缺口/团长归属/关键词在**服务端内存**完成 | `leaderState` 依赖「`ab_building` × `ab_team_leader(status=1)`」联表 + 覆盖缺口又是派生值 —— 锁死为「服务端过滤」才能零改动切驱动（同 D29 楼群筛选） |
 | **D13 分页** | `summary` 为**全量**统计，不受分页影响 | 与 D8/D19/D23 同一约定：翻页时 KPI 卡不跳 |
 | **D14/D15 不收 `leaderId`** | 传了被 `forbidNonWhitelisted` 直接拒（10001） | D20/D21 是改团长的**唯一入口**，且带 20012 撞车闸门。若 D15 也能改，就绕过了闸门，还会造出「楼上写 A、团长档案写 B」的不一致 |

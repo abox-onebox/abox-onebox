@@ -98,7 +98,7 @@ function daysSince(s: string | null | undefined, nowMs: number): number | null {
   return Math.floor((nowMs - t) / 86400000);
 }
 
-/** 下一等级要凑的条件（`monthOrders` 与 `invitedFormalCount` 双条件） */
+/** 下一等级要凑的条件（`monthOrders` 与 `invitedFormalCount` 两条门槛，**任一达标即升级**） */
 export function nextLevelGap(
   level: string | null | undefined,
   monthOrders: number,
@@ -243,8 +243,24 @@ export function describeLeader(it: LeaderHealthItem): string {
   const blockerText = it.blockers.length
     ? ` · 卡点：${it.blockers.map((b) => (b === 'payout_unbound' ? '未绑收款' : '协议待补签')).join('、')}`
     : '';
-  const gapText = it.gapToNextLevel
-    ? ` · 距${it.gapToNextLevel.level} 差 ${it.gapToNextLevel.orders} 单 / ${it.gapToNextLevel.referrals} 人`
+  /**
+   * 晋级差距（2026-12-03 由「且」改「或」）
+   *
+   * ⚠️ 只列**未达标的那条腿**：OR 语义下「还差 0 单 或 2 人」是误导 ——
+   *    读者会以为还差 0 单就算达标了，实际他这次靠的是「介绍 2 人」那条路。
+   *    两条腿都已达标的人不会走到这里（审计早把他升上去了）。
+   */
+  const gap = it.gapToNextLevel;
+  const gapLegs: string[] = [];
+  if (gap) {
+    if (gap.orders > 0) gapLegs.push(`${gap.orders} 单`);
+    if (gap.referrals > 0) gapLegs.push(`${gap.referrals} 人`);
+  }
+  const gapLevelLabel = gap
+    ? (LEADER_LEVEL_META[gap.level as LeaderLevel]?.label ?? gap.level)
+    : '';
+  const gapText = gapLegs.length
+    ? ` · 距${gapLevelLabel}还差 ${gapLegs.join(' 或 ')}（任一即可）`
     : '';
   return `${who} ${silent} · 本月 ${it.monthOrders} 单 · 累计 ${it.totalOrders} 单${blockerText}${gapText}`;
 }

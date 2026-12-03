@@ -458,6 +458,20 @@ const GATES = {
    */
   'withdraw:rules': { cwd: '.', cmd: 'node scripts/check-d3-withdraw-rules.mjs' },
   /**
+   * ⛔ 停职体系（N1/N2/W1）静态契约面 —— 2026-12-03 收编（51 条判据，约 1.4 秒）
+   *
+   * 2026-12-01 之前它一直是**孤儿**（不在门禁、不在 CI），而且**自己就是坏的**：
+   * 破化锚点写死两行缩进，prettier 折成单行后 `replace` 命中 0 次 ⇒ 自证恒红 `EXIT=2`，
+   * 而那正好**盖住**了主判据的 `EXIT=1` ⇒ 两条真红一天都没被人看见。
+   * 修掉自证后才浮出 N1-13 / N1-18：
+   *   · N1-13 钉的是一句 2026-11-29 已废止的文案（「未绑定团长，请通过团长邀请链接进入」），
+   *     ⇒ 判据改为守**那条决策本身**（未绑定落 null、不许复活「按楼挑一个」兜底）；
+   *   · N1-18 是**文档真漂移**（接口规范写成 `canOrder` 且「同一判据」，与代码注释语义相反），
+   *     ⇒ 已订正为 `canAssign`。
+   * 两条定性完成后才具备注册条件。
+   */
+  'suspend:rules': { cwd: '.', cmd: 'node scripts/check-n1n2-w1-suspend-rules.mjs' },
+  /**
    * ⛔ 小程序端不得出现「踩踏式清态」（P1-16 防复发）。
    *
    * 缺陷本体：`pages/order-list/order-list.vue` 的四档计数是**裸调** `fetchOrders`
@@ -719,6 +733,20 @@ const GATES = {
     group: 'e2e',
     env: { E2E_PORT: '3105', ...RUNTIME_ENV },
   },
+  /**
+   * 停职体系端到端验收（N1 停售三层 / N2 模板 / W1 不对称收口）—— 2026-12-03 收编
+   *
+   * ⚠️ 磁盘上 6 个 e2e，`verify` 只跑 5 个，缺的正是这一个：**静态面坏了 + 端到端没跑**
+   *    ⇒ 整套功能此前没有任何自动验收（且坏掉的检查器自己也不会报警）。
+   * ⚠️ 本套件的退出码 3 = 有 PENDING（能力未落地），**不得**被当成通过 ——
+   *    故期望正则同时匹配「通过 N/M」与「待落地 K」，见 REPORT_RE。
+   */
+  'e2e:n1n2w1-suspend': {
+    cwd: '.',
+    cmd: 'node scripts/e2e-n1n2w1-suspend.mjs',
+    group: 'e2e',
+    env: { E2E_PORT: '3106', ...RUNTIME_ENV },
+  },
 };
 
 /** 组合门禁别名 */
@@ -727,7 +755,15 @@ const ALIASES = {
   typecheck: ['typecheck:api', 'typecheck:admin', 'typecheck:mp'],
   build: ['build:api', 'build:admin', 'build:mp'],
   /** 端到端验收一键跑：重置种子 → 起服务跑真实 HTTP 全链路（M1 + M2 + M3） */
-  verify: ['seed', 'e2e:m1', 'e2e:m2', 'e2e:m3', 'e2e:coupon-blindbox', 'e2e:referral'],
+  verify: [
+    'seed',
+    'e2e:m1',
+    'e2e:m2',
+    'e2e:m3',
+    'e2e:coupon-blindbox',
+    'e2e:referral',
+    'e2e:n1n2w1-suspend',
+  ],
   /**
    * S9：设计线一键跑（**本地**）。
    * ⚠️ 刻意不进 `all`：`design:docs` 的语料（`_ABox一盒*` 设计文档）不在仓库内，
@@ -805,6 +841,8 @@ const ALIASES = {
     'di:forfeature',
     // ③ 提现审批规则静态面（钱出平台的唯一出口；jest 只覆盖走过的路径）—— 13 条，约 0.3 秒
     'withdraw:rules',
+    // ④ 停职体系静态面（N1/N2/W1 · 51 条）—— 2026-12-03 收编，此前是孤儿且自证恒红
+    'suspend:rules',
   ],
 };
 
@@ -887,6 +925,9 @@ const REPORT_RE = {
   'e2e:m3': [/^通过\s+\d+\/\d+.*$/m],
   'e2e:coupon-blindbox': [/^通过\s+\d+\/\d+.*$/m],
   'e2e:referral': [/^通过\s+\d+\/\d+.*$/m],
+  // e2e:n1n2w1-suspend：必须同时看到「通过 N/M」与「待落地 K」——
+  // 只匹配前者的话，「还没实现」会被静默计成通过（该套件退出码 3 = 有 PENDING）。
+  'e2e:n1n2w1-suspend': [/^通过\s+\d+\/\d+\s+·\s+待落地\s+\d+$/m],
   'errcode:message': [/^✔ 错误码文案全覆盖.*$/m],
   // icons:lock：先看自证汇总（无条件前置跑），再看覆盖率**分母**（0 样本 = 判据空转）
   'icons:lock': [/^\s*\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖率：\s*\d+\/\d+.*$/m],

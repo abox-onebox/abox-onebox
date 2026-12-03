@@ -85,7 +85,7 @@ export const COMMISSION_RATE = {
   chief: 0.12,
 } as const;
 
-/** C2 · 升级门槛（月单 **且** 介绍 N 名转正团长，双条件须同时满足） */
+/** C2 · 升级门槛（月单 **或** 介绍 N 名转正团长，任一达标即升级；2026-12-03 由「且」改「或」） */
 export const LEVEL_UP_RULE = [
   {
     level: 'trainee',
@@ -101,7 +101,7 @@ export const LEVEL_UP_RULE = [
     rate: 0.09,
     monthlyOrders: 30,
     referrals: 1,
-    note: '月单 > 30 且介绍 1 名转正团长',
+    note: '月单 > 30 或介绍 1 名转正团长',
   },
   {
     level: 'gold',
@@ -109,7 +109,7 @@ export const LEVEL_UP_RULE = [
     rate: 0.1,
     monthlyOrders: 60,
     referrals: 2,
-    note: '月单 > 60 且介绍 2 名转正团长',
+    note: '月单 > 60 或介绍 2 名转正团长',
   },
   {
     level: 'chief',
@@ -117,7 +117,7 @@ export const LEVEL_UP_RULE = [
     rate: 0.12,
     monthlyOrders: 100,
     referrals: 3,
-    note: '月单 > 100 且介绍 3 名转正团长',
+    note: '月单 > 100 或介绍 3 名转正团长',
   },
 ] as const;
 
