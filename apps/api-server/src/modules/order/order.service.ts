@@ -31,6 +31,7 @@ import {
 // ⚠️ M4-3：`genRefundNo` 已随「退款单建单下沉到 `RefundService.buildRefundRow`」一并移除
 //    —— 本模块不再自己造退款单号（第二份实现必然漂移）
 import { genOrderNo } from '../../common/utils/order-no';
+import { stampCompletedAt } from '../../common/utils/order-transition';
 import { normalizePage, paginate, PageResult } from '../../common/utils/response';
 import {
   cutoffAtOf,
@@ -535,7 +536,37 @@ export class OrderService {
         );
       }
 
-      // 余额校验（扣除券后剩余可抵扣额度）
+      /**
+       * 余额校验（扣除券后剩余可抵扣额度）
+       *
+       * ## ⭐ 2026-12-03 裁定（用户拍板）· **这里不判团长在职态，不做「停职即禁用余额支付」**
+       *
+       * 停职团长的余额能不能抵餐费，曾被列为待决项（提案 §4.4 / 决策卡 D2）。
+       * 结论是**保持现状、本段一行不动**，三条理由按重要性：
+       *
+       * ① **停职后他本来就下不了单，本段对停职者不可达。**
+       *    下单路径在**本段之前**已硬拦（`create()` 的 ⑤·2，`leader === null` 且本人不是
+       *    在职团长 ⇒ `30026 LEADER_REQUIRED`，判据复用 `isLeaderActive`）。停职时
+       *    `ab_user.team_leader_id` 被清空（`leader-admin` D22 / `quit`），故「绑的团长」
+       *    为空、本人又非在职 ⇒ 走不到这里。在这条链路上再加一道闸门，拦到的只会是
+       *    **在职团长与普通用户** —— 真正的停职者一张单都下不出来。
+       *
+       * ② **他花的是自己挣的钱买饭，属正常消费，不是套利。**
+       *    就算他将来恢复在职、或作为普通参团用户点单，余额来源是**已完成订单的佣金**
+       *    （停职前发生的交付），抵扣的是**同一平台上的餐费**。拦它等于「发了钱但不许花」，
+       *    而这条闸门需要贯穿支付/退款/部分退款三条链路各写一遍 —— 本项目最贵的一种改动。
+       *
+       * ③ **真正的缺口在提现口，不在这一行，而且它是财务口径不是代码洞。**
+       *    停职者取不出钱是因为 `LeaderGuard`（`status !== ACTIVE ⇒ 20003`）挡提现 ——
+       *    那是**唯一**的出钱口，且这道守卫「停职即止付」的语义必须保留（提案 §3.2）。
+       *    要让他把合法余额取走，走的是**带审批、带留痕、只由后台发起**的一次性出款
+       *    （提案 §3.3 复用 `withdraw-admin` 的 `approve → markPaid`），不是在这里放开
+       *    或收紧支付链路。
+       *
+       * ⚠️ 若将来真的要做「停职即禁用余额支付」：它必须先解决「已冻结余额的订单怎么办」，
+       *    且不能只改这一行（`freezeBalance` / 退款回退 / 部分退款都读同一账户）。
+       *    在那之前，本段**不是**一个待补的洞，是一个已经裁定过的不改动项。
+       */
       const balanceUsableFen = totalAmountFen - discountFen;
       if (balanceUsedFen > balanceUsableFen) {
         throw new BizException(
@@ -1479,7 +1510,21 @@ export class OrderService {
             .execute();
           if ((upd.affected ?? 0) === 0) continue;
 
-          transitioned.push(o);
+          /**
+           * ⭐ **顺序铁律**：① 先把「确认前的真实状态」取进局部变量 →
+           * ② 用它构造审计行 → ③ 再回写内存实体 → ④ 最后 push 进 `transitioned`
+           *
+           * ⛔ 不许颠倒，也不许回写 `o.status`：
+           *   · 回写 `o.status = completed` 之后，下面两处 `snapshot.fromStatus` /
+           *     `requestData.fromStatus` 会一起变成 `completed → completed`，
+           *     「这次是**系统替人**兜底收口」的机器可判证据（`trigger`）就假了 ——
+           *     而 `order:edges` 只对账「哪些边声明了」，查不出「某一行记错了边」。
+           *   · 回写 `o.completedAt` 是**必须**的（本批头号坑）：佣金判据按
+           *     `completed_at` 判「那一刻团长在不在职」，不回写就拿到 `undefined`
+           *     ⇒ 他人单会按旧口径**放行多发**，且不报错。
+           * 形状收在 `stampCompletedAt`（唯一实现），三处调用点共用。
+           */
+          const fromStatus = o.status;
           // 状态机 §2.1.5：每次迁移落 `ab_operation_log`。跑批没有 HTTP 请求，
           // 全局拦截器不生效，故在此**显式写入**（来源标 system）。
           // ⚡ 攒到事务末尾**一次多值 INSERT**（N 条 INSERT → 1 条）——
@@ -1494,21 +1539,23 @@ export class OrderService {
               mealDate: date,
               teamLeaderId: leaderId,
               /** 与 `snapshot.fromStatus` 同值，放这里是为了用单号直查日志时也能看到 */
-              fromStatus: o.status,
+              fromStatus,
             },
             snapshot: {
               /** ⭐ **确认前的真实状态**（不是写死的 `delivered`）—— 见方法头「审计」 */
-              fromStatus: o.status,
+              fromStatus,
               toStatus: OrderStatus.COMPLETED,
               source: 'system',
               /** 机器可判的来源标记：这单是**系统替人确认**的，不是团长亲手点的 */
               trigger: 'auto_confirm_fallback',
               reason:
                 `T 日 14:00 系统兜底收口（团长未确认交付）：` +
-                `确认前状态 ${o.status}，未走完 cooked→delivering→delivered 正常送达流程，` +
+                `确认前状态 ${fromStatus}，未走完 cooked→delivering→delivered 正常送达流程，` +
                 `由系统代替人工确认`,
             },
           });
+
+          transitioned.push(stampCompletedAt(o, at));
         }
         if (logs.length) await logRepoOf(m).insert(logs);
 
@@ -1653,6 +1700,24 @@ export class OrderService {
             .execute();
           if ((upd.affected ?? 0) === 0) continue;
 
+          /**
+           * ⭐ **顺序铁律（本分支尤其危险）**：先取 `fromStatus` → 再回写实体 → 再算钱 → 再构造 logs
+           *
+           * ⛔ 本分支的 `accrueForOrders` 在 `logs.push` **之前**（byLeader 分支在之后），
+           *    所以这里若回写 `o.status`，下面两处 `fromStatus` 会读成 `completed`
+           *    ⇒ 审计行变成「completed → completed」，证据作废。
+           *    **同一个回写动作在一处安全、另一处不安全 —— 这正说明 `o.status` 不该回写。**
+           *
+           * ⚠️ 诚实边界：本分支今天只对**自购单**计佣，而自购判的是「当下在职」
+           *    （不读 `completed_at`）⇒ 这条回写**当前不改变任何金额**。仍然写，两个理由：
+           *    ① 形状统一：三处调用点共用同一个函数，少一处就多一个「下一个人照抄错」的机会；
+           *    ② 变体保护：若将来这条分支允许「他人孤儿单」计佣（判据就会读那一刻），
+           *    缺这行会**静默放开**（`undefined` ⇒ 无留痕 ⇒ 按旧口径放行）。
+           *    ⑫d 用例从**入参侧**钉住它（行为侧今天观测不到差别）。
+           */
+          const fromStatus = o.status;
+          stampCompletedAt(o, at);
+
           orphanConfirmed += 1;
           confirmedIds.add(Number(o.id));
 
@@ -1691,10 +1756,10 @@ export class OrderService {
               orderNo: o.orderNo,
               mealDate: date,
               teamLeaderId: o.teamLeaderId ?? null,
-              fromStatus: o.status,
+              fromStatus,
             },
             snapshot: {
-              fromStatus: o.status,
+              fromStatus,
               toStatus: OrderStatus.COMPLETED,
               source: 'system',
               trigger: 'auto_confirm_fallback',
@@ -1706,10 +1771,10 @@ export class OrderService {
                */
               reason:
                 credited > 0
-                  ? `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${o.status}；` +
+                  ? `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${fromStatus}；` +
                     `下单人本人系在职团长 ⇒ 判定为自购单，已收口并计佣` +
                     `（source=self_unlocked，团长 #${Number(selfLeader!.id)}）`
-                  : `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${o.status}；` +
+                  : `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${fromStatus}；` +
                     `无归属团长（team_leader_id 为空或团长档案不存在）⇒ 收口但不计佣`,
             },
           });

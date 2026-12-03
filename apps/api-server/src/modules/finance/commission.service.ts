@@ -18,6 +18,7 @@ import {
   isSelfPurchase,
   selfUnlockProbeWhere,
 } from '../../common/utils/leader-scope';
+import { isLeaderActiveAt, loadLeaderStatusTimeline } from '../../common/utils/leader-status-log';
 import { money, round2 } from '../../common/utils/money';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { Balance, BalanceLog, Commission } from '../../database/entities/finance.entity';
@@ -85,7 +86,7 @@ export interface AccrueForOrdersResult {
   count: number;
   /**
    * 本次**写出佣金行的份数**（含自购返点份数）—— 钱的基数。
-   * ⚠️ 与 `total_orders`（事实）不同源，见方法内 ⑤ 的注释。
+   * ⚠️ 与 `total_orders`（事实）不同源，见方法内 ⑥ 的注释。
    */
   quantity: number;
   /** 本次**计佣金额**（分，非到账） */
@@ -101,18 +102,48 @@ export interface AccrueForOrdersResult {
    */
   unattributedSkipped: number;
   /**
-   * ⭐ 因「**停职团长的自购单**」被跳过计佣的单数（2026-12-03）
+   * ⭐ 因「**自购单** + 团长**当下**已停职」被跳过计佣的单数（2026-12-03 二次修正）
    *
-   * ⚠️ 名字里的 `Self` 是重点：**它只数自购单**。停职团长的**他人单照常计佣**
-   * （归属在下单那一刻就定了，停职前接的单必须结算）——那些单不会进这里。
-   * 早先版本叫 `inactiveSkipped` 且表示「停职者的所有单」，那个口径是错的
-   * （会静默吞掉合法佣金），改名是为了让「它到底管什么」写在名字上。
+   * ⚠️ 名字里的 `Self` 是重点：**它只数自购单**。他人单走下面的
+   * `inactiveOtherSkipped`（两件事的处置不同，见该字段注释）。
+   *
+   * ⚠️ **判据是「当下」（`isLeaderActive(leader.status)`），刻意与 `inactiveOtherSkipped`
+   *    的「那一刻」不同**：自购闸门挡的是「停职者用自己账号给自己刷 8~12% 返点」，
+   *    改按那一刻判 ⇒ 停职前下的自购单停职后照样拿返点 ⇒ **闸门作废**。
+   *    方向相反是刻意的：**自购看今天配不配，他人单看那天在不在岗。**
    *
    * 与另外两个跳过原因**必须分开**：停职是「人已经不在岗」，要查人事流程；
-   * 自购是「规矩如此」，无需动作；未归属是「归属缺失」，要查这单为什么没有团长。
+   * 自购未解锁是「规矩如此」，无需动作；未归属是「归属缺失」，要查这单为什么没有团长。
    * 三种混在一起，运营只能看到一堆数字。
    */
   inactiveSelfSkipped: number;
+  /**
+   * ⭐ 因「**他人单**在**确认收口时刻**团长已停职」被跳过计佣的单数（2026-12-03 新增）
+   *
+   * ⚠️ **与 `inactiveSelfSkipped` 刻意分开，不许合并**：
+   *   · 自购被拦 = 规矩如此，运营**无需动作**；
+   *   · 他人单被拦 = **停职之后还有人把他的归属单收口了**（或跑批补收口了存量单），
+   *     要去查「这单为什么在停职后还产生交付」——是排期没清、还是补确认批处理扫到了旧单。
+   * 合成一个数，这两种处置就分不开，等于把一条业务线索吃掉。
+   *
+   * ⚠️ 口径分界（本批的核心变更）：**「他人单一律不看团长状态」已废止**。
+   * 旧口径（2026-12-03 上一批）认为「停职后不可能产生新归属单」，故他人单不看状态；
+   * 用户拍板改为按**收口时刻**卡之后，这句话只对「新下的单」成立，
+   * 对「停职前接、停职后收口」的单**不成立** —— 那种单正该被这道闸门拦住。
+   *
+   * ⚠️ **只有「明确停职」才进这里**（判据 `=== false`）；`null`（无留痕）不进来，
+   *    它走 `noStatusLogPassed`（放行）。
+   */
+  inactiveOtherSkipped: number;
+  /**
+   * 他人单里「收口时刻**无任何状态留痕**」⇒ **按旧口径放行**的单数（2026-12-03 二次修正）
+   *
+   * ⛔ 语义是**放行**，不是跳过：这些单的佣金已经照发。把它读成「拦了 N 单」会得出
+   *    与实际相反的对账结论。之所以要单独计一个数：它衡量的是**状态写点覆盖得够不够**
+   *    （>0 且单子是本批上线后产生的，就说明有写点漏了留痕，需要补），
+   *    与「业务上有人违规派单」是两件完全不同的事。
+   */
+  noStatusLogPassed: number;
   /** ⭐ 本次**自购返点**计佣成功的单数（`ab_commission.source = 'self_unlocked'`） */
   selfAccrued: number;
 }
@@ -509,21 +540,39 @@ export class CommissionService {
    *   · 费率 = 计佣时**等级快照**（`ab_commission.leader_level` + `rate`，C2）
    *   · 幂等 = `uk_commission_order_type`(orderId, type) 唯一索引 + 先查后写，
    *     重复确认 / 定时任务补跑不会重复计佣
-   *   · **跳过判定分成两条互不相交的路**（2026-12-03 修正，顺序与结构都有意义）：
+   *   · **跳过判定分成两条互不相交的路**（2026-12-03 用户拍板 · 两条路**判不同的时刻**）：
    *
    *     **自购单**（`isSelfPurchase`）——
-   *       ① **停职**（`isLeaderActive`）→ `inactiveSelfSkipped`；
+   *       ① **当下不在职**（`isLeaderActive(leader.status)`，**不是**那一刻）→ `inactiveSelfSkipped`；
    *       ② **未解锁返点**（`self_unlocked_at` 为空）→ `selfSkipped`；
    *
    *     **他人单** ——
-   *       ③ **未归属本团长**（`isOrderAttributedTo`）→ `unattributedSkipped`。
-   *       ⚠️ 这条路**不看团长当前状态**：归属在下单那一刻就定了，停职前接的单照常结算。
+   *       ③ **未归属本团长**（`isOrderAttributedTo`）→ `unattributedSkipped`；
+   *       ④ **确认收口时刻不在职**（`isLeaderActiveAt(order.completedAt)`）→ `inactiveOtherSkipped`；
+   *       ⑤ **该时刻无任何留痕** ⇒ **放行**（＝旧口径）+ 计入 `noStatusLogPassed` 并 warn。
    *
-   *     ⛔ 千万不要把 ① 提到最前面做成「无条件 continue」：那会静默吞掉
-   *     「停职前接、停职后确认」的他人单佣金（货已经送到工位了），且只留一条 warn。
-   *     理由详见方法体循环外 `active` 的注释。
+   *     ## ⚠️ ① 判「当下」、④ 判「那一刻」—— 两条路方向相反，**刻意不统一**
    *
-   *     三条都**只跳钱、不跳收口**，计数互不覆盖，各写一条日志（处置完全不同）。
+   *     · 自购闸门挡的是「停职者用自己账号给自己刷 8~12% 返点」。改按那一刻判
+   *       ⇒ 停职前下的自购单停职后照样拿返点 ⇒ **闸门直接作废**。故必须更严：判当下。
+   *     · 他人单判那一刻，是因为「停职前送过的货照发」更公（用户口径的原话）。
+   *     一句话：**自购看今天你是否配，他人单看那天他是否在岗。**
+   *
+   *     ## ⚠️ ⑤ 为什么是放行而不是拦（存量零影响的关键）
+   *
+   *     旧口径他人单**根本不看状态**。若 `null`（本批上线前的老团长、空窗期）判成拦，
+   *     上线当天一批「已停职 + 名下已交付未确认单」会从发翻成不发 —— 那不是零影响，
+   *     是一批老单突然不给钱（货是真送了，`completed_at` 有值就是收口过）。
+   *     故 `null` ⇒ **完全等于旧口径**，翻面为 0；只有「有留痕且明确停职后收口」才拦。
+   *     代价是「写点不完整导致的无留痕停职」会多发 —— 7 处写点补全后不再产生这种形状，
+   *     且每次放行都留一条 warn（`noStatusLogPassed`），可事后统计而不是猜。
+   *
+   *     ⛔ 千万不要把闸门做成「无条件按**当下**在职态 continue」（上一版的形状）：
+   *     那会静默吞掉「停职前接、停职后确认」的他人单佣金（货已经送到工位了），且只留一条 warn。
+   *     也**不要**把 ③④ 合成一个 `if`：两者的计数与处置不同（见 `inactiveOtherSkipped`）。
+   *
+   *     四条「跳过」都**只跳钱、不跳收口**，计数互不覆盖，各写一条日志（处置完全不同）；
+   *     ⑤ 是「放行」，故不进跳过语义、不占用 `skipped` 计数。
    *
    * ## ⭐ 「事实」与「钱」分开记（两段式的连带后果，务必理解）
    *   · `total_orders` / `last_order_at`（**事实**）→ 在**计佣**时累加（本节）；
@@ -532,7 +581,7 @@ export class CommissionService {
    *   （`touchOrderStats` 的补账语义就是「只改账不改事实」）。故事实归事实、钱归钱。
    *
    *   ⚠️ 且**事实只数「服务他人」的份数**（`servedQuantity`），自购返点份数不计入 ——
-   *   见方法内 ⑤ 的注释（`total_orders` 是「累计服务份数」，自购不是服务别人）。
+   *   见方法内 ⑥ 的注释（`total_orders` 是「累计服务份数」，自购不是服务别人）。
    */
   async accrueForOrders(
     leader: TeamLeader,
@@ -548,55 +597,71 @@ export class CommissionService {
       let count = 0;
       /** 写出佣金行的**份数**（含自购返点）—— 钱的基数，用于出参 */
       let quantity = 0;
-      /** ⭐ 「服务他人」的份数 —— **事实（`total_orders`）只加这个**，见 ⑤ */
+      /** ⭐ 「服务他人」的份数 —— **事实（`total_orders`）只加这个**，见 ⑥ */
       let servedQuantity = 0;
       let amountSum = 0;
       let selfSkipped = 0;
       let unattributedSkipped = 0;
       let inactiveSelfSkipped = 0;
+      let inactiveOtherSkipped = 0;
+      /** 他人单、该时刻**无任何留痕** ⇒ **放行**（旧口径）的单数 —— 不是「跳过」，是「已发」 */
+      let noStatusLogPassed = 0;
       let selfAccrued = 0;
       const orderNos: string[] = [];
 
       /**
-       * ⭐ **在职态**（2026-12-03）—— 但它**只压自购单**，绝不拦他人单
+       * ⭐⭐ **在职态判据：他人单按「确认收口时刻」，自购单按「当下」**
+       * （2026-12-03 用户拍板 · 两条路刻意不同，见方法头 ①/④ 那段）
        *
-       * ## ⛔ 为什么不能无条件拦（这条一旦写错就是静默吞钱）
-       * 归属在**下单那一刻**定，佣金在**确认交付时**产生，两件事隔了一天，停职可能插在中间：
-       *   · 11-30 用户下单，`team_leader_id = 团长 A`（此刻 A 在职，用户才选得到他）；
-       *   · 12-01 03:00 `expireTrainees()` 把 A 判停职（见习 30 天到期）；
-       *   · 12-01 14:00 兜底收口 → `accrueForOrders(A, [单])`。
-       * 若在此无条件 `continue`，A **一分钱拿不到** —— 可他 11-30 那单照常送到了工位，
-       * 甚至可能是 12-01 上午送的。货送了、钱没了，**没有任何报错**，只留一条 warn。
-       * 这正是本项目最不该出现的「静默算错」：公司多赚、团长少拿、日志里看不出来。
+       * ## 他人单的口径
+       * 停职**前**发生的交付照发，停职**后**产生的不发 —— 判的是
+       * `isLeaderActiveAt(确认收口时刻)`，取 **`ab_order.completed_at`**
+       * （它不是「物理送达时刻」而是「**确认收口**时刻」：手动确认是点按钮那一刻、
+       * 14:00 兜底是兜底那一刻，两者恒晚于送达 ⇒ 判据只会偏保守，不会错发。
+       * 也不是 `ab_commission.settled_at`，那只是入账时刻）。
        *
-       * ## 为什么在他人单上它**本来就防不住任何东西**
-       * 停职之后不可能再产生指向他的**新**归属单：
-       *   · 用户绑的团长停职 ⇒ 下单撞 `30026 LEADER_INACTIVE`（2026-12-03 硬拦）；
-       *   · 选团长候选池（`listBuildingLeaders`）只返回 `ACTIVE`。
-       * 也就是说「停职后不再产生新归属」这条不变量**已经由归属侧守住**了；
-       * 在计佣侧再拦一遍，拦掉的只会是「停职前接的、停职后才确认」的合法单。
+       * ## 为什么必须换成时刻判据（上一批的口径错在哪）
+       * 上一批的理由是「停职之后不可能再产生指向他的**新**归属单」（用户绑的团长停职 ⇒
+       * 下单撞 `30026`；候选池只返回 `ACTIVE`），故他人单一律不看状态。
+       * 那句话对「新下的单」成立，对「**停职前接、停职后确认**」的单**不成立** ——
+       * 而后者恰恰是同一批里最容易出现的一类（12-01 03:00 跑批停职、12-01 14:00 兜底收口）。
+       * 旧口径把它照发了，也就是「停职后产生的交付照发钱」。
        *
-       * ## 那它唯一真正有用的地方 = 自购单
-       * 自购单必然落 `team_leader_id = NULL`（不能跟随自己）⇒ **不受归属侧保护**，
-       * 归属判据对它恒 false。一个停职的人用自己账号下单、给自己刷 8~12% 返点，
-       * 没有任何正当性 ⇒ 由本闸门拦住。这也正是它**只能**压自购的原因。
+       * ## 三态：`null` ⇒ **放行**（存量零影响的关键，别改回「拦」）
+       * `isLeaderActiveAt` 返回 `boolean | null`：
+       *   · `true / false` —— 该时刻之前有留痕，直接采信；
+       *   · `null` —— **该时刻之前一行日志都没有**（本批上线前的存量团长、空窗期）
+       *     ⇒ **按旧口径放行发钱**。旧口径他人单根本不看状态，做成「拦」就等于
+       *     上线当天把一批「已停职 + 名下已交付未确认单」从发翻成不发。
+       *     故 `null` 必须逐字等于旧行为，翻面为 0。每次放行留一条 warn（`noStatusLogPassed`）。
        *
-       * ## 因此本批不需要「停职时刻」时间戳
-       * 判「该不该给钱」不需要知道停职发生在哪一刻：他人单看归属（下单时就定了），
-       * 自购单看**当下**的在职态。加时间戳只会变成第二份真相。
+       * ## N+1（**别再逐单查库**）
+       * 状态轴按批次读**一次**（`loadLeaderStatusTimeline`），逐单判定是纯内存计算。
+       * 一批 50 单逐单查库，只在「一次确认很多单」时才发作，开发时看不出来。
        */
-      const active = isLeaderActive(leader.status);
+      const statusTimeline = await loadLeaderStatusTimeline(m, selfLeaderId);
+      /**
+       * 当下态 —— **自购分支**用它（更严：停职者当下不享返点）
+       *
+       * ⛔ 不要「为了统一」把它也换成确认收口时刻：自购闸门挡的是「停职者给自己刷返点」，
+       *    换掉之后停职前下的自购单在停职后照样拿返点 ⇒ 闸门作废。
+       *    与 `isLeaderActiveAt`（他人单）方向相反，是刻意的，见方法头 ①。
+       */
+      const activeNow = isLeaderActive(leader.status);
+      /** 缺确认收口时刻的单号 —— 有值就说明某个调用点没回写实体（本批头号坑） */
+      const missingCompletedAt: string[] = [];
+      /** 他人单里「该时刻无留痕、按旧口径放行」的单号（供 warn 定位） */
+      const noStatusLogOrderNos: string[] = [];
 
       /**
        * 自购返点的解锁态（**懒判 + 落标记**，本批**只查一次**）
        *
-       * ⚠️ 停职者**不**探测、**不**写标记：他**不享自购返点**（① 在自购分支里挡掉），故
-       *    「探测 + 落标记」对他没有任何可影响的结果 —— 白跑一次查询，还会往他的档案上
-       *    写一笔无意义的变更。他人单不依解锁态，与探测无关。
-       *    复职后的第一批自购单会重新走到这里（`self_unlocked_at` 仍为空），届时再判。
+       * ⚠️ 探测条件**跟着闸门走**：自购闸门判的是**当下**在职（①），
+       *    故条件就是「当下在职 且 这批里有自购单」—— 与改前的形状一致。
+       *    （若他当下已停职，自购单全被 ① 拦掉，探测对他没有任何可影响的结果，白跑一次查询。）
        */
       let selfUnlocked = leader.selfUnlockedAt != null;
-      if (!selfUnlocked && active && orders.some((o) => isSelfPurchase(o.userId, selfUserId))) {
+      if (!selfUnlocked && activeNow && orders.some((o) => isSelfPurchase(o.userId, selfUserId))) {
         selfUnlocked = await this.ensureSelfUnlocked(m, leader);
       }
 
@@ -604,29 +669,31 @@ export class CommissionService {
         /**
          * ⭐ **先分两条路**：自购 / 他人单。
          *
-         * ⛔ 这不是「三个 if 排成一列按优先权归因」，而是**两条互不相交的判据链**：
-         *   · 自购单 —— 判「这个人现在还能不能给自己刷返点」（① 在职 → ② 解锁）；
-         *   · 他人单 —— 判「这单钱归不归他」（③ 归属），**完全不看团长当前状态**。
-         *
-         * 写成「一列」的代价已经在注释里写过一次（见循环外 `active`）：
-         * 把在职闸门提到最前面，会静默吞掉「停职前接、停职后确认」的合法佣金。
-         * 分成两条路之后，这条错误在结构上就写不出来 —— 闸门里压根拿不到他人单。
+         * ⛔ 这不是「三个 if 排成一列按优先权归因」，而是**两条互不相交的判据链**，
+         * 而且两条链**判不同的时刻**（这是本批最容易写错的地方）：
+         *   · 自购单 —— 「他**今天**配不配给自己拿返点」（① 当下在职 → ② 解锁）；
+         *   · 他人单 —— 「**那单收口时**他是不是在岗」（③ 归属 → ④ 那一刻在职 → ⑤ 无留痕放行）。
+         * 方向相反（自购更严、他人更公），**不许为了「统一」把两条合并**。
          */
         const selfBuy = isSelfPurchase(order.userId, selfUserId);
 
+        /** ⚠️ 缺确认收口时刻 = 调用点没回写实体（不静默：循环外 error 一次，且按无留痕处置） */
+        if (!order.completedAt) missingCompletedAt.push(order.orderNo);
+
         if (selfBuy) {
           /**
-           * ⭐ **① 在职闸门（只压自购）**（2026-12-03）
+           * ⭐ **① 在职闸门（自购单）：判「当下」，不是那一刻**
            *
-           * 停职者用自己账号下单刷返点没有任何正当性 —— 这是本闸门**唯一**有用的位置，
-           * 因为自购单必然落 `team_leader_id = NULL`，**不受归属侧任何保护**。
+           * 停职者用自己账号下单刷返点没有任何正当性 —— 这是**当下**的事：
+           * 他今天已经被停职了，就不该继续从自己账号上拿 8~12%。
            *
-           * ⚠️ 他人单**不走这里**（见下方 `else`）：他的归属在下单那一刻就定了，
-           * 事后确认时照常结算才是对的。理由详见循环外 `active` 的注释。
+           * ⛔ 曾经改成「按那一刻」判，那是错的：停职前下的自购单在停职后照样拿返点
+           *    ⇒ 这道闸门等于直接作废（而这正是它存在的唯一理由）。
+           *    与 ④（他人单判那一刻）**方向相反、刻意不统一**。
            *
            * 只跳「钱」，订单照常收口（该单的确认推进由调用方负责，与本节无关）。
            */
-          if (!active) {
+          if (!activeNow) {
             inactiveSelfSkipped += 1;
             continue;
           }
@@ -675,12 +742,11 @@ export class CommissionService {
            * 每处各写一遍 `if` 就一定漏，漏的那处照样发钱且**没有任何报错**。
            * 本方法是**所有计佣的唯一入口**，收口在此，新调用点自动继承。
            *
-           * ## ⚠️ 本闸门**不看团长当前状态**（2026-12-03 修正 · 极易写错）
-           * 走不到这里的是自购单（它们在 `if (selfBuy)` 分支里已经判完）。
-           * 到了这里的每一张都是**他人**下的单，而他人单的归属在**下单那一刻**就写死在
-           * `ab_order.team_leader_id` 上；事后这位团长是否还在职，**不参与本判据**。
-           * 加一个 `isLeaderActive` 进来，就会吞掉「停职前接、停职后确认」的合法佣金
-           * （货已经送到工位了），且**只在日志里留一条 warn** —— 团长来对账时你拿不出证据。
+           * ## ⚠️ 本闸门**只管归属**，不管在职（2026-12-03 二次修正）
+           * 「在职」由紧跟其后的 ④ 闸门按**确认收口时刻**判 —— 两个判据刻意分开：
+           * 归属回答「钱归谁」，在职回答「那一刻他配不配拿」。
+           * 把两者揉进一个 `if` 的代价是**计数也合并了**（见 `inactiveOtherSkipped` 的注释），
+           * 运营只看到一个「跳过了 N 单」，不知道该找人事还是找派单。
            *
            * ## 判据
            * `isOrderAttributedTo`（`common/utils/leader-scope.ts`，唯一实现）。
@@ -695,6 +761,51 @@ export class CommissionService {
           if (!isOrderAttributedTo(order.teamLeaderId, selfLeaderId)) {
             unattributedSkipped += 1;
             continue;
+          }
+
+          /**
+           * ⭐ **④ 在职闸门（他人单 · 按确认收口时刻）**（2026-12-03 用户拍板 · 本批核心变更）
+           *
+           * ## 这条堵的是什么（旧口径漏掉的那一半）
+           * 旧口径「他人单一律不看团长状态」的论据是「停职后不可能产生指向他的**新**单」。
+           * 该论据对**新下的单**成立，对**停职前接、停职后确认**的单不成立 ——
+           * 后者正是同一批里最常见的一类（12-01 03:00 跑批停职、12-01 14:00 兜底收口），
+           * 旧口径把它照发了。用户裁定：**停职前发生的交付照发，停职后产生的不发**。
+           *
+           * ## 判据 = 那一刻（不是「当下」）
+           * `isLeaderActiveAt(statusTimeline, order.completedAt)` 三态：
+           *   · `false`（该刻明确停职）⇒ **拦**（本闸门），计 `inactiveOtherSkipped`；
+           *   · `true`（该刻在职）⇒ 照发 —— 包括「停职前已交付、事后才补计佣」那一半，
+           *     回归保护在 `self-unlock-commission.spec.ts` 的用例 ⑤；
+           *   · `null`（该刻之前一行留痕都没有）⇒ **放行**（＝旧口径）+ 计 `noStatusLogPassed`，
+           *     见下 ⑤。⛔ 不许把 `null` 并进 `false`：那是「不知道」，不是「不在职」。
+           *
+           * ## 只跳「钱」，不跳「事实」与「收口」
+           * 货已经送到，订单照常 `completed`；本闸门只决定**不发这一笔佣金**，
+           * 计数进 `inactiveOtherSkipped` 并单独一条 warn（要人去查「停职后谁还在派单/交付」）。
+           */
+          const activeAtDelivery = isLeaderActiveAt(statusTimeline, order.completedAt);
+          if (activeAtDelivery === false) {
+            inactiveOtherSkipped += 1;
+            continue;
+          }
+
+          /**
+           * ⭐ **⑤ 无留痕 ⇒ 放行（＝旧口径）**（2026-12-03 二次修正 · 别改回「拦」）
+           *
+           * `null` 意味着「那一刻之前这个团长一条状态记录都没有」——
+           * 本批上线前的存量团长、或写点漏写造成的空窗。旧口径他人单**根本不看状态**，
+           * 若这里判拦，上线当天就会把一批「已停职 + 名下已交付未确认单」从**发**翻成**不发**。
+           * 那不是零影响，是一批老单突然不给钱（而货是真送了：`completed_at` 有值就说明
+           * 该单被确认收口过）。故此处**照发**，与旧行为逐字相等。
+           *
+           * 代价与兜底：代价是「写点不完整导致的无留痕停职」会多发 —— 7 处写点补全后
+           * 不再产生这种形状；且每次都进 `noStatusLogPassed` + 一条 warn（带单号与当下状态），
+           * 事后可统计可定位，而不是靠猜。
+           */
+          if (activeAtDelivery === null) {
+            noStatusLogPassed += 1;
+            noStatusLogOrderNos.push(order.orderNo);
           }
         }
 
@@ -740,7 +851,7 @@ export class CommissionService {
         amountSum += amount;
         orderNos.push(order.orderNo);
         /**
-         * ⭐ **⑤ 事实只数「服务他人」的份数**
+         * ⭐ **⑥ 事实只数「服务他人」的份数**
          *
          * `total_orders` 的语义是「累计服务份数」（C2 晋级看它，工作台也展示它）。
          * 自购返点虽然计钱，但不是「服务别人」—— 解锁之后团长给自己下单也能刷高它，
@@ -760,7 +871,7 @@ export class CommissionService {
       // ⚠️ 门槛是 `servedQuantity > 0`（而不是 `count > 0`）：
       //    ① `count === 0` 时不许动 —— 否则重复确认会把单数刷上去；
       //    ② 本批**只有自购返点**时（`count > 0` 但 `servedQuantity === 0`）同样不许动
-      //       —— `total_orders` 是「累计服务份数」，自购不是服务别人（见 ⑤ 的注释）。
+      //       —— `total_orders` 是「累计服务份数」，自购不是服务别人（见 ⑥ 的注释）。
       //       若继续按 `count` 加，解锁后的团长给自己下 100 单就能把 C2 晋级刷到达标线。
       if (servedQuantity > 0) {
         await m
@@ -775,17 +886,50 @@ export class CommissionService {
       }
 
       /**
-       * 三个「跳过」各一条日志 —— 合并成一条就等于让运维失去判断依据：
-       *   · 停职 → 人事流程（这个人不该再算钱）；
-       *   · 自购 → 规矩如此（解锁前不计佣，无需任何动作）；
+       * 四条「跳过」各一条日志 + 一条「放行」日志 —— 合并成一条就等于让运维失去判断依据：
+       *   · 自购但当下不在职 → 人事流程（这个人现在不在岗）；
+       *   · 自购未解锁 → 规矩如此（解锁前不计佣，无需任何动作）；
        *   · 未归属 → **归属缺失**，要查「这单为什么没有团长」
-       *     （选团长未选 / 换楼 / 团长档案被删）。
+       *     （选团长未选 / 换楼 / 团长档案被删）；
+       *   · 他人单该刻不在职 → **停职后仍有收口**，要去查派单/排期/补确认；
+       *   · 他人单该刻**无留痕** → 钱已按旧口径发出去，只是留个可统计的痕（不是错误）。
        */
       if (inactiveSelfSkipped > 0) {
         this.logger.warn(
-          `团长#${leader.id}（用户#${selfUserId}）已非在职（status=${String(leader.status)}）：` +
-            `${inactiveSelfSkipped} 笔**自购单**不计佣金（停职者不享自购返点；` +
-            `其名下他人单照常结算，不受影响）`,
+          `团长#${leader.id}（用户#${selfUserId}，当前 status=${String(leader.status)}）：` +
+            `${inactiveSelfSkipped} 笔**自购单**因**当下**已停职不计佣金` +
+            `（自购闸门看今天配不配，不看那一刻；恢复在职后新单照常计佣）`,
+        );
+      }
+
+      if (inactiveOtherSkipped > 0) {
+        // ⚠️ 与自购那条**必须分开**：这一条是**业务线索**（停职之后还有人在交付/收口归属他的单），
+        //    自购那条只是规矩。合成一条日志，运营就分不清该找人事还是找派单。
+        this.logger.warn(
+          `团长#${leader.id}（用户#${selfUserId}，当前 status=${String(leader.status)}）：` +
+            `${inactiveOtherSkipped} 单**他人单**在**确认收口时刻**团长已停职，已收口但不计佣` +
+            `（停职前已交付的照发；请核查这些单为何在停职后收口）`,
+        );
+      }
+
+      if (noStatusLogPassed > 0) {
+        /**
+         * ⚠️ 这条**不是告警业务异常**，是「判据退化成旧口径」的**可观测探针**：
+         * 说明这位团长在那些单的收口时刻之前**一条状态留痕都没有**（存量 / 写点漏写）。
+         * 处置：钱已照发（正确，等于旧口径），需要的是**去补齐写点**，不是去改单。
+         *
+         * ⚠️ **一条 warn 汇总整批，不要每单一条**：一位无留痕的存量团长若名下几十单，
+         *    一次兜底收口就会刷几十条 warn，把真信号淹掉（本项目吃过「日志刷屏 = 没人看」的亏）。
+         *    故只给**首单 + 末单**（各一条单号，够定位、不够刷屏）；计数仍逐单累加在
+         *    `noStatusLogPassed` 里 —— 两者不冲突：**数是精确的，日志是可读的**。
+         */
+        const firstNo = noStatusLogOrderNos[0];
+        const lastNo = noStatusLogOrderNos[noStatusLogOrderNos.length - 1];
+        this.logger.warn(
+          `[按旧口径放行] 团长#${leader.id}（用户#${selfUserId}，当前 status=${String(leader.status)}）` +
+            `名下 ${noStatusLogPassed} 单在**确认收口时刻**无状态日志记录，按旧口径放行计佣；` +
+            `首单 ${firstNo}，末单 ${lastNo}` +
+            `（≠ 拦截；若是本批上线后产生的单，说明有状态写点漏了留痕，需补）`,
         );
       }
 
@@ -813,6 +957,21 @@ export class CommissionService {
         );
       }
 
+      /**
+       * ⛔ **本批头号坑的探针**：调用点用 `update` QB 直写 SQL 后把**内存旧实体**传进来，
+       * `order.completedAt` 还是旧值/`undefined` ⇒ 判据拿到 `undefined` ⇒ 返回 `null` ⇒
+       * 他人单按旧口径**放行**（多发）、自购单不受影响 ⇒ 新口径静默失效且不报错。
+       * 故这里对「缺收口时刻」单独 `error` 一次（带上单号，能直接定位到调用点）。
+       * 修复形状唯一：三处调用点都要 `stampCompletedAt(o, <写入 .set() 的同一个变量>)` 后再 push。
+       */
+      if (missingCompletedAt.length > 0) {
+        this.logger.error(
+          `团长#${leader.id}：${missingCompletedAt.length} 单缺确认收口时刻（completed_at），` +
+            `判据已退化为「无留痕」—— 检查调用点是否漏了 stampCompletedAt：` +
+            `${missingCompletedAt.slice(0, 5).join(',')}${missingCompletedAt.length > 5 ? '…' : ''}`,
+        );
+      }
+
       return {
         count,
         quantity,
@@ -822,6 +981,8 @@ export class CommissionService {
         selfSkipped,
         unattributedSkipped,
         inactiveSelfSkipped,
+        inactiveOtherSkipped,
+        noStatusLogPassed,
         selfAccrued,
       };
     };
@@ -1059,6 +1220,18 @@ export class CommissionService {
    * ⚠️ **F-10**：团长所属用户已注销时，该团长的佣金**整批留在 `pending` 跳过**
    * （见循环内的注释）—— 故 `skipped > 0` 不再只意味着「并发已入账」，
    * 也可能是「这笔钱现在没有可交付的收款人」，原因一律进 `skippedReasons`。
+   *
+   * ## ⛔ 本方法**不重判在职态**（2026-12-03 · 刻意，别加回来）
+   *
+   * 有人会想「入账前再按确认收口时刻判一次团长在不在职」。**不做**，三条理由：
+   *   ① **纯冗余**：`pending` 行已经由 `accrueForOrders` 按那个**固定的过去时刻**
+   *      `completed_at` 裁定过一次；同一时刻、同一条状态轴、同一个判据 ⇒ 必得同结论。
+   *   ② **对存量行是致命的**：本批上线前的 `pending` 行，其状态轴可能没有留痕 ⇒
+   *      重判得到 `null` ⇒ 若按「拦」处理就**永久卡在 pending**；而 `ab_commission`
+   *      没有 `skipped` 终态、`creditCommits` 也没有扣回能力 —— 钱就悬在半空。
+   *   ③ **两段式的边界本来就划在「计佣」**：本方法只负责把**已有的事实**搬进余额，
+   *      一旦开始在这里改判断，`pending` 就有了两种互相矛盾的语义。
+   * 「停职后不该发」的那一半已经由计佣闸门（④）在上游拦掉，本方法不必也不该重复。
    */
   async settlePending(dto: AdminSettleCommissionsDto): Promise<CommissionSettleView> {
     const date = dto.date?.trim() || null;

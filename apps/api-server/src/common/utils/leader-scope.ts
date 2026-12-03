@@ -42,6 +42,18 @@ import type { Order } from '../../database/entities/order.entity';
  * | `CONFIRMABLE_FROM_STATUSES` | `modules/order/leader-confirm-gate.ts` | ⚠️ **这一单能不能收口**（时间门槛：交付日已到） | **含** |
  * | `SELF_UNLOCK_ORDER_STATUSES` | 本文件 | ⭐ **这个团长算不算服务过人**（权益门槛：不可退改） | **不含** |
  *
+ * ## ⚠️ 与「按确认收口时刻判在职」**也不一回事**（2026-12-03 本批）
+ *
+ * | 判据 | 位置 | 回答的问题 |
+ * |------|------|-----------|
+ * | `selfUnlockProbeWhere`（本文件） | 三条件全在 `ab_order` 上 | ⭐ **这个团长算不算服务过人**（解锁返点资格） |
+ * | `isLeaderActiveAt` | `common/utils/leader-status-log.ts` | ⚠️ **这一单该不该给钱**（收口那一刻他在不在职） |
+ *
+ * 本批**不动** `selfUnlockProbeWhere`：它的三个条件（`team_leader_id` / `user_id` /
+ * `status`）全在订单表上，语义是「算不算服务过他人」，与「这一单该不该给钱」正交。
+ * 把团长在职时刻揉进解锁探测，会让「解锁资格」随在职状态漂移 —— 而用户口径是
+ * **一次解锁、永久有效**（见该常量头顶）。
+ *
  * 两者差一个 `paid` 是**刻意**的：确认收货问的是「货送到了没」（`paid` 的单交付日
  * 到了也照样要收口，否则不闭环），解锁问的是「这笔成交有没有被退回的可能」（`paid`
  * 可全额退 ⇒ 不算数）。把它们合并成一个常量，就会要么「`paid` 的单不受理确认」

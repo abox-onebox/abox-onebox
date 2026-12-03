@@ -407,3 +407,101 @@ export class LeaderInvite {
   @UpdateDateColumn({ name: 'updated_at', type: 'datetime', precision: 3 })
   updatedAt!: Date;
 }
+
+/**
+ * ab_leader_status_log 团长在职/停职**区间留痕**（2026-12-03 · 第 39 张表）
+ *
+ * ## 它回答的问题
+ * 佣金口径自 2026-12-03 起按**确认收口时刻**卡（停职前发生的交付照发，停职后产生的不发），
+ * 于是判钱之前必须先回答「**任意历史时刻**这个人在不在职」。`ab_team_leader.status`
+ * 只有「最后一次」，`suspend → restore → suspend` 之后就答不出历史 ——
+ * 这就是本表的唯一存在理由（完整推导见
+ * `docs/decisions/提案-团长停职与佣金口径-2026-12-03.md` §1，判定实现见
+ * `common/utils/leader-status-log.ts`）。
+ *
+ * ## 设计要点
+ * - **append-only**：只插不改不删。改留痕 = 让判据依赖一个可被抹掉的过去。
+ * - **无外键**：既有约定（FK 只存在于文档，不进 DDL）。
+ * - **无 `version` 列**：不是并发争抢的资源，插入之间没有「谁覆盖谁」的问题。
+ * - `changed_at` 是**业务时刻**（停职/恢复真正生效那一刻），与 `created_at`
+ *   （插入时刻）刻意分成两列：跑批补跑、事务重试、人工回补都会让两者不同。
+ * - `from_status` 可空：首次落行时无「变更前」（建档即停职这类脏数据）。
+ * - `operator_admin_id` 可空：用户自助（申请/退出）与 03:00 跑批没有后台操作人 ——
+ *   **如实留空**，不伪装成管理员操作。
+ * - 索引 `idx_leader_status_log (team_leader_id, changed_at, id)`：唯一查询形状是
+ *   「某团长的整条轴，按时间升序」。**末位带 `id` 不是凑数**：同毫秒并列时
+ *   `changed_at` 单列排不出「最后一行」，而计佣有幂等（先查后写），
+ *   错的那一次会被**永久提交且无法复现** —— 并列必须靠 `id` 解成全序。
+ * - **不加 `UNIQUE(team_leader_id, changed_at)`**：它不解决并列，只会在
+ *   「合法的同秒两次变更」上抛 500；而 D22 的停/复职是**读后写无锁**，
+ *   并发真会落两行同毫秒 —— 那时需要的是全序读取，不是拒绝写入。
+ *
+ * ## ⚠️ 多词列必须显式写 `name:`
+ * 本仓 TypeORM 默认命名策略**不做** camelCase→snake_case 转换。漏写会在生产建出
+ * `teamLeaderId` 而迁移里是 `team_leader_id`，`schema:parity` 会**同时**报
+ * 「迁移缺列」+「迁移多出列」—— 既造噪声又掩盖真问题（`SalesPause` 同处同注）。
+ *
+ * ## ⚠️ 与迁移逐列对齐
+ * 生产由 `migrations/1700000000029-leader-status-log.ts` 建表，本地由本实体
+ * synchronize 建表。列名 / 类型 / 长度 / 精度、索引名与列序都必须逐项一致，
+ * 否则 `schema:parity` / `index:parity` 转红。
+ */
+@Entity('ab_leader_status_log')
+@Index('idx_leader_status_log', ['teamLeaderId', 'changedAt', 'id'])
+export class LeaderStatusLog {
+  @PkColumn()
+  id!: number;
+
+  /** 团长档案 id —— `ab_team_leader.id`（**不是** `ab_user.id`，两者是不同的数） */
+  @Column({
+    name: 'team_leader_id',
+    type: 'bigint',
+    transformer: bigintTransformer,
+    comment: '团长 id（ab_team_leader.id）',
+  })
+  teamLeaderId!: number;
+
+  /** 变更前状态；首次落行时为 NULL */
+  @Column({
+    name: 'from_status',
+    type: 'tinyint',
+    nullable: true,
+    comment: '变更前状态（1在职/2停职）；首次落行为 NULL',
+  })
+  fromStatus?: number | null;
+
+  /** 变更后状态：1 在职 / 2 停职 */
+  @Column({ name: 'to_status', type: 'tinyint', comment: '变更后状态：1在职/2停职' })
+  toStatus!: number;
+
+  /** **业务时刻**（停职/恢复真正生效那一刻），判据只认它 */
+  @Column({
+    name: 'changed_at',
+    type: 'datetime',
+    precision: 3,
+    comment: '状态变更生效时刻（业务时刻；判据只认它，不认 created_at）',
+  })
+  changedAt!: Date;
+
+  /** 停职 / 恢复原因（跑批写清依据） */
+  @Column({
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+    comment: '停职/恢复原因；自动跑批写依据',
+  })
+  reason?: string | null;
+
+  /** 后台操作人 `admin_user_id`；用户自助 / 跑批为 NULL */
+  @Column({
+    name: 'operator_admin_id',
+    type: 'bigint',
+    transformer: bigintTransformer,
+    nullable: true,
+    comment: '后台操作人；用户自助/跑批为 NULL',
+  })
+  operatorAdminId?: number | null;
+
+  @CreateDateColumn({ name: 'created_at', type: 'datetime', precision: 3 })
+  createdAt!: Date;
+}

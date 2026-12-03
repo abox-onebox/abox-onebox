@@ -15,6 +15,7 @@ import { BizConfigService } from '../../common/services/biz-config.service';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { maskAccount } from '../../common/utils/crypto';
 import { leaderServesBuilding } from '../../common/utils/leader-scope';
+import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { money, toYuan } from '../../common/utils/money';
 import { now, toBjIso } from '../../common/utils/time';
 import { Building } from '../../database/entities/building.entity';
@@ -150,6 +151,29 @@ export class TeamLeaderService {
       const saved = existed
         ? await leaderRepo.save({ ...existed, ...payload })
         : await leaderRepo.save({ userId, ...payload });
+
+      /**
+       * ⭐ **状态留痕（与建档/复职同事务）**（2026-12-03）
+       *
+       * 这一处极容易漏：本方法的主体是「申请团长」，而 `status: ACTIVE` 只是 `payload`
+       * 里的一个字段 —— 于是「他把身份拿回来了」这件事**从来没有人单独记过**。
+       * 佣金判据按**确认收口时刻**卡之后就必须要它：停职者重新申请复职后交付的单该发钱，
+       * 而「复职那一刻」只能从这里取。
+       *
+       * `from_status` 如实填：`existed == null` ⇒ 首次建档（`NULL`）；
+       * `existed != null` ⇒ 复用停职档案（`2 → 1`，C2 阶梯重置为见习）。
+       */
+      await logLeaderStatusChange(manager, {
+        leaderId: Number(saved.id),
+        fromStatus: existed ? existed.status : null,
+        toStatus: LeaderStatus.ACTIVE,
+        changedAt: at,
+        reason: existed
+          ? `L17 停职者重新申请复职（原状态 ${existed.status} → 在职，等级重置为见习）`
+          : 'L17 申请成为团长（C3 提交即生效）',
+        /** 用户自助动作，没有后台操作人 —— 如实留空，不伪装成管理员操作 */
+        operatorAdminId: null,
+      });
 
       // 身份归属：办公楼（用户从此归属该楼）+ 邀请人（自荐 / USR 推荐为 null，
       // 只有 LDR 团长推荐才跟随其团队——**且必须同楼**，跨楼写进去是永远无效的脏数据）
@@ -399,11 +423,49 @@ export class TeamLeaderService {
 
     const now = new Date();
     const result = await this.dataSource.transaction(async (manager) => {
-      await manager.getRepository(TeamLeader).update(Number(leader.id), {
-        status: LeaderStatus.SUSPENDED,
-      });
+      /**
+       * ⚠️ 条件写（`id + status=在职`）+ `affected` 守卫：
+       * `requireActiveLeader` 是**无锁读后写**，并发下（他与后台同时停职）后到的
+       * `UPDATE` 会打空，此时**不写留痕** —— 多一行留痕就多一个「停职后」区间，
+       * 判据随后会静默少发钱。
+       * ⚠️ `affected` 的**两库语义差异**（MySQL=changed rows / SQLite=命中行数，恒 ≥ 1）
+       *    见 `common/utils/leader-status-log.ts` 写点头注 —— 单测里这条守卫永远绿。
+       */
+      const suspended = await manager
+        .getRepository(TeamLeader)
+        .update(
+          { id: Number(leader.id), status: LeaderStatus.ACTIVE },
+          { status: LeaderStatus.SUSPENDED },
+        );
       // 撤销「归属某团长的用户」这一关系；`building_id` 保留（他仍是该楼用户）
       await manager.getRepository(User).update(userId, { teamLeaderId: null });
+      if (!suspended.affected) {
+        /**
+         * ⚠️ **抛错而不是「不写留痕 + 继续返回成功」**：状态没被我们改成功时，
+         * 若还返回 `{ status: SUSPENDED, isLeader: false }`，端上会显示「已退出」，
+         * 而库里他可能仍是团长 —— 一次**成功的假象**比一次报错难查得多。
+         * 抛错让整笔事务回滚（`ab_user` 解绑也一起回滚），数据库与服务端口径保持一致。
+         */
+        throw new BizException(
+          ErrorCode.LEADER_STATUS_ILLEGAL,
+          '团长状态已被并发修改，请刷新后重试',
+        );
+      }
+      /**
+       * ⭐ **状态留痕（同一事务）**（2026-12-03）
+       *
+       * 「本人退出」= 停职，是佣金判据里一条**真实的区间边界**：退出之后收口的单不发钱。
+       * 不落这一行，判据会沿用上一条「在职」记录 ⇒ 退出后仍照发，且日志表看起来自洽。
+       * `operator_admin_id` 留 `NULL`：这是用户自助动作（与 `apply` 同口径）。
+       */
+      await logLeaderStatusChange(manager, {
+        leaderId: Number(leader.id),
+        fromStatus: leader.status,
+        toStatus: LeaderStatus.SUSPENDED,
+        changedAt: now,
+        reason: dto.reason ? `L20 本人退出：${dto.reason}` : 'L20 本人退出团长身份',
+        operatorAdminId: null,
+      });
       return { quitAt: now };
     });
 

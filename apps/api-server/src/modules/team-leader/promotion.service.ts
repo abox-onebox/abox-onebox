@@ -5,6 +5,7 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { LEADER_LEVEL_META, LeaderLevel, LeaderStatus } from '@abox/shared-types';
 
 import { BizConfigService } from '../../common/services/biz-config.service';
+import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import {
   addDays,
   bjMinuteText,
@@ -381,7 +382,42 @@ export class LeaderPromotionService {
       // `daysLeft > 0` 等价于旧判据 `daysBetween(anchorDate, today) < days`
       if (dl.daysLeft > 0) continue;
 
-      await this.leaderRepo.save({ ...t, status: LeaderStatus.SUSPENDED });
+      /**
+       * ⭐ **停职 + 状态留痕同事务**（2026-12-03）
+       *
+       * ## 为什么这条最容易漏、漏了最贵
+       * 它是**跑批**：03:00 无人值守，失败只体现在日志里。若这里只改 `status` 不写留痕，
+       * 该团长最后一条状态记录仍是「在职」⇒ 佣金判据 `isLeaderActiveAt` 会回答「在职」
+       * ⇒ 此后**所有交付照发**。而日志表里**有记录、看起来自洽**，
+       * 对账时完全看不出问题 —— 正是「钱发错但事后查不出来」的形状。
+       *
+       * ## 为什么逐人开事务（而不是整批一个）
+       * 原实现是逐条裸 `save()`；本批要求「状态写 + 留痕同生共死」，故每个团长一个事务。
+       * 不把整批包成一个大事务是刻意的：一人失败不该把已经停职成功的几十人一起回滚
+       * （回滚后他们的 `status` 变回在职、留痕也一起消失，下一轮跑批再判一次即可 ——
+       * 但「已经发出的停职通知」收不回来，会变成「通知了但没停」）。
+       *
+       * `changed_at` 取本次跑批的 `at`（同一批人同一个时刻），不是逐人 `new Date()`：
+       * 判据问的是「那一刻在不在职」，同一批停职就应该是同一个边界时刻。
+       */
+      await this.dataSource.transaction(async (m) => {
+        // ⚠️ 这里不需要 `affected` 守卫：`save()` 是真写，且 `t` 来自上面
+        //    `where: { status: ACTIVE }` 的查询，`save` 之后必定是「1 → 2」的真变更。
+        await m.getRepository(TeamLeader).save({ ...t, status: LeaderStatus.SUSPENDED });
+        await logLeaderStatusChange(m, {
+          leaderId: Number(t.id),
+          fromStatus: t.status,
+          toStatus: LeaderStatus.SUSPENDED,
+          changedAt: at,
+          /**
+           * ⚠️ 文案要能**独立还原**这件事：三个月后没人能从「NULL + 空 reason」
+           * 看出这是**谁**、**按哪条规则**停了谁的职。故写清「见习 30 天到期 + 自动停职」。
+           */
+          reason: `C2 见习 30 天到期自动停职：见习期内 ${days} 天未促成订单（每日 03:00 跑批）`,
+          /** 跑批没有后台操作人 —— 如实留空（`ab_operation_log` 同款约定），不伪装成管理员操作 */
+          operatorAdminId: null,
+        });
+      });
       expiredIds.push(Number(t.id));
       // ⚠️ 通知**失败不得中断跑批**：一个人发不出去，不该让后面几十个人全都
       //    留在一个「已经在停职中却不知道」的状态里。故单独 try 住、只记日志。

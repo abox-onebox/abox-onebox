@@ -114,6 +114,15 @@ function makeDb(seed: Row[]) {
   const manager = {
     // 幂等查：一律当「该单尚未计佣」
     findOne: jest.fn(async () => null),
+    /**
+     * 状态轴：**空轴**（本批上线前的存量团长，一行留痕都没有）
+     *
+     * ⚠️ 这个桩不是可选的：`accrueForOrders` 会先 `loadLeaderStatusTimeline(m, …)`
+     * 读一次 `ab_team_leader_status_log`。缺它 ⇒ 每条计佣都炸
+     * `TypeError: m.find is not a function`，红的是**桩**、不是产物。
+     * 空轴 ⇒ `isLeaderActiveAt` 返回 `null` ⇒ 他人单按旧口径**放行**（= 本文件既有断言）。
+     */
+    find: jest.fn(async () => []),
     create: jest.fn((_cls: unknown, v: Record<string, unknown>) => ({ ...v })),
     save: jest.fn(async (e: Record<string, unknown>) => {
       commissionRows.push(e);

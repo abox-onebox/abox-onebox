@@ -17,6 +17,7 @@ import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { maskPhone } from '../../common/utils/crypto';
+import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { toFen } from '../../common/utils/money';
 import { normalizePage, paginate, PageResult } from '../../common/utils/response';
 import { addDays, bjDateTime, monthRangeOf, toBjIso, todayBj } from '../../common/utils/time';
@@ -433,7 +434,7 @@ export class LeaderAdminService {
    *   否则 20012 并回带 `data.occupiedBy`。现任被置为**停职**（不是删除），
    *   历史佣金 / 推荐关系 / 待结算佣金全部保留 —— 换人不该抹掉别人已经赚到的钱。
    */
-  async appoint(dto: AppointLeaderDto) {
+  async appoint(dto: AppointLeaderDto, operatorAdminId: number | null = null) {
     const building = await this.buildingRepo.findOne({ where: { id: dto.buildingId } });
     if (!building) throw new BizException(ErrorCode.NOT_FOUND, '办公楼不存在');
     if (building.status !== BUILDING_OPEN) {
@@ -487,8 +488,47 @@ export class LeaderAdminService {
     const saved = await this.dataSource.transaction(async (manager) => {
       // 1) 转交 → 现任停职（保留全部历史档案）
       if (isTransfer && occupant) {
-        await manager.getRepository(TeamLeader).update(Number(occupant.id), {
-          status: LeaderStatus.SUSPENDED,
+        /**
+         * ⚠️ 条件写（`id + status=变更前状态`）而不是 `update(id, ...)`：
+         * `affected` 要能回答「**这次真的推进了吗**」，否则并发下 `UPDATE` 打空
+         * 也会在后面插一行日志 —— 等于凭空造一个从没发生过的状态变更。
+         * 只写 `id` 时 MySQL 的 `affected` 是「**changed rows**」，
+         * 「打空」和「写了同值」都返回 0，判不出区别，这个守卫就成了摆设。
+         * ⚠️ 而 SQLite（单测 / e2e）返回的是**命中行数**，值相同也算 ⇒ **恒 ≥ 1**。
+         *    也就是说这条守卫在单测里**永远绿**，只能靠桩（`makeRacedManager`）自证，
+         *    两库差异的完整说明见 `common/utils/leader-status-log.ts` 的写点头注。
+         */
+        const suspended = await manager
+          .getRepository(TeamLeader)
+          .update(
+            { id: Number(occupant.id), status: occupant.status },
+            { status: LeaderStatus.SUSPENDED },
+          );
+        if (!suspended.affected) {
+          // 并发：别人已经先改了这一行 ⇒ 状态变更没发生 ⇒ **不写留痕**（写了就是假事实），
+          // 并且**整笔任命回滚**：管理员的前提「现任是 X」已经不成立，让他刷新重来，
+          // 比在一栋「现任是谁都说不清」的楼上完成转交安全得多。
+          throw new BizException(
+            ErrorCode.LEADER_STATUS_ILLEGAL,
+            '该楼现任团长状态已被并发修改，请刷新后重试',
+          );
+        }
+        /**
+         * ⭐ **状态留痕（与状态写同事务）**（2026-12-03）
+         *
+         * 佣金按**确认收口时刻**卡（`common/utils/leader-status-log.ts`），故每一次
+         * `ab_team_leader.status` 变更都必须在**同一事务**里落一行日志 ——
+         * 缺任何一处，判据就会把「最后一次变更」当成「那一刻的状态」，静默多发/少发。
+         * 转交这里尤其容易漏：它是 D20 的**副作用**（主角是被任命者），
+         * 只在日志里留一句「由 #x → 用户#y」是看不出「这位团长从今天起停职」的。
+         */
+        await logLeaderStatusChange(manager, {
+          leaderId: Number(occupant.id),
+          fromStatus: occupant.status,
+          toStatus: LeaderStatus.SUSPENDED,
+          changedAt: now,
+          reason: `D20 转交：楼#${dto.buildingId} 改由用户#${dto.userId} 接任`,
+          operatorAdminId,
         });
         this.logger.log(
           `团长转交：楼#${dto.buildingId} 由 #${occupant.id}（${occupant.realName}）→ 用户#${dto.userId}`,
@@ -517,6 +557,30 @@ export class LeaderAdminService {
       const row = existing
         ? await manager.getRepository(TeamLeader).save({ ...existing, ...payload })
         : await manager.getRepository(TeamLeader).save({ userId: dto.userId, ...payload });
+
+      /**
+       * ⭐ **状态留痕（与建档/复职同事务）**（2026-12-03）
+       *
+       * ⚠️ 这里**不需要 `affected` 守卫**：`save()` 是真写（不是条件 `UPDATE`），
+       *    而两条入口已经被上面的 `throw LEADER_EXISTS` 判死（`existing.status===ACTIVE`
+       *    根本走不到这里），故「行没变却写了留痕」不可能发生。
+       *
+       * 这里同时覆盖两种情形，`from_status` 必须如实填：
+       *   · `existing == null` —— 首次建档，**变更前不存在** ⇒ `from_status = NULL`；
+       *   · `existing != null` —— 复用停职档案复职（`status` 2 → 1）⇒ `from_status = 2`。
+       * 填错（比如一律写 `NULL` 或一律写 `1`）不会报错，但会让「这段时间他在不在职」
+       * 的区间边界错一格 —— 而错一格就是多发或少发一笔佣金。
+       */
+      await logLeaderStatusChange(manager, {
+        leaderId: Number(row.id),
+        fromStatus: existing ? existing.status : null,
+        toStatus: LeaderStatus.ACTIVE,
+        changedAt: now,
+        reason: existing
+          ? `D20 复职任命（原状态 ${existing.status} → 在职）`
+          : 'D20 新任命建档（提交即生效）',
+        operatorAdminId,
+      });
 
       // 3) 用户归属楼同步（后台任命＝平台管理员代他选择服务楼，故一并改归属）
       await manager.getRepository(User).update(dto.userId, { buildingId: dto.buildingId });
@@ -652,7 +716,7 @@ export class LeaderAdminService {
    *   · `sign_agreement` → 写 `agreed_at` / `agree_version`（协议升级重签 / 历史补签）
    *   · `note`           → 只留痕，不动任何字段
    */
-  async audit(id: number, dto: AuditLeaderDto) {
+  async audit(id: number, dto: AuditLeaderDto, operatorAdminId: number | null = null) {
     const leader = await this.leaderRepo.findOne({ where: { id } });
     if (!leader) throw new BizException(ErrorCode.NOT_FOUND, '团长不存在');
 
@@ -664,10 +728,43 @@ export class LeaderAdminService {
       if (leader.status === LeaderStatus.SUSPENDED) {
         throw new BizException(ErrorCode.LEADER_STATUS_ILLEGAL, '该团长已处于停职状态');
       }
+      /** 停职生效的业务时刻 —— 状态写、`ab_user` 解绑、状态留痕**共用同一个值** */
+      const at = new Date();
       await this.dataSource.transaction(async (manager) => {
-        await manager.getRepository(TeamLeader).update(id, { status: LeaderStatus.SUSPENDED });
+        /**
+         * ⚠️ 条件写（`id + status=变更前状态`）+ `affected` 守卫，理由同 D20 转交：
+         * 上面那个 `if (leader.status === SUSPENDED) throw` 是**无锁读后写**，
+         * 并发两次 SUSPEND 都会通过它；后到的那个 `UPDATE` 打空（行已是 2），
+         * 若仍插一行留痕就是凭空造事实。留痕多一行 = 判据多一个「停职后」区间 = 静默少发钱。
+         * ⚠️ `affected` 的**两库语义差异**（MySQL=changed rows / SQLite=命中行数，恒 ≥ 1）
+         *    见 `common/utils/leader-status-log.ts` 写点头注 —— 单测里这条守卫永远绿。
+         */
+        const suspended = await manager
+          .getRepository(TeamLeader)
+          .update({ id, status: before.status }, { status: LeaderStatus.SUSPENDED });
         // 撤销「归属于某团长」的关系；保留 building_id（他仍是该楼用户）
         await manager.getRepository(User).update(Number(leader.userId), { teamLeaderId: null });
+        if (!suspended.affected) {
+          // 状态没改成 ⇒ 整笔回滚并报错，而不是「不写留痕、却回一句『已停职』」：
+          // 后者会在库里留下「仍是团长、但后台说已停职」的两个真相。
+          throw new BizException(
+            ErrorCode.LEADER_STATUS_ILLEGAL,
+            '团长状态已被并发修改，请刷新后重试',
+          );
+        }
+        /**
+         * ⭐ **状态留痕（同一事务）**（2026-12-03）
+         * `changed_at` 取本段开头那个 `at`（业务时刻），不是 `created_at`：
+         * 判据只认业务时刻，两者在事务重试/补跑时本来就会差。
+         */
+        await logLeaderStatusChange(manager, {
+          leaderId: id,
+          fromStatus: before.status,
+          toStatus: LeaderStatus.SUSPENDED,
+          changedAt: at,
+          reason: dto.reason,
+          operatorAdminId,
+        });
       });
       note = '已停职：该团长无法再接单、无法访问团长端；历史佣金 / 订单 / 推荐关系保留。';
       // ⚠️ 通知放在事务**之后**（事务回滚了却已发出「你被停职了」= 假消息）。
@@ -681,8 +778,26 @@ export class LeaderAdminService {
       if (leader.status === LeaderStatus.ACTIVE) {
         throw new BizException(ErrorCode.LEADER_STATUS_ILLEGAL, '该团长已处于在职状态');
       }
-      leader.status = LeaderStatus.ACTIVE;
-      await this.leaderRepo.save(leader);
+      /**
+       * ⚠️ 恢复**也进事务**（2026-12-03）：本批要求「状态写 + 状态留痕同生共死」，
+       *    而原先这里是裸 `save()`。写在事务外就可能出现「恢复成功了、留痕没有」——
+       *    判据随后会把这位团长一直当成停职（区间边界缺失 ⇒ 少发，且事后查不出来）。
+       * ⚠️ 这里不需要 `affected` 守卫：`save()` 是真写（不是条件 `UPDATE`），
+       *    且上面 `if (leader.status === ACTIVE) throw` 已判死「没变化」的情形。
+       */
+      const at = new Date();
+      await this.dataSource.transaction(async (manager) => {
+        leader.status = LeaderStatus.ACTIVE;
+        await manager.getRepository(TeamLeader).save(leader);
+        await logLeaderStatusChange(manager, {
+          leaderId: id,
+          fromStatus: before.status,
+          toStatus: LeaderStatus.ACTIVE,
+          changedAt: at,
+          reason: dto.reason,
+          operatorAdminId,
+        });
+      });
       note = '已恢复在职，等级与费率保持原值（未重置为见习）。';
     } else if (action === LeaderAuditAction.SIGN_AGREEMENT) {
       if (!dto.agreementVersion) {

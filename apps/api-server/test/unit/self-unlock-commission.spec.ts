@@ -12,7 +12,7 @@ import { OrderService } from '../../src/modules/order/order.service';
 import { OperationLog } from '../../src/database/entities/system.entity';
 import { Order } from '../../src/database/entities/order.entity';
 import { Commission } from '../../src/database/entities/finance.entity';
-import { TeamLeader } from '../../src/database/entities/leader.entity';
+import { LeaderStatusLog, TeamLeader } from '../../src/database/entities/leader.entity';
 
 /**
  * 自购解锁返点 + 代退越权收口（2026-12-03 用户口径）—— **接入级**单测
@@ -61,6 +61,35 @@ const LEADER_BASE = {
 
 /** 交付日已到（往期日期永远不会变成「未来」，测试不随日期腐烂） */
 const PAST = '2026-11-30';
+
+/**
+ * ⭐ **交付时刻口径**的三个时刻（2026-12-03）
+ *
+ * 判据改成「按**交付时刻**卡」之后，一条用例必须先说清「这单是什么时候交付的」，
+ * 否则「停职前 / 停职后」根本无从判断。三个常量就是这条时间轴的三个点：
+ *
+ * ```text
+ * 11-30 14:00 交付（BEFORE_SUSPEND）
+ * 12-01 03:00 停职（SUSPENDED_ON_1201.changedAt，见习到期跑批）
+ * 12-01 14:00 交付（AFTER_SUSPEND，兜底收口）
+ * ```
+ */
+const BEFORE_SUSPEND = new Date('2026-11-30T14:00:00.000+08:00');
+const AFTER_SUSPEND = new Date('2026-12-01T14:00:00.000+08:00');
+/**
+ * 团长状态轴：**11-01 起在职** → 12-01 03:00 停职（`to_status = 2`）
+ *
+ * ⚠️ 第一行「在职」不是冗余：判据取「`changed_at <= at` 的最后一行」，
+ * 若轴里**只有停职那一行**，那么「停职之前」的任意时刻都**无据可依** ⇒ 判据返回
+ * `null`（未知）⇒ 退回当下判据。真实链路里这一行由 D20 任命 / L17 申请写入
+ * （`leader-admin.service.ts` / `team-leader.service.ts`），故 fixture 也必须带上，
+ * 否则测的就不是「交付时刻在职」而是「无留痕那条兜底路径」。
+ * 只有停职一行的那种轴，见用例 ⑯b（它测的正是兜底行为）。
+ */
+const SUSPENDED_ON_1201 = [
+  { changedAt: new Date('2026-11-01T00:00:00.000+08:00'), toStatus: LeaderStatus.ACTIVE },
+  { changedAt: new Date('2026-12-01T03:00:00.000+08:00'), toStatus: LeaderStatus.SUSPENDED },
+];
 
 type OrderRow = {
   id: number;
@@ -160,10 +189,24 @@ function makeDb(
     orders?: OrderRow[];
     commissions?: CommissionRow[];
     leader?: Partial<typeof LEADER_BASE>;
+    /**
+     * ⭐ 团长状态留痕（`ab_leader_status_log`，2026-12-03）
+     *
+     * 计佣判据按**交付时刻**卡之后，「他在交付那一刻在不在职」完全由这份数据决定。
+     * 不传 = **没有任何留痕** ⇒ 判据返回 `null` ⇒ 退回当下判据（存量/空窗期语义）。
+     */
+    statusLog?: Array<{ changedAt: Date; toStatus: number }>;
   } = {},
 ) {
   const orders: OrderRow[] = (seed.orders ?? []).map((o) => ({ ...o }));
   const commissions: CommissionRow[] = (seed.commissions ?? []).map((c) => ({ ...c }));
+  /** 状态留痕行（append-only；本文件只读，写点由 `leader-status-log.spec.ts` 覆盖） */
+  const statusLog: Array<{ id: number; teamLeaderId: number; changedAt: Date; toStatus: number }> =
+    (seed.statusLog ?? []).map((r, i) => ({
+      id: i + 1,
+      teamLeaderId: Number(LEADER_BASE.id),
+      ...r,
+    }));
   /** 团长档案行（**可变**：`self_unlocked_at` / `total_orders` 的写入落在它身上） */
   const leader: typeof LEADER_BASE = { ...LEADER_BASE, ...seed.leader };
   /** 审计行（`ab_operation_log`） */
@@ -206,9 +249,32 @@ function makeDb(
     }),
     create: jest.fn((_cls: unknown, v: Record<string, unknown>) => ({ ...v })),
     save: jest.fn(async (e: Record<string, unknown>) => {
+      /**
+       * 落库分流：状态留痕行（`to_status` 存在）进 `statusLog`，
+       * 其余（佣金行）进 `commissions`。合在一起会让「有没有写佣金行」的断言
+       * 被一条日志行带绿 —— 正是本项目最怕的假绿。
+       */
+      if ('toStatus' in e) {
+        statusLog.push(e as unknown as (typeof statusLog)[number]);
+        return e;
+      }
       // 落库：`create()` 出来的对象就是待插入的行（`id` 由桩补，模拟自增）
       commissions.push({ ...(e as unknown as CommissionRow), id: commissions.length + 1 });
       return e;
+    }),
+    /**
+     * ⭐ 状态轴读取（`loadLeaderStatusTimeline` 用的 `find`）
+     *
+     * 必须**真按条件排序**（升序、`id` 破平）：判据取「`changed_at <= at` 的最后一行」，
+     * 排序写反会让「停职前/停职后」整体颠倒 —— 那种桩会让本组用例全绿而判据是错的。
+     */
+    find: jest.fn(async (cls: unknown, opts: { where?: Record<string, unknown> } = {}) => {
+      if (cls !== LeaderStatusLog) return [];
+      const lid = Number(opts.where?.teamLeaderId);
+      return statusLog
+        .filter((r) => Number(r.teamLeaderId) === lid)
+        .sort((a, b) => a.changedAt.getTime() - b.changedAt.getTime() || a.id - b.id)
+        .map((r) => ({ ...r }));
     }),
     getRepository: jest.fn((cls: unknown) => ({
       insert: jest.fn(async (payload: Array<Record<string, unknown>>) => {
@@ -318,6 +384,8 @@ function makeDb(
     manager,
     orderRepo,
     dataSource,
+    /** 状态留痕（只读断言用；写点覆盖在 `leader-status-log.spec.ts`） */
+    statusLog,
     /** ⭐ 解锁探测被调用了几次（应为 0 或 1，绝不随单数增长） */
     unlockProbeCalls: () => unlockProbeCalls,
   };
@@ -374,6 +442,8 @@ function makeOrderService(db: Db, leaderStore: Array<typeof LEADER_BASE>) {
   };
   const promotion = { audit: jest.fn(async () => null) };
   const payee = { canReceiveMoney: jest.fn(async () => true) };
+  /** 真实计佣服务（生产那几行守卫），下面同时返回给用例做 spy */
+  const commission = makeCommissionService(db);
 
   const svc = new OrderService(
     db.orderRepo as never, // orderRepo
@@ -391,7 +461,7 @@ function makeOrderService(db: Db, leaderStore: Array<typeof LEADER_BASE>) {
     {} as never, // bizConfig
     {} as never, // leaderLookup
     {} as never, // wxPay
-    makeCommissionService(db), // commission —— 真的
+    commission, // commission —— 真的（同一实例会返回给用例）
     promotion as never, // promotion
     {} as never, // refundService
     {} as never, // ratingService
@@ -399,13 +469,25 @@ function makeOrderService(db: Db, leaderStore: Array<typeof LEADER_BASE>) {
     {} as never, // couponService
     {} as never, // availability
   );
-  return { svc, promotion, payee, leaderRepo };
+  /**
+   * 同时把**真实的** `CommissionService` 实例交出去（不是替身）：
+   * 个别用例要 `jest.spyOn` 它的 `accrueForOrders`，看**调用点传进去的实体长什么样**
+   * ——「回写没回写 `completed_at`」在行为上有时不可观测（见用例 ⑫d），
+   * 只能从入参这一侧钉住。
+   */
+  return { svc, promotion, payee, leaderRepo, commission };
 }
 
 beforeAll(() => {
   jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
   jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+  /**
+   * `error` 也要静音：`accrueForOrders` 对「订单缺 `completed_at`」会**报错**一次
+   * （本批头号坑的探针）。本文件有一部分用例刻意只造订单、不造交付时刻
+   * （测归属/自购/解锁），它们会触发那条 error —— 噪声而已，不是失败。
+   */
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 });
 
 /* ==================================================================== *
@@ -455,6 +537,10 @@ describe('accrueForOrders · 自购解锁返点', () => {
    * 同一个团长、同一个状态（`SUSPENDED`）、同样**已解锁**（否则自购那条会被 ② 拦掉、
    * 就验不出 ① 到底有没有作用）。两条用例只差「订单归属 / 下单人」这一件事，
    * 所以「自购被拦、他人单放行」是同一条件下的对比，不是两份各自造的数据。
+   *
+   * ⚠️ 2026-12-03 二次修订：加 `statusLog` / `completedAt` 的用例请用下面的
+   *    `DELIVERY` 组（交付时刻口径）—— 本 fixture 现在覆盖的是
+   *    **「无任何状态留痕 ⇒ 退回当下判据」** 那条路径。
    */
   const suspendedDb = (orders: OrderRow[]) =>
     makeDb({
@@ -563,21 +649,23 @@ describe('accrueForOrders · 自购解锁返点', () => {
     });
   });
 
-  it('⑤ 他人单 + 团长**已停职** ⇒ **照常计佣**（停职不追溯已接订单）', async () => {
+  it('⑤ 他人单 + 团长**已停职**，但**交付发生在停职之前** ⇒ **照常计佣**', async () => {
     /**
      * ⭐⭐ **这条是回归保护，别把它改回「不计佣」**
      *
-     * 佣金在**确认交付时**产生，归属在**下单那一刻**定，两件事隔了一天，停职可能插在中间：
-     * 用户 11-30 下单（此刻团长在职，他才选得到这位）→ 团长 12-01 03:00 被停职
-     * （见习 30 天到期自动失效）→ 12-01 14:00 兜底收口。这单货已经送到工位，钱必须给。
+     * 口径（2026-12-03 用户拍板）：**停职前发生的交付照发，停职后产生的不发。**
+     * 本用例造的是前半句：用户 11-30 14:00 收货（此刻团长在职）→ 12-01 03:00 跑批停职。
+     * 这单货已经送到工位，钱必须给。
      *
-     * 若有人把「在职闸门」提到自购分支之外（做成无条件 `continue`），本条立刻转红。
-     * 而在生产上它表现为「货送了、钱没了、日志里只有一条 warn」—— 团长来对账时
-     * 你拿不出任何证据。且这道闸门在他人单上**防不住任何东西**：
-     * 停职后再也不可能产生指向他的新归属单（用户绑的团长停职 ⇒ 下单撞 30026；
-     * 候选池只返回 ACTIVE），它拦掉的只会是「停职前接、停职后才确认」的合法单。
+     * 判据读的是 `ab_order.completed_at`（交付时刻）而不是「现在在职吗」：
+     * 若有人把判据改回 `isLeaderActive(leader.status)`（当下态），本条立刻转红 ——
+     * 而在生产上它表现为「货送了、钱没了、日志里只有一条 warn」，团长来对账时你拿不出证据。
      */
-    const db = suspendedDb([otherOrder()]);
+    const db = makeDb({
+      orders: [orderRow({ ...otherOrder(), completedAt: BEFORE_SUSPEND })],
+      leader: { status: LeaderStatus.SUSPENDED },
+      statusLog: SUSPENDED_ON_1201,
+    });
     const svc = makeCommissionService(db);
 
     const r = await svc.accrueForOrders(
@@ -590,8 +678,8 @@ describe('accrueForOrders · 自购解锁返点', () => {
     expect(r.count).toBe(1);
     expect(r.amountFen).toBeGreaterThan(0);
     expect(r.amountFen).toBe(258); // 精确值：¥25.80 × 10%
-    // ⭐ 停职**不参与**他人单判断
     expect(r.inactiveSelfSkipped).toBe(0);
+    expect(r.inactiveOtherSkipped).toBe(0);
     expect(r.unattributedSkipped).toBe(0);
     expect(r.selfAccrued).toBe(0);
     expect(db.commissions).toHaveLength(1);
@@ -739,6 +827,247 @@ describe('accrueForOrders · 自购解锁返点', () => {
 });
 
 /* ==================================================================== *
+ * A3 · 两个时刻并存：**他人单判「确认收口时刻」，自购判「当下」**
+ *      （2026-12-03 用户拍板 + 二次修正 · 本批核心变更）
+ *
+ * | 分支 | 判据 | 为什么 |
+ * |------|------|--------|
+ * | 他人单 | `isLeaderActiveAt(completed_at)` | 停职前发生的交付照发，停职后产生的不发（更**公**） |
+ * | 自购单 | `isLeaderActive(leader.status)` | 停职者不该继续从自己账号刷 8~12%（更**严**） |
+ *
+ * 方向相反是**刻意**的：自购改按那一刻判 ⇒ 停职前下的自购单停职后照样拿返点 ⇒ 闸门作废。
+ *
+ * 他人单的三态处置：`true` 发 / `false` 拦 / **`null`（无留痕）放行＝旧口径**（翻面 0）。
+ *
+ * 组内每条都只改**一个变量**（收口时刻 / 有无留痕 / 当下态 / 是否自购），
+ * 这样「哪一条红了」就能直接指出是哪个变量判错了。
+ * ==================================================================== */
+
+describe('accrueForOrders · 两个时刻：他人单看那一刻，自购看当下', () => {
+  /** 他人单（归属团长 #6），交付时刻由用例指定 */
+  const otherAt = (completedAt?: Date | null) =>
+    orderRow({ id: 9201, orderNo: 'OTHER-1', userId: 2002, teamLeaderId: 6, completedAt });
+  /** 自购单（`team_leader_id` 恒 NULL——不能跟随自己），交付时刻由用例指定 */
+  const selfAt = (completedAt?: Date | null) =>
+    orderRow({ id: 9101, orderNo: 'SELF-1', userId: 1111, teamLeaderId: null, completedAt });
+
+  const run = (db: Db) =>
+    makeCommissionService(db).accrueForOrders(
+      db.leader as never,
+      db.orders as never,
+      'FLEX_MANUAL',
+      db.manager as never,
+    );
+
+  it('⑮ 他人单 + **停职后才收口** ⇒ 不计佣（inactiveOtherSkipped=1，且事实不刷）', async () => {
+    const db = makeDb({
+      orders: [otherAt(AFTER_SUSPEND)],
+      leader: { status: LeaderStatus.SUSPENDED },
+      statusLog: SUSPENDED_ON_1201,
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(0);
+    expect(r.inactiveOtherSkipped).toBe(1);
+    // ⚠️ 与另外三个计数**互不吞并**：本条不是自购、不是未归属
+    expect(r.inactiveSelfSkipped).toBe(0);
+    expect(r.selfSkipped).toBe(0);
+    expect(r.unattributedSkipped).toBe(0);
+    expect(r.amountFen).toBe(0);
+    expect(db.commissions).toHaveLength(0);
+    // 收口不受影响（货已送到、订单照常 completed），但「服务他人份数」不该被刷
+    expect(db.updates.filter((u) => 'totalOrders' in u.set)).toHaveLength(0);
+  });
+
+  it('⑯ 他人单 + **无任何状态留痕** + 当下停职 ⇒ **放行**（＝旧口径，翻面为 0）', async () => {
+    /**
+     * ⭐ 这条守的是**上线当天不翻面**：
+     * 旧口径他人单**根本不看状态**。若把 `null` 判成拦，一批「已停职 + 名下已交付
+     * 未确认单」的存量单会在上线当天从**发**翻成**不发** —— 那不是零影响，
+     * 是一批老单突然不给钱（而货是真送了：`completed_at` 有值就是收口过）。
+     *
+     * ⚠️ 同时钉住 `noStatusLogPassed`：这是「**放行**」的计数，不是「跳过」。
+     *   读成「拦了 1 单」会得出与实际相反的对账结论。
+     */
+    const db = makeDb({
+      orders: [otherAt(BEFORE_SUSPEND)],
+      leader: { status: LeaderStatus.SUSPENDED },
+      // statusLog 刻意不传 = 本批上线前的存量团长（一行留痕都没有）
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.noStatusLogPassed).toBe(1);
+    expect(r.inactiveOtherSkipped).toBe(0);
+    expect(db.commissions).toHaveLength(1);
+  });
+
+  it('⑯b 收口时刻**早于第一条留痕**（轴里只有停职那一行）⇒ 未知 ⇒ 同样放行，不当成停职', async () => {
+    /**
+     * 这条守的是「三态」的第三态：`null` 既不是 `true` 也不是 `false`。
+     * 若有人把 `null` 当 `false`（看起来更「保守」），「已停职 + 名下老单」就会翻成不发。
+     * 若有人把它当 `true` 而不计数，我们又会**看不见**「写点漏了留痕」这件真事 ——
+     * 故断言 `noStatusLogPassed === 1`，让退化成旧口径这件事**可统计**。
+     */
+    const db = makeDb({
+      orders: [otherAt(BEFORE_SUSPEND)],
+      leader: { status: LeaderStatus.SUSPENDED },
+      // ⚠️ 只有停职那一行，没有更早的在职行 ⇒ 11-30 那次收口「无据可依」
+      statusLog: [
+        { changedAt: new Date('2026-12-01T03:00:00.000+08:00'), toStatus: LeaderStatus.SUSPENDED },
+      ],
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.noStatusLogPassed).toBe(1);
+    expect(r.inactiveOtherSkipped).toBe(0);
+  });
+
+  it('⑰ 他人单 + **无任何状态留痕** + 当下在职 ⇒ 照常计佣（存量零影响）', async () => {
+    const db = makeDb({
+      orders: [otherAt(BEFORE_SUSPEND)],
+      leader: { status: LeaderStatus.ACTIVE },
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.inactiveOtherSkipped).toBe(0);
+    expect(r.amountFen).toBe(258);
+    expect(db.commissions).toHaveLength(1);
+  });
+
+  it('⑱ 停职 → **恢复** → 交付 ⇒ 计佣（多次停/复必须按区间判，不能只看「最近一次停职」）', async () => {
+    const db = makeDb({
+      orders: [otherAt(new Date('2026-12-02T14:00:00.000+08:00'))],
+      leader: { status: LeaderStatus.ACTIVE },
+      statusLog: [
+        ...SUSPENDED_ON_1201,
+        // 12-02 00:00 恢复在职
+        { changedAt: new Date('2026-12-02T00:00:00.000+08:00'), toStatus: LeaderStatus.ACTIVE },
+      ],
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.inactiveOtherSkipped).toBe(0);
+  });
+
+  it('⑲ 自购单 + 当下**已停职**（收口那一刻还在职）⇒ **不计佣**（自购判当下，不判那一刻）', async () => {
+    /**
+     * ⛔ 这条是本批**二次修正**的回归保护，别把期望改回「计佣」：
+     * 自购闸门挡的是「停职者用自己账号给自己刷 8~12% 返点」。
+     * 若按「收口那一刻」判，停职前下的自购单在停职后照样拿返点 ⇒ **闸门直接作废**。
+     * 故自购判**当下**（更严）：他今天已被停职，就不该再从自己账号上拿钱。
+     */
+    const db = makeDb({
+      orders: [selfAt(BEFORE_SUSPEND)],
+      leader: {
+        status: LeaderStatus.SUSPENDED, // 当前状态 —— 自购只看这个
+        selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z'),
+      },
+      statusLog: SUSPENDED_ON_1201,
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(0);
+    expect(r.inactiveSelfSkipped).toBe(1);
+    expect(r.selfAccrued).toBe(0);
+    // ⚠️ 与「他人单被拦」**分开计**：自购是规矩（无需动作），他人单是业务线索
+    expect(r.inactiveOtherSkipped).toBe(0);
+    expect(db.commissions).toHaveLength(0);
+  });
+
+  it('⑳ 自购单 + 当下停职 + 已解锁 ⇒ 不计佣（已解锁不给，① 在 ② 之前）', async () => {
+    const db = makeDb({
+      orders: [selfAt(AFTER_SUSPEND)],
+      leader: {
+        status: LeaderStatus.SUSPENDED,
+        selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z'),
+      },
+      statusLog: SUSPENDED_ON_1201,
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(0);
+    expect(r.inactiveSelfSkipped).toBe(1);
+    // ⚠️ 已解锁也不给（① 在 ② 之前）—— 否则「解锁」会把停职这道门顶开
+    expect(r.selfSkipped).toBe(0);
+    expect(r.selfAccrued).toBe(0);
+    expect(db.commissions).toHaveLength(0);
+  });
+
+  it('⑳b 自购单 + 当下**在职**（收口那一刻在停职区间）⇒ 计佣（证明自购**不读**那一刻）', async () => {
+    /**
+     * 与 ⑲ 成对：唯一的变量是「当下态」。
+     * ⑲ 拦、⑳b 发 ⇒ 说明自购闸门读的是 `leader.status`；
+     * 若有人把它也改成交付时刻判据，⑳b 会转红（那一刻他在停职区间）。
+     */
+    const db = makeDb({
+      orders: [selfAt(AFTER_SUSPEND)],
+      leader: {
+        status: LeaderStatus.ACTIVE,
+        selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z'),
+      },
+      statusLog: SUSPENDED_ON_1201,
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.selfAccrued).toBe(1);
+    expect(r.inactiveSelfSkipped).toBe(0);
+    expect(db.commissions[0]).toMatchObject({ source: 'self_unlocked' });
+  });
+
+  it('㉑ 订单缺 `completed_at`（调用点漏回写）⇒ 判成「无留痕」**且报 error**（不静默）', async () => {
+    /**
+     * 这条钉的是**本批头号坑的探针**：三处计佣调用点都是 `update` QB 直写 SQL 后
+     * 把内存旧实体 push 进 `transitioned`，不回写 `completedAt` 的话判据拿到 `undefined`
+     * ⇒ 返回 `null` ⇒ 他人单**按旧口径放行**（多发），且不报错。
+     * 探针只有一条 `logger.error`，故这里必须断言它**真的喊了**：
+     * 探针字符串「缺确认收口时刻」从产物里 grep 出来，不是凭印象手打。
+     */
+    const errSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const db = makeDb({
+      orders: [otherAt(null)],
+      leader: { status: LeaderStatus.SUSPENDED }, // 当下停职 —— 若判成 null 也会放行
+      statusLog: SUSPENDED_ON_1201,
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.noStatusLogPassed).toBe(1);
+    const shouted = errSpy.mock.calls.some((c) => String(c[0]).includes('缺确认收口时刻'));
+    expect(shouted).toBe(true);
+  });
+
+  it('㉑b 自购单缺 `completed_at` ⇒ 不影响自购判据（自购只读当下态）', async () => {
+    const db = makeDb({
+      orders: [selfAt(null)],
+      leader: {
+        status: LeaderStatus.ACTIVE,
+        selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z'),
+      },
+      statusLog: SUSPENDED_ON_1201,
+    });
+
+    const r = await run(db);
+
+    expect(r.count).toBe(1);
+    expect(r.selfAccrued).toBe(1);
+  });
+});
+
+/* ==================================================================== *
  * A4 · 晋级月单不含自购返点（用例 9）
  * ==================================================================== */
 
@@ -854,6 +1183,86 @@ describe('autoConfirmByDate · 自购孤儿单兜底也要计佣（否则「谁�
     const snap = db.audit[0].snapshot as Record<string, unknown>;
     expect(String(snap.reason)).toContain('无归属团长');
     expect(String(snap.reason)).toContain('收口但不计佣');
+  });
+
+  it('⑫c 兜底收口必须**回写 completed_at**：收口那一刻明确停职、当下已恢复 ⇒ **拦**', async () => {
+    /**
+     * ⭐⭐ **这条钉的是本批头号坑**（`order.service.ts` 的 `stampCompletedAt`）
+     *
+     * `autoConfirmByDate` 用 `update` QB 直写 SQL 把订单推进为 `completed`，
+     * 然后把**内存旧实体**交给 `accrueForOrders`。不回写 `o.completedAt` 的话，
+     * 判据拿到 `undefined` ⇒ 返回 `null`（无留痕）⇒ 他人单**按旧口径放行**。
+     *
+     * ⚠️ 造样本的手法很讲究（改对案时刻之后重建过一次）：
+     *   · 留痕：11-01 在职、**一小时前停职**（此后没有恢复行 —— 存量/漏写的真实形状）；
+     *   · `leader.status = ACTIVE`（数据库里恢复过，但恢复那一行漏写了）。
+     * 于是两条路结论**相反**：有回写 ⇒ 那一刻**明确停职** ⇒ 拦；无回写 ⇒ 无留痕 ⇒ 放行。
+     * 删掉 `stampCompletedAt(o, at)` 那行，本条立刻转红（其余用例仍全绿）。
+     *
+     * ⛔ 别用「留痕时刻放在明天」那种造法：那种样本下「那一刻在职」与「无留痕放行」
+     *    结论恰好一样，漏回写照样全绿 —— 用例看起来在守头号坑，实际什么也没守。
+     */
+    const db = makeDb({
+      orders: [
+        orderRow({
+          id: 9304,
+          orderNo: 'OWN-IN-SUSPEND-WINDOW',
+          userId: 2002,
+          teamLeaderId: 6,
+          status: OrderStatus.CUT_OFF,
+        }),
+      ],
+      leader: { status: LeaderStatus.ACTIVE },
+      statusLog: [
+        { changedAt: new Date('2026-11-01T00:00:00.000+08:00'), toStatus: LeaderStatus.ACTIVE },
+        // ⚠️ 用**相对当前时刻**造，保证「本次收口」落在停职区间内，不依赖测试跑在哪一天
+        { changedAt: new Date(Date.now() - 3_600_000), toStatus: LeaderStatus.SUSPENDED },
+      ],
+    });
+    const { svc } = makeOrderService(db, [db.leader]);
+
+    const r = await svc.autoConfirmByDate(PAST);
+
+    // 收口照常（货已送到，事实照记）
+    expect(db.orders[0].status).toBe(OrderStatus.COMPLETED);
+    expect(r.confirmedCount).toBe(1);
+    // 钱：那一刻明确停职 ⇒ **不发**（漏回写会因「无留痕」被放行成 258）
+    expect(r.commissionFen).toBe(0);
+    expect(db.commissions).toHaveLength(0);
+    expect(db.leader.totalOrders).toBe(0);
+  });
+
+  it('⑫d **自购孤儿单分支**也必须回写 `completed_at`（从入参侧钉住第三处调用点）', async () => {
+    /**
+     * ## 为什么这条只能从**入参侧**断言
+     * 孤儿分支只对 `status = ACTIVE` 的团长计佣（`leaderRepo.find` 的 where 就带 ACTIVE）。
+     * 也就是说「计佣当下他一定在职」⇒ 判据即使拿到 `undefined` 退回当下态，
+     * 结论也**恰好一样**（都放行）—— 行为上观测不到差别。
+     *
+     * 但差别真实存在：他可能是「停职 → 恢复」的人，那笔自购单若交付在**停职窗口内**，
+     * 正确判据要拦，而退回当下态会放行。故这里直接看 `accrueForOrders` 收到的实体：
+     * 删掉孤儿分支那行 `stampCompletedAt(o, at)`，本条立刻转红。
+     */
+    const db = makeDb({
+      orders: [
+        orderRow({
+          id: 9305,
+          orderNo: 'ORPHAN-SELF-WRITEBACK',
+          userId: 1111,
+          teamLeaderId: null,
+          status: OrderStatus.CUT_OFF,
+        }),
+      ],
+      leader: { selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z') },
+    });
+    const { svc, commission } = makeOrderService(db, [db.leader]);
+    const spy = jest.spyOn(commission, 'accrueForOrders');
+
+    await svc.autoConfirmByDate(PAST);
+
+    expect(spy).toHaveBeenCalled();
+    const passedOrders = spy.mock.calls.at(-1)?.[1] as unknown as Array<{ completedAt?: Date }>;
+    expect(passedOrders[0].completedAt).toBeInstanceOf(Date);
   });
 
   it('⑫b 自购孤儿单但**未解锁** ⇒ 收口不计佣（兜底不绕过解锁门槛）', async () => {

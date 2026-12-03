@@ -51,6 +51,17 @@ import { OrderStatus } from '@abox/shared-types';
  *   · `pending_pay` —— 钱没付，不构成交付；
  *   · `completed` / `cancelled` / `refunded` —— 终态，重复确认无意义且会重复计佣；
  *   · `refund_applying` / `refunding` —— 退款流程中的单不该被确认成交付。
+ *
+ * ## ⚠️ 这张集合决定了 `completed_at` 是「**确认收口时刻**」，不是「物理送达时刻」
+ *
+ * 计佣判据（`isLeaderActiveAt`）拿 `ab_order.completed_at` 判「那一刻团长在不在职」。
+ * 它不是送达时间：团长手动确认时是**点按钮那一刻**，14:00 兜底时是**兜底那一刻**
+ * ——本集合含 `paid` / `cut_off` / `cooked` / `delivering`，任何一步都能被直接确认，
+ * 与真实送达可差数小时。
+ * **取它恰恰是对的**：`completed_at` **恒晚于**物理送达（不可能先确认后送到）⇒
+ * 判据只会偏保守（判成「已停职」⇒ 少发），不会把「停职后才送到的货」错判成停职前而多发。
+ * 少发可补、多发收不回。⛔ 不要为了「更准」改成 `delivered` 时刻或另建字段：
+ * 那会让判据可能偏到「错发」那一侧。
  */
 export const CONFIRMABLE_FROM_STATUSES: OrderStatus[] = [
   OrderStatus.PAID,

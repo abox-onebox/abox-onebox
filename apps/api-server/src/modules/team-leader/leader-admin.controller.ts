@@ -87,8 +87,15 @@ export class LeaderAdminController {
       '确认后现任被**停职**（保留历史佣金/推荐关系），不是删除。' +
       '⚠️ 本接口日志的 targetId = 被任命用户 id（请求体里没有团长 id）。',
   })
-  appoint(@Body() dto: AppointLeaderDto) {
-    return this.leaderAdmin.appoint(dto);
+  appoint(@Body() dto: AppointLeaderDto, @CurrentAdmin('sub') adminId?: number) {
+    /**
+     * ⭐ `adminId` 只喂**状态留痕**（`ab_leader_status_log.operator_admin_id`，2026-12-03）：
+     * 判据（佣金按确认收口时刻卡）不需要它，但「谁在什么时候把他停了」需要 ——
+     * 出事时第一个要回答的问题就是这个。取 `sub` 与 `@OperationLog` 写
+     * `ab_operation_log.admin_user_id` **同源**（`operation-log.interceptor.ts`），
+     * 两处不会各说一套。
+     */
+    return this.leaderAdmin.appoint(dto, adminId ?? null);
   }
 
   // ------------------------------------------------------------ D21 常规变更
@@ -121,7 +128,12 @@ export class LeaderAdminController {
       'sign_agreement 写 agreed_at/agree_version；note 仅留痕。' +
       '对已处于目标态的档案重复操作 → 20013（不是幂等成功）。',
   })
-  audit(@Param() p: LeaderIdParamDto, @Body() dto: AuditLeaderDto) {
-    return this.leaderAdmin.audit(p.id, dto);
+  audit(
+    @Param() p: LeaderIdParamDto,
+    @Body() dto: AuditLeaderDto,
+    @CurrentAdmin('sub') adminId?: number,
+  ) {
+    /** 同 D20：`adminId` 只喂状态留痕的 `operator_admin_id`（与 `@OperationLog` 同源取 `sub`） */
+    return this.leaderAdmin.audit(p.id, dto, adminId ?? null);
   }
 }

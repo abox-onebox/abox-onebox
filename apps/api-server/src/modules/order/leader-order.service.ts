@@ -7,8 +7,9 @@ import { DELIVERY_STATUS_LABEL, ORDER_STATUS_VIEW, OrderStatus } from '@abox/sha
 import { maskPhone } from '../../common/utils/crypto';
 import { toFen } from '../../common/utils/money';
 import { applyLeaderOrderScope, LEADER_ORDER_ALIAS } from '../../common/utils/order-scope';
+import { stampCompletedAt } from '../../common/utils/order-transition';
 import { normalizePage, paginate } from '../../common/utils/response';
-import { todayBj } from '../../common/utils/time';
+import { now as nowTime, todayBj } from '../../common/utils/time';
 import { TeamLeader } from '../../database/entities/leader.entity';
 import { DeliveryRecord, Order } from '../../database/entities/order.entity';
 import { OperationLog } from '../../database/entities/system.entity';
@@ -333,7 +334,14 @@ export class LeaderOrderService {
       };
     }
 
-    const now = new Date();
+    /**
+     * 本次收口的业务时刻 —— **与 `order.service.ts` 同一个时钟源**（`nowTime()`）
+     *
+     * ⚠️ 原先是裸 `new Date()`。生产 `SHIFT_MS=0` 时两者等价，但 e2e 注入态下
+     *    会差一个平移量：判据按 `completed_at` 判「那一刻在不在职」，
+     *    时钟源不一致会让「同一批单时间戳不一致」这类问题**查不出来**，验收假绿。
+     */
+    const now = nowTime();
     const { confirmed, accrued } = await this.dataSource.transaction(async (m) => {
       /**
        * ⭐ 逐单条件更新（防并发重复确认 + 拿到「哪几行归我」）
@@ -351,7 +359,20 @@ export class LeaderOrderService {
           .andWhere('status IN (:...st)', { st: CONFIRMABLE_FROM_STATUSES })
           .execute();
         if ((upd.affected ?? 0) === 0) continue; // 已被别处推进 / 已转退款 → 不计佣
-        transitioned.push(o);
+        /**
+         * ⛔ **必须回写 `completedAt`**（本批头号坑），**但 `o.status` 一个字都不写**
+         *
+         * 上面那条 `update` QB 是**直发 SQL**，不会回填 `o`：`o.completedAt` 还是旧值/
+         * `undefined`。而佣金判据按**确认收口时刻**（`completed_at`）判「那一刻团长在不在职」
+         * ——不回写的话判据拿到 `undefined` ⇒ 退化为「无留痕」⇒ 他人单按旧口径放行**多发**，
+         * 且不报错、日志也照写。
+         *
+         * 本文件不写 `ab_operation_log` 的订单级审计行（无 `fromStatus` 消费者），
+         * 但**形状照样只回写 `completedAt`**：三处调用点共用同一个函数，
+         * 若这里多写一个 `o.status`，下一处照抄就会污染审计（见 `order.service.ts` 两处）。
+         * 形状收在 `stampCompletedAt`（唯一实现），三处调用点共用。
+         */
+        transitioned.push(stampCompletedAt(o, now));
       }
 
       if (transitioned.length !== orders.length) {

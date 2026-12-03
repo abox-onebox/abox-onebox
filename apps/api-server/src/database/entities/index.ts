@@ -1,5 +1,5 @@
 /**
- * 实体统一出口（38 张表）
+ * 实体统一出口（39 张表）
  *
  * 依据：《数据库 ER 设计 v2.1》+《表结构评审意见 v1.0》（P0-1 ~ P0-6、P1-4、P2-1、P2-5、P2-6）
  *   + 2026-09-15 增补：`ab_withdraw` 提现申请单（M2 · 数据层缺口补齐）
@@ -8,8 +8,9 @@
  *   + 2026-10-26 增补：`ab_sales_pause` 全局停售区间（W1 · 刻意不走 `ab_config`：其 60s 缓存会让停售不立刻生效）
  *   + 2026-10-29 增补：`ab_delivery_proof` 配送送达凭证（Q3 · 挂配送单而非订单 · 只增表）
  *   + 2026-11-04 增补：`ab_ai_insight` AI 产出留档（15 个 AI 节点的结论从「生成即消失」变为可回看 · 只增表）
+ *   + 2026-12-03 增补：`ab_leader_status_log` 团长在职/停职区间留痕（佣金按**确认收口时刻**卡的唯一判据来源 · append-only · 只增表）
  *
- * 用户与角色域（4）：User / TeamLeader / Building / LeaderInvite
+ * 用户与角色域（5）：User / TeamLeader / LeaderInvite / LeaderStatusLog（2026-12-03 新增） / Building
  * 楼群域（1）：BuildingGroup
  * 商家域（2）：Supplier / Item
  * 套餐域（3）：SetMeal / SetMealItem / MealAssignment
@@ -17,9 +18,9 @@
  * 订单与支付域（6）：Order / PaymentLog / Refund / DeliveryRecord / DeliveryProof（Q3 新增） / ItemRating（P1-U2 新增）
  * 财务域（6）：Commission / SupplierShare / Balance / BalanceLog / DistributionCenter / Withdraw
  * 券域（2）：CouponDef / UserCoupon（独立券系统 · 2026-10-23）
- * 系统域（10）：AdminUser / OperationLog / SysConfig / Message / MessageTemplate / OperationRequest（阶段3 新增） / OpBlocklist / PageTrack（U15 新增） / SalesPause（W1 新增）
+ * 系统域（12）：AdminUser / OperationLog / SysConfig / Message / MessageTemplate / OperationRequest（阶段3 新增） / OpBlocklist / PageTrack（U15 新增） / SalesPause（W1 新增） / AiInsight（2026-11-04 新增） / ExportTask / WecomBinding
  *
- * ⚠️ 合计以 `ALL_ENTITIES` 为准（当前 38 张）—— `schema:parity` 是权威对账器，
+ * ⚠️ 合计以 `ALL_ENTITIES` 为准（当前 39 张）—— `schema:parity` 是权威对账器，
  *    上面分类注释只是人读的索引，别拿它当计数真源。
  */
 export * from './user.entity';
@@ -36,7 +37,7 @@ export * from './ai-insight.entity';
 export * from './export-task.entity';
 
 import { User } from './user.entity';
-import { TeamLeader, LeaderInvite } from './leader.entity';
+import { TeamLeader, LeaderInvite, LeaderStatusLog } from './leader.entity';
 import { Building, BuildingGroup } from './building.entity';
 import { Supplier, Item, SupplierItemDaily, SupplierItemCenterDaily } from './supplier.entity';
 import { SetMeal, SetMealItem, MealAssignment } from './meal.entity';
@@ -90,6 +91,7 @@ export const ALL_ENTITIES = [
   TeamLeader,
   Building,
   LeaderInvite,
+  LeaderStatusLog,
   BuildingGroup,
   Supplier,
   Item,

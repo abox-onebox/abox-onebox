@@ -63,11 +63,23 @@ function makeOrder(over: Record<string, unknown> = {}): never {
  * **订单收口**（`update ab_order set status`）。describe ② 要区分这两种用途，
  * 故把每次 `set` 的入参记在 `updates` 里供断言，不要只看有没有被调用过。
  */
-function makeManager() {
+function makeManager(seedStatusLog: Array<{ changedAt: Date; toStatus: number }> = []) {
   const saved: Array<Record<string, unknown>> = [];
   const updates: Array<Record<string, unknown>> = [];
   const manager = {
     findOne: jest.fn(async () => null), // 幂等查：一律当「尚未计佣」
+    /**
+     * ⭐ 2026-12-03：计佣判据改为「按**交付时刻**判在职」后，`accrueForOrders` 会先读
+     * 状态轴（`loadLeaderStatusTimeline` → `manager.find`）。不实现它会直接抛
+     * `manager.find is not a function`（响亮失败，不会静默退回）。
+     * 默认空轴 = 无留痕 ⇒ 判据退回当下在职态。
+     */
+    find: jest.fn(async () =>
+      seedStatusLog
+        .slice()
+        .sort((a, b) => a.changedAt.getTime() - b.changedAt.getTime())
+        .map((r) => ({ ...r })),
+    ),
     create: jest.fn((_cls: unknown, v: Record<string, unknown>) => v),
     save: jest.fn(async (e: Record<string, unknown>) => {
       saved.push(e);
@@ -110,6 +122,8 @@ beforeAll(() => {
   jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
   jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+  // 「订单缺 completed_at」的探针会打 error（本文件多数 fixture 不造交付时刻，属噪声）
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
 });
 
 /* ==================================================================== *
@@ -311,5 +325,45 @@ describe('L9 confirmPickup · 孤儿单照常收口但不计佣', () => {
     // 但只有归属单产生佣金
     expect(r.commissionFen).toBe(258);
     expect(saved.map((x) => x.orderNo)).toEqual(['OWN']);
+  });
+
+  it('⭐ L9 一键分发必须**回写 completed_at**：那一刻明确停职 ⇒ **不发**（漏回写会放行成多发）', async () => {
+    /**
+     * ⭐⭐ **这条钉的是本批头号坑**（`leader-order.service.ts` 的 `stampCompletedAt`）
+     *
+     * `confirmPickup` 用 `update` QB 直写 SQL 把订单推进为 `completed`，随后把
+     * **内存旧实体**交给自己调的 `accrueForOrders`。不回写 `o.completedAt` 的话，
+     * 判据拿到 `undefined` ⇒ 返回 `null`（无留痕）⇒ 他人单**按旧口径放行** ⇒
+     * **多发**一笔佣金，且不报错。删除 `stampCompletedAt(o, now)` 那行，本条立刻转红。
+     *
+     * ⚠️ 样本形状（二次修正后重建，别改回去）：留痕 11-01 在职 + **一小时前停职**，
+     *    而 `leader.status = ACTIVE`（数据库恢复过、恢复那一行漏写 —— 存量真实形状）。
+     *    两条路结论相反：有回写 ⇒ 那一刻明确停职 ⇒ 拦；无回写 ⇒ 无留痕 ⇒ 放行。
+     * ⛔ 不要把停职时刻放到「明天」：那种样本下「那一刻在职」与「无留痕放行」同结论，
+     *    漏回写照样全绿 —— 用例看着守头号坑，实际什么都没守（本文件踩过）。
+     */
+    const restoredLeader = {
+      ...(LEADER as unknown as Record<string, unknown>),
+      status: LeaderStatus.ACTIVE,
+    } as never;
+    const { manager, saved, updates } = makeManager([
+      // 先有一行「在职」（真实链路由 D20 任命 / L17 申请写入），后面那行停职**没有恢复行**
+      { changedAt: new Date('2026-11-01T00:00:00.000+08:00'), toStatus: LeaderStatus.ACTIVE },
+      // 相对当前时刻造：保证「本次收口」落在停职区间内，不依赖测试跑在哪一天
+      { changedAt: new Date(Date.now() - 3_600_000), toStatus: LeaderStatus.SUSPENDED },
+    ]);
+    const { svc } = makeLeaderOrderService([makeOrder({ teamLeaderId: 6 })], {
+      manager,
+      saved,
+      updates,
+    });
+
+    const r = await svc.confirmPickup(restoredLeader, {} as never);
+
+    // 收口照常（货已送到），但钱不发
+    expect(updates.filter((u) => u.status === OrderStatus.COMPLETED)).toHaveLength(1);
+    expect(r.confirmedCount).toBe(1);
+    expect(r.commissionFen).toBe(0);
+    expect(saved).toHaveLength(0);
   });
 });

@@ -75,6 +75,13 @@ function makeManager() {
   const qbExecute = jest.fn(async () => ({ affected: 1 }));
   const manager = {
     findOne: jest.fn(async () => null), // 幂等查：一律当「尚未计佣」
+    /**
+     * ⭐ 2026-12-03：`accrueForOrders` 新增「按**交付时刻**判在职」后要读状态轴
+     * （`loadLeaderStatusTimeline` → `manager.find`）。本文件测的是自购/归属判据，
+     * 与状态留痕无关 ⇒ 一律返回空轴 ⇒ 判据退回**当下**在职态（fixture 是 ACTIVE）。
+     * ⚠️ 不实现它会直接抛 `manager.find is not a function`，而不是「静默退回」。
+     */
+    find: jest.fn(async () => []),
     create: jest.fn((_cls: unknown, v: Record<string, unknown>) => v),
     save: jest.fn(async (e: Record<string, unknown>) => {
       saved.push(e);
@@ -114,6 +121,8 @@ describe('accrueForOrders · 团长自购不计佣', () => {
   beforeAll(() => {
     // 自购跳过会打一条 log，测试里不需要噪音
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    // 「订单缺 completed_at」的探针会打 error（fixture 不造交付时刻，属噪声）
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
   });
 
   beforeEach(() => {
