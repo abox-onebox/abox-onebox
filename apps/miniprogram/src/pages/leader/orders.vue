@@ -3,20 +3,17 @@
     <!-- ⭐ 版式基准 = prototype/index.html renderP13（v4.10.0）：
          金棕汇总卡（三指标 + 异常醒目入口）→ 成员订单行式列表 → 点击发起退款 -->
 
-    <!-- ① 汇总卡 -->
+    <!-- ① 汇总卡（⭐ 2026-12-03 起**跟随所选交付日**，此前恒显示今天） -->
     <view class="hero">
+      <view class="hero__hd">
+        <text class="hero__hd-title">{{ heroTitle }}</text>
+        <text class="hero__hd-sub">{{ formatMealDate(mealDate) }}</text>
+      </view>
+
       <view class="hero__stats">
-        <view class="hero__stat">
-          <text class="hero__value">{{ summary.quantity }}</text>
-          <text class="hero__unit">总件数</text>
-        </view>
-        <view class="hero__stat">
-          <text class="hero__value">{{ fenToYuanText(summary.amountFen) }}</text>
-          <text class="hero__unit">总金额</text>
-        </view>
-        <view class="hero__stat">
-          <text class="hero__value">{{ fenToYuanText(summary.commissionFen) }}</text>
-          <text class="hero__unit">佣金 {{ ratePercent }}%</text>
+        <view v-for="s in heroStats" :key="s.unit" class="hero__stat">
+          <text class="hero__value">{{ s.value }}</text>
+          <text class="hero__unit">{{ s.unit }}</text>
         </view>
       </view>
 
@@ -42,44 +39,70 @@
       </view>
     </view>
 
-    <!-- 交付日期切换（⭐ 2026-11-29）
+    <!-- 交付日切换（⭐ 2026-11-29 语义 · 2026-12-03 改版式）
          用户「今天下单」买的是「明天送达」的餐。此前本页固定查今天，
-         于是新进来的单永远不在这页出现 —— 团长以为没单，实际是看错了日子。 -->
-    <view class="datebar">
-      <view class="datebar__item" :class="{ 'is-active': dayOffset === 0 }" @tap="switchDay(0)">
-        <text class="datebar__label">今天送达</text>
-      </view>
-      <view class="datebar__item" :class="{ 'is-active': dayOffset === 1 }" @tap="switchDay(1)">
-        <text class="datebar__label">明天送达</text>
+         于是新进来的单永远不在这页出现 —— 团长以为没单，实际是看错了日子。
+
+         ⭐ 版式：**整宽两等分的日卡**，不是胶囊。理由有三条：
+         ① 日期决定整页数据（换一个日期 = 换一批单），状态只是在当前这天里再筛，
+            两者本来不同级；此前都做成描边胶囊，六枚状态还横向溢出，眼睛分不出主次。
+         ② 切换前就要能看到两天的单量 —— 此前必须先点开才知道那天有没有单，
+            团长常先看到空列表再意识到点错了日子。单量取 L1 `workbench`
+            （`today.orderCount` / `tomorrow.orderedOrders`），**零额外请求**。
+         ③ 原来的 `.datebar` 自己又加了一遍左右内边距（`.page` 已有一份），
+            导致这一条比下面的卡片左右各窄 40rpx —— 顺手修掉。 -->
+    <view class="daycard">
+      <view
+        v-for="d in dayTabs"
+        :key="d.offset"
+        class="daycard__seg"
+        :class="{ 'is-active': dayOffset === d.offset }"
+        @tap="switchDay(d.offset)"
+      >
+        <view class="daycard__top">
+          <text class="daycard__label">{{ d.label }}</text>
+          <text class="daycard__date">{{ formatMealDateShort(d.date) }}</text>
+        </view>
+        <text class="daycard__count">{{ d.count }}</text>
       </view>
     </view>
 
-    <!-- 筛选（原型无此条，保留为可用性优化：本楼订单可到 40+ 单） -->
-    <scroll-view class="tabs" scroll-x :show-scrollbar="false">
-      <view class="tabs__inner">
-        <view
-          v-for="tab in tabs"
-          :key="tab.value"
-          class="tabs__item"
-          :class="{ 'is-active': tab.value === activeStatus }"
-          @tap="switchStatus(tab.value)"
-        >
-          <text class="tabs__label">{{ tab.label }}</text>
+    <!-- 状态筛选：**下划线标签**（不是胶囊）。胶囊是「多选标签」的语汇，
+         用来表达二级筛选会跟上面的日卡抢分量。 -->
+    <view class="filters">
+      <scroll-view class="filters__tabs" scroll-x :show-scrollbar="false">
+        <view class="filters__inner">
+          <view
+            v-for="tab in tabs"
+            :key="tab.value"
+            class="filters__tab"
+            :class="{ 'is-active': tab.value === activeStatus }"
+            @tap="switchStatus(tab.value)"
+          >
+            <text class="filters__tab-label">{{ tab.label }}</text>
+          </view>
         </view>
-      </view>
-    </scroll-view>
+      </scroll-view>
 
-    <view class="search">
+      <view class="filters__search" hover-class="filters__search--hover" @tap="openSearch">
+        <text class="abi abi-16 filters__search-icon">{{ I.search }}</text>
+      </view>
+    </view>
+
+    <!-- 搜索：点图标才展开，不再常驻占一行 -->
+    <view v-if="searchOpen" class="searchrow">
       <input
         v-model="keyword"
-        class="search__input"
+        class="searchrow__input"
         type="text"
         placeholder="搜索订单号"
-        placeholder-class="search__ph"
+        placeholder-class="searchrow__ph"
         confirm-type="search"
-        @confirm="reload"
+        :focus="searchOpen"
+        @confirm="applySearch"
       />
-      <text class="search__btn" @tap="reload">搜索</text>
+      <text class="searchrow__btn" @tap="applySearch">搜索</text>
+      <text class="searchrow__cancel" @tap="closeSearch">取消</text>
     </view>
 
     <!-- ② 成员订单 -->
@@ -195,7 +218,13 @@ import {
 import type { LeaderOrderItem } from '@/api/leader-order';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { PAGE_SIZE } from '@/constants';
-import { displayOr, fenToYuanText, formatMealDate, uuid } from '@/utils/format';
+import {
+  displayOr,
+  fenToYuanText,
+  formatMealDate,
+  formatMealDateShort,
+  uuid,
+} from '@/utils/format';
 import { buildUrl, navigateTo } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 
@@ -242,8 +271,15 @@ const mealDate = ref(bjDateStr(1));
 const abnormalCount = ref(0);
 const abnormalQuantity = ref(0);
 
-/** 汇总卡三指标（L1 今日战报；未取到时显示 0 而非估算） */
+/**
+ * 汇总卡三指标（L1）
+ *
+ * ⚠️ `summaryReady` 是必需的，不是装饰：此前 L1 请求失败时**静默保持 0**，
+ *    卡上就显示「0 份 / ¥0.00 / 佣金 --」，与「今天真的一单都没有」长得一模一样。
+ *    现在失败时三格显示 `--`，把「没拿到数」与「确实是 0」分开。
+ */
 const summary = ref({
+  orderCount: 0,
   quantity: 0,
   amountFen: 0,
   commissionFen: 0,
@@ -251,17 +287,92 @@ const summary = ref({
   completedQuantity: 0,
   rate: 0,
 });
+const summaryReady = ref(false);
+
+/**
+ * 明日进度（L1 `tomorrow`）—— 日卡「明天 N 单」与明日汇总卡的唯一数据源
+ *
+ * ⭐ 为什么复用 L1 而不是按日期再请求一次 L4：`workbench` 本来就同时算了
+ *    today / tomorrow 两天（`workbench.service.ts` 里是同一个 `Promise.all`），
+ *    端上不必为一个「切换前先看单量」多打一次 RTT。
+ */
+const wbTomorrow = ref({
+  orderedCount: 0,
+  orderedOrders: 0,
+  unitPriceFen: 0,
+});
 
 const ratePercent = computed(() =>
   summary.value.rate ? (summary.value.rate * 100).toFixed(0) : '--',
 );
 
+/** 汇总卡标题：卡上数字属于哪一天，必须写在卡上 —— 否则「25 份」到底是今天还是明天全靠猜 */
+const heroTitle = computed(() => (dayOffset.value === 1 ? '明日预订中' : '今日战报'));
+
+/**
+ * 汇总卡三格
+ *
+ * ⚠️ 两天口径**不同源**，不能套同一组指标：
+ *   · 今天已交付 ⇒ 份数 / 金额 / 佣金（真实结算值）
+ *   · 明天还没发生 ⇒ 订单数 / 份数 / 预估金额。**不显示佣金** ——
+ *     佣金的基数是「已确认交付的份数」，明天的单一份都没交付，
+ *     这时候给一个佣金数字就是在许诺还没发生的事。
+ */
+const heroStats = computed<{ value: string; unit: string }[]>(() => {
+  const today = dayOffset.value !== 1;
+  const units = today
+    ? ['总份数', '总金额', `佣金 ${ratePercent.value}%`]
+    : ['订单数', '总份数', '预估金额'];
+  if (!summaryReady.value) return units.map((unit) => ({ value: '--', unit }));
+
+  if (!today) {
+    const t = wbTomorrow.value;
+    return [
+      { value: String(t.orderedOrders), unit: units[0] },
+      { value: String(t.orderedCount), unit: units[1] },
+      // 预估金额 = 份数 × 当前单价（明日尚未结算，故标「预估」）
+      { value: fenToYuanText(t.orderedCount * t.unitPriceFen), unit: units[2] },
+    ];
+  }
+
+  const s = summary.value;
+  return [
+    { value: String(s.quantity), unit: units[0] },
+    { value: fenToYuanText(s.amountFen), unit: units[1] },
+    { value: fenToYuanText(s.commissionFen), unit: units[2] },
+  ];
+});
+
 /** 汇总卡页脚：如实说明佣金基数（原型「1 单退款已跳过，佣金按实发 45 份结算」） */
 const summaryFoot = computed(() => {
+  if (!summaryReady.value) return '（数据暂不可用，稍后下拉重试）';
+  if (dayOffset.value === 1) return '（明日尚未结算，佣金待交付后按实发份数计算）';
   const s = summary.value;
   const skip = s.refundCount > 0 ? `${s.refundCount} 单退款已跳过，` : '';
   return `（${skip}佣金按实发 ${s.completedQuantity} 份结算）`;
 });
+
+/**
+ * 日卡两段（今天 / 明天）
+ *
+ * 单量取 L1，拿不到时显示 `-- 单` —— **不显示 0**：
+ * 「这天 0 单」和「数没取到」对团长的意义完全不同，前者可以放心不去送，
+ * 后者得先确认一下。
+ */
+const dayTabs = computed(() => [
+  {
+    offset: 0,
+    label: '今天',
+    date: bjDateStr(0),
+    count: summaryReady.value ? `${summary.value.orderCount} 单` : '-- 单',
+  },
+  {
+    offset: 1,
+    label: '明天',
+    date: bjDateStr(1),
+    count: summaryReady.value ? `${wbTomorrow.value.orderedOrders} 单` : '-- 单',
+  },
+]);
 
 async function fetchPage(target: number): Promise<void> {
   const res = await run(() =>
@@ -297,11 +408,19 @@ async function loadAbnormal(): Promise<void> {
   }
 }
 
-/** 汇总卡：辅信息，失败只影响那张卡，不挡列表 */
+/**
+ * 汇总卡：辅信息，失败只影响那张卡，不挡列表
+ *
+ * ⚠️ 一次 L1 就带回**两天**的数据（`today` + `tomorrow`），所以切日期时
+ *    不需要重拉 —— 也就不会出现「卡上是另一天的数」这种跨天气径。
+ *    失败时**保留上一次的值**；若从未取到过，`summaryReady` 仍是 `false`，
+ *    卡上显示 `--` 而不是 0。
+ */
 async function loadSummary(): Promise<void> {
   try {
     const res = await run(() => fetchWorkbench());
     summary.value = {
+      orderCount: res.today.orderCount,
       quantity: res.today.quantity,
       amountFen: res.today.amountFen,
       commissionFen: res.today.commissionFen,
@@ -309,8 +428,14 @@ async function loadSummary(): Promise<void> {
       completedQuantity: res.today.completedQuantity,
       rate: res.today.rate,
     };
+    wbTomorrow.value = {
+      orderedCount: res.tomorrow.orderedCount,
+      orderedOrders: res.tomorrow.orderedOrders,
+      unitPriceFen: res.tomorrow.unitPriceFen,
+    };
+    summaryReady.value = true;
   } catch {
-    // 保留默认 0 值
+    // 保留上一次的值（若有）；`summaryReady` 不动
   }
 }
 
@@ -370,6 +495,30 @@ function switchStatus(value: string): void {
   if (value === activeStatus.value) return;
   activeStatus.value = value;
   list.value = [];
+  void reload();
+}
+
+/**
+ * 搜索（⭐ 2026-12-03 由「常驻整行」改为「点图标展开」）
+ *
+ * 常驻搜索框在本页其实很少用（团长多数时候直接翻列表），却一直占着一整行，
+ * 把列表往下压 —— 首屏少看一单。收成图标后，需要时才展开。
+ */
+const searchOpen = ref(false);
+
+function openSearch(): void {
+  searchOpen.value = true;
+}
+
+function applySearch(): void {
+  void reload();
+}
+
+function closeSearch(): void {
+  searchOpen.value = false;
+  // 有词才需要重拉；否则关掉面板时多打一次请求
+  if (!keyword.value) return;
+  keyword.value = '';
   void reload();
 }
 
@@ -480,6 +629,24 @@ onShow(() => {
   color: #ffffff;
   box-shadow: 0 10rpx 26rpx rgba(110, 84, 53, 0.2);
 
+  &__hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: $space-2;
+  }
+
+  &__hd-title {
+    font-size: $fs-caption;
+    font-weight: bold;
+    letter-spacing: 1rpx;
+  }
+
+  &__hd-sub {
+    font-size: $fs-micro;
+    opacity: 0.82;
+  }
+
   &__stats {
     display: flex;
     align-items: center;
@@ -557,68 +724,128 @@ onShow(() => {
 }
 
 // ---- 筛选 / 搜索 ----
-/* 交付日期切换：与下方状态筛选同款 pill，避免两排筛选长得不一样 */
-.datebar {
+/* 日卡：整宽两等分。
+   日期是「换一批数据」，与下方「在当前这天里再筛」不是同一级 ——
+   故用一个有分量的容器承载，而不是两枚小胶囊。
+   ⚠️ 这一段**不加左右内边距**：`.page` 已经有 `0 $space-4`，
+   此前 `.datebar` 又加了一遍，导致日期条比卡片左右各窄 40rpx。 */
+.daycard {
   display: flex;
-  align-items: center;
-  gap: $space-2;
-  padding: $space-3 $space-4 0;
+  gap: 1px;
+  margin-top: $space-3;
+  background: $c-border;
+  border: 1px solid $c-border;
+  border-radius: $radius-lg;
+  overflow: hidden;
+  box-sizing: border-box;
 
-  &__item {
+  &__seg {
+    flex: 1;
+    min-width: 0;
     padding: $space-2 $space-3;
-    border: 1px solid $c-border;
-    border-radius: $radius-pill;
+    background: $c-surface;
+  }
 
-    &.is-active {
-      background: $c-text;
-      border-color: $c-text;
-    }
+  &__seg.is-active {
+    background: $c-text;
+  }
+
+  &__top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
   }
 
   &__label {
+    font-size: $fs-body;
+    font-weight: bold;
+    color: $c-text;
+  }
+
+  &__date {
+    font-size: $fs-micro;
+    color: $c-text-weak;
+  }
+
+  &__count {
+    display: block;
+    margin-top: 6rpx;
     font-size: $fs-caption;
     color: $c-text-weak;
   }
 
-  &__item.is-active &__label {
+  &__seg.is-active &__label {
     color: $c-surface;
+  }
+
+  &__seg.is-active &__date,
+  &__seg.is-active &__count {
+    color: rgba(255, 253, 248, 0.82);
   }
 }
 
-.tabs {
-  padding: $space-3 0 $space-2;
-  white-space: nowrap;
+/* 状态筛选：下划线标签。
+   胶囊是「多选标签」的语汇，六枚并列会跟日卡抢分量；二级筛选用下划线更准。 */
+.filters {
+  display: flex;
+  align-items: center;
+  margin-top: $space-3;
+
+  &__tabs {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+  }
 
   &__inner {
     display: inline-flex;
     align-items: center;
   }
 
-  &__item {
-    padding: $space-2 $space-3;
+  &__tab {
     margin-right: $space-3;
-    border: 1px solid $c-border;
-    border-radius: $radius-pill;
-
-    &.is-active {
-      background: $c-text;
-      border-color: $c-text;
-    }
+    padding-bottom: 10rpx;
+    border-bottom: 4rpx solid transparent;
   }
 
-  &__label {
+  &__tab.is-active {
+    border-bottom-color: $c-gold;
+  }
+
+  &__tab-label {
     font-size: $fs-caption;
     color: $c-text-weak;
   }
 
-  &__item.is-active &__label {
-    color: $c-surface;
+  &__tab.is-active &__tab-label {
+    font-weight: bold;
+    color: $c-text;
+  }
+
+  &__search {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 52rpx;
+    height: 52rpx;
+    margin-left: $space-2;
+    border-radius: $radius-pill;
+  }
+
+  &__search--hover {
+    background: $c-surface-2;
+  }
+
+  &__search-icon {
+    color: $c-text-weak;
   }
 }
 
-.search {
+.searchrow {
   display: flex;
   align-items: center;
+  margin-top: $space-2;
   padding: $space-2 $space-3;
   background: $c-surface;
   border: 1px solid $c-border;
@@ -640,6 +867,13 @@ onShow(() => {
     padding-left: $space-3;
     font-size: $fs-caption;
     color: $c-gold-fg;
+  }
+
+  &__cancel {
+    flex: none;
+    padding-left: $space-2;
+    font-size: $fs-caption;
+    color: $c-text-weak;
   }
 }
 
