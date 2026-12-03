@@ -1,11 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, In, Repository, SelectQueryBuilder } from 'typeorm';
+import { DataSource, In, Repository, SelectQueryBuilder } from 'typeorm';
 
 import { DELIVERY_STATUS_LABEL, ORDER_STATUS_VIEW, OrderStatus } from '@abox/shared-types';
 
 import { maskPhone } from '../../common/utils/crypto';
 import { toFen } from '../../common/utils/money';
+import { applyLeaderOrderScope, LEADER_ORDER_ALIAS } from '../../common/utils/order-scope';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { todayBj } from '../../common/utils/time';
 import { TeamLeader } from '../../database/entities/leader.entity';
@@ -36,8 +37,12 @@ export { CONFIRMABLE_FROM_STATUSES, canLeaderConfirm } from './leader-confirm-ga
  * 落点：`modules/order`（《开发里程碑计划 v1.0》2.3、2.5）
  * 覆盖《接口规范》§4.2 订单聚合（L4/L5/L6）与 §4.3 取餐确认（L8/L9）。
  *
- * **「所辖订单」口径**：`team_leader_id = 本团长`，或历史未绑团长的单按
- * `building_id = 本团长所属楼` 兜底 —— 与《接口规范》§4.2「所辖订单」一致。
+ * **「所辖订单」口径**（2026-12-03 收紧，唯一实现 = `common/utils/order-scope.ts`）：
+ * `team_leader_id = 本团长`，**或** `team_leader_id IS NULL` 且 `building_id = 本团长所属楼`
+ * 且 `user_id = 本团长的用户 id`（即团长本人的自购单）。
+ * ⚠️ 旧口径的第三段只到「同楼」，于是**同楼别的团长的孤儿单也划给他**（含取餐人姓名、
+ *    工位、脱敏手机）。一栋楼 20 个团长时这是互相可见，熟人模型不成立；
+ *    用户 2026-12-03 口径：别人的单我看不见，我也不对他负责。
  *
  * ⚠️ 手机号出参**一律脱敏**（§1.6）；仅 L5 导出返回完整号且**必须写操作日志**。
  * ⚠️ 计佣基数 = **实发份数**（M2 风险项），由 `CommissionService.accrueForOrders` 承担，
@@ -433,16 +438,17 @@ export class LeaderOrderService {
     return qb;
   }
 
-  /** 所辖订单范围：本团长单，或历史未绑团长时按楼栋兜底 */
+  /**
+   * 所辖订单范围 —— **判据不在本文件**，唯一实现在
+   * `common/utils/order-scope.ts` 的 `applyLeaderOrderScope`。
+   *
+   * 这里刻意只留一行转调：本方法有 5 个调用点（L4 列表 / L5 导出 / L6 异常单 /
+   * L9 确认 / 补确认），把 SQL 写回这里就等于又开了一份可漂移的表述 ——
+   * 而 `LeaderWorkbenchService.scopeOrders` 那边还有一份一摸一样的。
+   * 2026-12-03 的范围收紧只改了那个 util 一处，5 个调用点与工作台同时生效。
+   */
   private applyScope(qb: SelectQueryBuilder<Order>, leader: TeamLeader): void {
-    qb.andWhere(
-      new Brackets((w) => {
-        w.where('o.teamLeaderId = :leaderId', { leaderId: Number(leader.id) }).orWhere(
-          '(o.teamLeaderId IS NULL AND o.buildingId = :buildingId)',
-          { buildingId: Number(leader.buildingId) },
-        );
-      }),
-    );
+    applyLeaderOrderScope(qb, leader, LEADER_ORDER_ALIAS);
   }
 
   /** 批量取用户（避免 N+1） */

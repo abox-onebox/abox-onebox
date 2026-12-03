@@ -165,8 +165,16 @@ export const REASON_TEXT: Record<OrderBlockReason, string> = {
   building_suspended: '该办公楼已暂停服务',
   group_suspended: '该区域已暂停服务',
   meal_not_published: '该办公楼今日未开团',
-  /** 与 `user.service.ts` / `building/switch.vue` 的「暂未开放预订」同一句，避免端上出现第三份口径 */
-  leader_unavailable: '该办公楼暂未开放预订，请选择列表中的其他办公楼',
+  /**
+   * 与 `user.service.ts`（绑楼口）/ `building/switch.vue` 的「暂未开放预订」同一句，
+   * 避免端上出现第三份口径。
+   *
+   * ⚠️ 2026-12-03 补上「或自己申请成为团长」：本原因有两种成因 —— **楼里没有在职团长**
+   *    （`leader_unavailable`），以及用户选了一个这样的楼。旧文案只给「换楼」一条路，
+   *    而熟人模型下的第二条路是**自己当团长**（申请即生效，无审核）。
+   *    只留换楼，等于把「本楼没人」的人劝走，而他要的饭就在这栋楼里。
+   */
+  leader_unavailable: '该办公楼暂未开放预订，请选择其他办公楼，或自己申请成为团长',
   not_open_yet: '', // 动态文案：今日 {HH:mm} 开团，敬请期待
   cutoff: '', // 动态文案：距截单不足 {N} 分钟，请明日再订
 };

@@ -135,7 +135,8 @@ export class UserService {
     if (!activeLeader) {
       throw new BizException(
         ErrorCode.BUILDING_NOT_FOUND,
-        `「${building.name}」暂未开放预订，请选择列表中的其他办公楼`,
+        // ⚠️ 与 `orderability.ts` 的 `leader_unavailable` 同一句（同一处境：这栋楼没团长）
+        `「${building.name}」暂未开放预订，请选择其他办公楼，或自己申请成为团长`,
       );
     }
 
@@ -162,10 +163,11 @@ export class UserService {
      * 新楼在职团长 → 抛 `30007`」，那段兜底**早已不存在**，注释与实际行为相反，
      * 会让人以为有自动归位、从而在真出问题时放松排查）：
      *   ① 用户有 `team_leader_id` 且该团长在职 ⇒ 订单归他；
-     *   ② 没有绑定 ⇒ 订单 `team_leader_id` 落 **NULL**，既不猜、也不按楼兜底、更不拦下单。
-     *      该单仍在本楼在职团长的「本办公楼订单」里可见（`LeaderOrderService.applyScope`
-     *      明确包含 `team_leader_id IS NULL AND building_id = 本楼`），由运营人工指派归属。
-     * 换句话说：换楼后**不会**自动挂到新楼团长，也**不会计佣**直到有人认领 ——
+     *   ② 没有绑定 ⇒ 2026-12-03 起**下单直接被拦**（`30026 LEADER_REQUIRED`），
+     *      不再落 NULL —— 用户必须自己选一位本楼团长，或先成为团长（自购单落 NULL）。
+     *      存量 NULL 单现在**只对下单人本人可见**（`common/utils/order-scope.ts`），
+     *      不再由本楼团长共同照看；归属仍由运营人工指派。
+     * 换句话说：换楼后**不会**自动挂到新楼团长，也**不会计佣**直到用户自己重选 ——
      * 这是刻意的，避免把佣金记给一个用户从未同意跟随的人。
      *
      * 若要「归给邀请我的人 / 最近合作过的团长」—— 那是**新功能**，需另行派工。

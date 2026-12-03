@@ -74,29 +74,89 @@
         <!-- 取餐信息（M5-17：把「这一单的团长是谁 / 佣金归谁」写清楚） -->
         <view class="card">
           <text class="card__title">
-            <text class="abi abi-16">{{ I.pin }}</text> 配送信息（{{
-              daily.leader ? '跟随团长' : '本楼统一配送'
-            }}）
+            <text class="abi abi-16">{{ I.pin }}</text> 配送信息（{{ shipModeLabel }}）
           </text>
+          <!-- 三种形态（2026-12-03）：
+               ① 已跟随某位团长 → 显示团长名；
+               ② 本人是在职团长且没跟随别人（自购）→ 不能写「还没有团长」，责任就在他自己身上；
+               ③ 普通人没选团长 → 下面出二选一引导卡。 -->
           <view class="pickup-row">
-            <block v-if="daily.leader">
-              <text class="pickup-row__leader">
-                {{ daily.leader.name ?? '本楼团长' }}（团长）· {{ daily.leader.building ?? '' }}
-              </text>
-            </block>
-            <text v-else class="pickup-row__leader">开团后由本楼团长统一配送</text>
+            <text v-if="daily.leader" class="pickup-row__leader">
+              {{ daily.leader.name ?? '本楼团长' }}（团长）· {{ daily.leader.building ?? '' }}
+            </text>
+            <text v-else-if="isActiveLeader" class="pickup-row__leader">你自己就是本单团长</text>
+            <text v-else class="pickup-row__leader">还没有团长负责这一单</text>
           </view>
-          <!-- ⭐ 2026-11-29：未选团长必须在这里说清 —— 这是用户付款前最后一次
-               能看见「本单没有佣金归属」的机会。旧实现会自动挂靠本楼团长（已废止），
-               现在不选就是不选，订单照下、照送，只是不产生佣金。 -->
-          <text v-if="!daily.leader" class="pickup-row__attr">
-            你还没有选择团长。本单会正常送达，但不产生佣金；回首页「选择团长」可指定。
-          </text>
+          <!-- ⭐ 2026-12-03：**这段话原来的版本是错的** —— 它写「本单会正常送达，但不产生佣金」，
+               那是「不选团长也能下单」时代的说法。现在服务端已硬拦（`30026`），
+               不选团长根本提交不了 ⇒ 旧文案会让用户在付款前以为「不选也行，只是没钱」，
+               付的时候才撞上一个错误码。
+               改成二选一引导：**选一位你认识的**，或者自己成为团长。
+               ⚠️ 「本单没有团长就送不到工位」这句必须放在**为什么必须选**的语境里
+                  （前半句先说「无法提交」），否则会被读成「可以先不选，只是送不到」。
+               ⚠️ 判据是 `!daily.leader && !isActiveLeader`，不是 `!daily.leader`：
+                  **在职团长本人下单服务端是放行的**（自购单落 NULL 归属），
+                  对团长说「无法提交」是纯假话。团长那一支走下面 `self-leader`。 -->
+          <view v-if="!daily.leader && !isActiveLeader" class="leader-need">
+            <text class="leader-need__title">你还没有选择团长</text>
+            <text class="leader-need__text">
+              请选一位<text class="leader-need__strong">你认识的</text>团长，或自己申请成为团长。
+            </text>
+            <text class="leader-need__why">
+              没有团长负责这一单就无法提交：团长只给自己团里的同事送餐，没人送就到不了你工位。
+            </text>
+            <view class="leader-need__acts">
+              <view
+                class="leader-need__btn leader-need__btn--main"
+                hover-class="leader-need__btn--hover"
+                @tap="goPickLeader"
+              >
+                <text>去选团长</text>
+              </view>
+              <view
+                class="leader-need__btn leader-need__btn--ghost"
+                hover-class="leader-need__btn--hover"
+                @tap="goLeaderApply"
+              >
+                <text>自己成为团长</text>
+              </view>
+            </view>
+          </view>
+          <!-- ② 自团长本人下单（`daily.leader` 恒为 null：他自荐时 `team_leader_id` 落 null，
+               系统也不允许跟随自己）。订单归 NULL ⇒ **不产生佣金**。
+               ⚠️ 这句必须写在付款前：不写他就会以为「这单的返点被公司扣了」——
+                  实际上是自己买自己送，本来就没有可结算的佣金。
+               ⚠️ 条件必须写全 `!daily.leader && isActiveLeader`：只写 `isActiveLeader`
+                  会让「团长跟随了别人」（`leader` 有值 + `isActiveLeader` 也是 true）
+                  落进这一支，把参团单说成自购单。 -->
+          <view v-else-if="!daily.leader && isActiveLeader" class="self-leader">
+            <text class="self-leader__title">这是你的自购单</text>
+            <text class="self-leader__text">
+              本单由你自己送到工位；自购订单不产生佣金，也不会从你已得的佣金里扣。
+            </text>
+          </view>
           <!-- ⚠️ 时刻来自响应（`daily.deliverAt`）—— 曾写死 `11:30`（PR-02 收口） -->
-          <text class="pickup-row__hint">明天 {{ daily.deliverAt }} 由团长统一派送，送到工位</text>
-          <view class="pickup-row__tip">
+          <text class="pickup-row__hint">明天 {{ daily.deliverAt }} {{ deliverTail }}</text>
+          <!-- ⚠️ 「找谁问」必须与页面上**真实存在的那个角色**对上（2026-12-03）：
+               ① 已跟随团长 → 联系团长（原样）；
+               ② 自购单（本人是团长、没跟随别人）→ 「微信直接联系团长」等于让他联系自己，
+                  换成中性客服口径。措辞**只能是「联系客服」**：入口叫法随 `csMode` 三档变
+                  （`wechat_kf` 档叫「在线客服」，见 `csEntryLabel`），协议/提示类文字一律用中性叫法，
+                  否则同一屏两个叫法打架（裁定见 `mine.vue:182-185`，同款措辞见
+                  `balance-detail.vue:93`）；
+               ③ 普通人没选团长 → **整行不渲染**：这个人此刻不存在，写了就是
+                  「让用户去联系一个没给出的人」（服务端同款判据见
+                  `leader-scope.ts` 的 `pickContactLeader`）。而且下方引导卡已经给了出口，
+                  这里再来一句只会重复。 -->
+          <view v-if="daily.leader" class="pickup-row__tip">
             <text
               ><text class="abi abi-16">{{ I.info }}</text> 有问题？微信直接联系团长沟通</text
+            >
+          </view>
+          <view v-else-if="isActiveLeader" class="pickup-row__tip">
+            <text
+              ><text class="abi abi-16">{{ I.info }}</text>
+              有问题？在「我的」→「联系客服」反馈</text
             >
           </view>
         </view>
@@ -220,7 +280,7 @@ import { fetchAvailableCoupons } from '@/api/coupon';
 import type { AvailableCouponItem } from '@/api/coupon';
 import { fetchDaily } from '@/api/meal';
 import { createOrder } from '@/api/order';
-import { ApiError, CODE_SALES_PAUSED } from '@/api/request';
+import { ApiError, CODE_LEADER_REQUIRED, CODE_SALES_PAUSED } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { useCountdown } from '@/composables/use-countdown';
 import { useSubscribeMessage } from '@/composables/use-subscribe-message';
@@ -228,7 +288,14 @@ import { useWechatPay } from '@/composables/use-wechat-pay';
 import { ORDER_MAX_QUANTITY, SALES_PAUSED_UNAFFECTED_NOTICE } from '@/constants';
 import { useUserStore } from '@/stores/user';
 import { fenToYuan, formatTime, uuid } from '@/utils/format';
-import { buildUrl, navigateBack, navigateTo, pageQuery, redirectTo } from '@/utils/router';
+import {
+  buildUrl,
+  navigateBack,
+  navigateTo,
+  pageQuery,
+  redirectTo,
+  switchTab,
+} from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 
 const { run, loading } = useRequest();
@@ -241,6 +308,44 @@ const quantity = ref(1);
 const submitting = ref(false);
 const errorHint = ref('请返回首页重试');
 const userStore = useUserStore();
+
+/**
+ * 登录人本人**是不是在职团长**（`daily.isActiveLeader`，后端同批加到 U1 出参）
+ *
+ * 为什么要单独一个字段，而不是看 `daily.leader` 是否为空：
+ *   在职团长本人下单是**放行**的（自购单，归属落 NULL）。而他的 `daily.leader`
+ *   恒为 null —— 自荐时 `team_leader_id` 就写 null，系统也不允许跟随自己。
+ *   ⇒ 只判 `!daily.leader` 会把「自团长每次下单都被要求去选团长」，恰恰把
+ *     用户拍板的主路径（陌生人大概率自己当团长）做反。
+ *
+ * ⚠️ 字段按**可选**接（交叉类型放宽），**不改 `packages/shared-types`** ——
+ *    后端正在改同一个文件，两边同时改必冲突。后端落地后本类型自动退化成本体。
+ * ⚠️ 也不用本地 `leaderStore.isLeader`：那是登录时派生的本地快照，服务端把他停职后
+ *    本地仍是 true（首页每次进来的 `syncLeader` 就是在纠这个偏差）。服务端现算的这一份
+ *    才只有一处真源；本地那份只负责「团长 tab 显不显示」。
+ */
+type DailyWithLeaderFlag = HomeDailyResult & { isActiveLeader?: boolean };
+
+const isActiveLeader = computed(() => {
+  const d = daily.value as DailyWithLeaderFlag | null;
+  return d?.isActiveLeader === true;
+});
+
+/** 卡头身份标签：跟随团长 / 团长自购 / 待选择团长（三态与模板一致） */
+const shipModeLabel = computed(() => {
+  if (daily.value?.leader) return '跟随团长';
+  return isActiveLeader.value ? '团长自购' : '待选择团长';
+});
+
+/**
+ * 送达人是谁 —— 自购单的送达人**就是他本人**
+ *
+ * ⚠️ 自购分支里卡片已写「本单由你自己送到工位」，下面这行若仍写「由团长统一派送」，
+ *    同一块里出现两个不同的送达人 ⇒ 看起来像 bug（而这正是用户拍板的主路径）。
+ */
+const deliverTail = computed(() =>
+  isActiveLeader.value && !daily.value?.leader ? '由你自己送到工位' : '由团长统一派送，送到工位',
+);
 
 /** 取餐人信息（下单必填）：档案有值则预填，用户可改，提交时随订单回写档案 */
 const recipientName = ref('');
@@ -453,6 +558,59 @@ const orderedSummary = computed(() => {
   return '你今日已订 1 单';
 });
 
+/**
+ * 「还没有团长」的两句引导（`30026 LEADER_REQUIRED`）
+ *
+ * ⚠️ 不直接展示 `e.message`：服务端的 message 是排障口径（「缺少团长归属」这类），
+ *    用户看完不知道下一步做什么。端上要给的**只有动作** —— 去选团长 / 自己成为团长。
+ * ⚠️ 两个成因的**处置动作完全相同**（都是去选团长），差别只在「为什么要重选」：
+ *    · `select_leader`   从没选过
+ *    · `leader_inactive` 选过，但那位已不再服务本楼（停职 / 换楼）
+ *    故只分一句文案，不拆成两条流程（拆了就是两处要各自维护）
+ */
+const LEADER_REQUIRED_SELECT = '请先选择你认识的团长，或自己申请成为团长后再下单。';
+const LEADER_REQUIRED_INACTIVE = '你之前选择的团长已不再服务本楼，请重新选择团长或自己成为团长。';
+
+function leaderRequiredText(action: unknown): string {
+  return action === 'leader_inactive' ? LEADER_REQUIRED_INACTIVE : LEADER_REQUIRED_SELECT;
+}
+
+/**
+ * 弹「去选团长」—— `action` 取自 `ApiError.payload.action`（服务端下发）
+ *
+ * ⚠️ 入参按 `unknown` 收、只认等值匹配：契约目前是
+ *    `'select_leader' | 'leader_inactive'`，将来服务端加第三个成因时，
+ *    这里必须**仍有出口**（回落第一句），而不是把一个没识别到的值渲染成半截弹窗。
+ */
+function promptSelectLeader(action: unknown): void {
+  uni.showModal({
+    title: '需要先选团长',
+    content: leaderRequiredText(action),
+    confirmText: '去选团长',
+    cancelText: '稍后再说',
+    success: (res) => {
+      if (res.confirm) goPickLeader();
+    },
+  });
+}
+
+/**
+ * 「去选团长」→ 回首页，由首页自动打开选团长弹层
+ *
+ * ⚠️ 用 `reLaunch`（`switchTab`）而不是 `navigateBack`：用户可能是从分享卡片
+ *    直达本页的，页面栈里根本没有首页 —— 返回就是「点了没反应」。
+ * ⚠️ 带 `pickLeader=1` 而不是本页自己弹：弹层候选池来自**首页**的 `daily.leaders`，
+ *    本页没有那份数据；`/home/daily` 再拉一次就等于同一条数据两处请求。
+ */
+function goPickLeader(): void {
+  switchTab(buildUrl('/pages/index/index', { pickLeader: 1 }));
+}
+
+/** 「自己成为团长」→ 与首页同一个申请入口（免审核，立即上岗） */
+function goLeaderApply(): void {
+  navigateTo('/pages/leader-apply/leader-apply');
+}
+
 function decQuantity(): void {
   if (quantity.value > 1) quantity.value -= 1;
 }
@@ -552,6 +710,13 @@ async function submit(): Promise<void> {
 
     redirectTo(buildUrl('/pages/pay-result/pay-result', { orderNo: created.orderNo }));
   } catch (e) {
+    // 30026 · 下单必须已有团长（2026-12-03 新增业务规则）——
+    // 端上在这里给**唯一出口**（去选团长），而不是抛一句 toast 让人自己想办法。
+    if (e instanceof ApiError && e.code === CODE_LEADER_REQUIRED) {
+      const payload = e.payload as { action?: string | null } | null;
+      promptSelectLeader(payload?.action);
+      return;
+    }
     // W1 · SALES_PAUSED：与「某栋楼停用」那个相邻码是两码事，别把停售落到楼宇分支上
     if (e instanceof ApiError && e.code === CODE_SALES_PAUSED) {
       uni.showToast({
@@ -853,20 +1018,6 @@ onLoad((options) => {
     color: $c-text;
   }
 
-  // 佣金归属明示（M5-17）：用主文字色而非弱灰 —— 这是一条与钱有关的告知，
-  // 不该以「可略过」的视觉权重呈现。左侧金边沿用页面既有的提示条语言。
-  &__attr {
-    display: block;
-    margin-top: $space-2;
-    padding: $space-2 $space-3;
-    border-left: 6rpx solid $c-gold;
-    border-radius: $radius-sm;
-    background: $c-bg;
-    font-size: $fs-caption;
-    line-height: 1.7;
-    color: $c-text;
-  }
-
   &__hint {
     display: block;
     margin-top: $space-1;
@@ -884,6 +1035,108 @@ onLoad((options) => {
       font-size: $fs-caption;
       color: $c-text-weak;
     }
+  }
+}
+
+// ---- 「还没有团长」二选一引导（2026-12-03）----
+// 金色调底 + 金棕描边，与首页「尚未选择团长」卡、弹层里「当前」标同一套 chip 语言；
+// 不用左侧彩色竖条（那不是本项目的提示条语言，且细竖条当强调是典型的模板痕迹）。
+.leader-need {
+  margin-top: $space-2;
+  padding: $space-3;
+  background: $c-gold-bg;
+  border: 1rpx solid $c-gold-bd;
+  border-radius: $radius-md;
+
+  &__title {
+    display: block;
+    font-size: $fs-body;
+    font-weight: bold;
+    color: $c-text;
+  }
+
+  &__text {
+    display: block;
+    margin-top: $space-1;
+    font-size: $fs-caption;
+    line-height: 1.7;
+    color: $c-text;
+  }
+
+  &__strong {
+    font-weight: bold;
+    color: $c-gold-fg;
+  }
+
+  /* 「为什么必须选」——比正文弱一档：它是理由，不是命令 */
+  &__why {
+    display: block;
+    margin-top: $space-1;
+    font-size: $fs-caption;
+    line-height: 1.7;
+    color: $c-text-weak;
+  }
+
+  &__acts {
+    display: flex;
+    gap: $space-2;
+    margin-top: $space-3;
+  }
+
+  /* 触摸热区按 88rpx 给（WCAG 2.5.5）；两个按钮等宽，主操作靠配色区分而不是靠大小。
+     用 flex 居中而不是 line-height：两枚里只有一枚有 1rpx 描边，行高居中会让它们差 1px 不对齐。 */
+  &__btn {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    height: 88rpx;
+    box-sizing: border-box;
+    font-size: $fs-body;
+    font-weight: bold;
+    border-radius: $radius-pill;
+
+    &--main {
+      color: $c-bg;
+      background: linear-gradient(135deg, $c-text 0%, $c-gold-deep 100%);
+    }
+
+    &--ghost {
+      color: $c-text;
+      background: $c-surface;
+      border: 1rpx solid $c-gold-bd;
+    }
+
+    &--hover {
+      opacity: 0.86;
+    }
+  }
+}
+
+// ---- 自团长本人下单（自购单）的说明（2026-12-03）----
+// 刻意**不用** `leader-need` 那套金调底：金色在这里代表「有事要做」，
+// 而自购单没有动作可做，只是一条要读的告知 ⇒ 次级面（surface-2）+ 普通描边，
+// 视觉权重低于引导卡，但仍明显高于背景（这是与钱有关的说明，不能藏）。
+.self-leader {
+  margin-top: $space-2;
+  padding: $space-3;
+  background: $c-surface-2;
+  border: 1rpx solid $c-border;
+  border-radius: $radius-md;
+
+  &__title {
+    display: block;
+    font-size: $fs-body;
+    font-weight: bold;
+    color: $c-text;
+  }
+
+  &__text {
+    display: block;
+    margin-top: $space-1;
+    font-size: $fs-caption;
+    line-height: 1.7;
+    color: $c-text-weak;
   }
 }
 

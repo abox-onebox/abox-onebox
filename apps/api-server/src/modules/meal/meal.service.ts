@@ -12,7 +12,11 @@ import type {
 import { OrderStatus } from '@abox/shared-types';
 import { LeaderStatus } from '@abox/shared-types';
 import { normalizeLabelInfo } from '../../common/utils/label-info';
-import { isSelfLeader, leaderServesBuilding } from '../../common/utils/leader-scope';
+import {
+  isLeaderActive,
+  isSelfLeader,
+  leaderServesBuilding,
+} from '../../common/utils/leader-scope';
 import { displayCategory } from '../../common/utils/dish-category';
 import { splitStapleRow } from '../../common/utils/staple-row';
 
@@ -93,7 +97,7 @@ export class MealService {
       throw new BizException(ErrorCode.MEAL_NOT_PUBLISHED, `${targetDate} 该办公楼未开团`);
     }
 
-    const [setMeal, rawItems, leader, existingOrders, leaders] = await Promise.all([
+    const [setMeal, rawItems, leader, existingOrders, leaders, selfLeader] = await Promise.all([
       this.setMealRepo.findOne({ where: { id: assignment.setMealId } }),
       this.itemsOfSetMeal(assignment.setMealId),
       this.resolveLeader(userId),
@@ -117,6 +121,20 @@ export class MealService {
        *    「列表里有他、选了却报错」这种自相矛盾。
        */
       this.listBuildingLeaders(Number(building.id), userId),
+      /**
+       * ⭐ 本人是不是**在职团长**（U1 的 `isActiveLeader`，2026-12-03）
+       *
+       * 下单硬拦后：团长不能跟随自己 ⇒ 他本人的 `leader` 恒为 `null`，
+       * 端上只判 `!leader` 就会**每次下单都劝他「去选团长」**（而他点提交是能成功的）。
+       *
+       * ⚠️ 必须**实时查库**，不能读 JWT / 端上缓存的 `isLeader`：那个值在登录那一刻定格，
+       *    7 天有效期内团长可能已被停职（`LeaderGuard` 头注有同款说明）。
+       * ⚠️ 判据只有一份：`isLeaderActive`（`common/utils/leader-scope.ts`），
+       *    与下单的自购例外**同一个函数** —— 两处若各写一遍 `status === ACTIVE`，
+       *    就会出现「首页说你是团长、下单又说你不是」。
+       * ⚠️ 走 `uk_team_leader_user` 唯一索引，单次点查，不引入 N+1。
+       */
+      this.leaderRepo.findOne({ where: { userId } }),
     ]);
 
     /**
@@ -167,6 +185,11 @@ export class MealService {
       existingQuantity: existingOrders.reduce((n, o) => n + (o.quantity || 0), 0),
       leader,
       leaders,
+      /**
+       * 自团长下单的第二道门（端上据此不再劝他去选团长）——
+       * 语义与 `OrderService.create()` 的 ⑤·2 自团长例外**同源**（都是 `isLeaderActive`）。
+       */
+      isActiveLeader: isLeaderActive(selfLeader?.status),
     };
   }
 
@@ -240,7 +263,13 @@ export class MealService {
       leaderId: Number(leader.id),
       leaderName: leader.realName,
       building: building?.name ?? null,
-      floor: null,
+      /**
+       * 团长所在楼层（U3 落地页「XX 在 12F 等你」）
+       *
+       * ⚠️ 原先是硬编码 `null`，与候选列表 / 首页跟随卡的口径不一致（2026-12-03 修）：
+       *    落地页是**免登录**第一触点，用户在这里认人，楼层缺席等于让他去猜。
+       */
+      floor: floorKey(leader.floor),
       slogan: `${building?.name ?? '本楼'} 团长 ${leader.realName} 邀你一起尝今日精选零食`,
       // ⭐ 送达时刻（PR-02 收口）：落地页免登录、无法借其它接口取到该值，故随本响应下发
       deliverAt: formatTimeOfDay(currentTimeline().arrival),
@@ -336,7 +365,18 @@ export class MealService {
       id: own.id,
       name: own.realName ?? null,
       building: building?.name ?? null,
-      floor: null,
+      /**
+       * 楼层 —— **必须是团长档案上的 `floor`，不能硬编码 `null`**（2026-12-03 修）
+       *
+       * 硬编码 null 的后果：候选列表里每个人带「12F / 9F」，而用户选完之后
+       * 首页顶部「当前跟随的团长」那一栏**没有楼层** —— 熟人模型下用户靠楼层认人，
+       * 少了它他会以为「选完之后换了个同名的别人」，或者根本确认不了选对了没。
+       * 同一份数据在两张卡上两个样子，就是「两个真相」的最小形态。
+       *
+       * ⚠️ 与 `HomeLeaderBrief.floor` **同源归一**（`floorKey` / 空白串当未填）：
+       *    两个字段同属「让用户认出这个人」，取值口径不许分叉。
+       */
+      floor: floorKey(own.floor),
       source: 'bound',
     };
   }
@@ -344,8 +384,19 @@ export class MealService {
   /**
    * 本楼在职团长全量（U1 `leaders` 出参 · 首页「选择团长」候选池）
    *
-   * 排序按 `id ASC` 只为稳定（同一人两次刷新不会跳位），**不表达任何优先级** ——
-   * 旧的「id 最小即默认团长」正是把排序当成了业务规则，那是个错误。
+   * 排序：**楼层聚拢（`floor` 升序，未填楼层的排最后）+ `id` 升序**
+   *
+   * ⚠️ 排序只为**聚拢展示**，**不表达任何优先级**：熟人模型下用户靠「同楼层」认人，
+   *    同一楼层的团长排在一起才好逐行看过去。旧的「id 最小即默认团长」正是把
+   *    排序当成了业务规则（生产实测把订单记给了种子假团长），那条兜底已于
+   *    2026-11-29 永久废止 —— 别再让任何判定读这个顺序。
+   *
+   * ⚠️ 为什么在内存里排而不是写进 SQL 的 `ORDER BY`：
+   *    MySQL 的 `ASC` 把 NULL 排**最前**，而这里要求**最后**；
+   *    `NULLS LAST` 是 PostgreSQL 语法，MySQL 不支持。用 `o.floor IS NULL` 这类表达式
+   *    排序会引入方言差异（`schema:parity` / `index:parity` 之外的又一门方言债），
+   *    而本列表是**单楼全量**（几十条量级、不分页），内存排序的代价可以忽略。
+   *    基础顺序仍由 DB 的 `id ASC` 给出，保证同一层内稳定、两次刷新不跳位。
    */
   private async listBuildingLeaders(
     buildingId: number,
@@ -370,10 +421,19 @@ export class MealService {
          *    拿 leader.id 去比会把「恰好 user_id 与别的 leader.id 相同的人」误伤。
          */
         .filter((l) => !isSelfLeader(excludeUserId, l.userId))
+        .sort(compareLeaderByFloor)
         .map((l) => ({
           id: Number(l.id),
           name: l.realName ?? null,
           level: (l.level as string | null) ?? null,
+          /**
+           * 楼层（`12F`）—— 端上按此聚拢展示，不做任何业务判定（见方法头注释）
+           *
+           * ⚠️ 与排序**同源**用 `floorKey`：空白串归一成 `null`、两端空白去掉。
+           *    若这里直接 `l.floor ?? null`，排序会把 `'  '` 当「未填」排到最后，
+           *    而下发的是两个空格 —— 端上有值却不显示，用户看到一行空白楼层。
+           */
+          floor: floorKey(l.floor),
         }))
     );
   }
@@ -418,4 +478,40 @@ export class MealService {
       };
     });
   }
+}
+
+/**
+ * 候选团长的展示排序：**楼层聚拢 + id 稳定**（2026-12-03）
+ *
+ * 1. 有楼层的排在前面，按楼层字符串升序（`12F` < `9F`，按列原值排，不做数值化猜测）；
+ * 2. 楼层为 `null` / 空串的排**最后**（没填楼层的团长不该插在 12F 与 15F 之间）；
+ * 3. 同楼层（或同为未填）按 `ab_team_leader.id` 升序 —— 只为**可复现**：
+ *    同一份候选池两次刷新不会跳位，端上不会出现「刚想点的那一行换了人」。
+ *
+ * ⚠️ **本函数不表达任何优先级**（不是「排第一的就是默认团长」）。
+ *    旧口径「id 最小即本楼默认团长」已于 2026-11-29 永久废止（生产把订单记给了
+ *    种子假团长），任何业务判定都不许读这里的顺序。
+ * ⚠️ 为什么不写进 SQL：MySQL 的 `ASC` 把 NULL 排最前、且不支持 `NULLS LAST`；
+ *    此处要保持跨库一致，故取回后再排（单楼全量、几十条，代价可忽略）。
+ */
+export function compareLeaderByFloor(
+  a: { floor?: string | null; id: number | string },
+  b: { floor?: string | null; id: number | string },
+): number {
+  const fa = floorKey(a.floor);
+  const fb = floorKey(b.floor);
+  if (fa !== fb) {
+    if (fa === null) return 1;
+    if (fb === null) return -1;
+    if (fa < fb) return -1;
+    if (fa > fb) return 1;
+  }
+  return Number(a.id) - Number(b.id);
+}
+
+/** 楼层归一：`null` / `undefined` / 空白串一律视为「未填」（返回 null） */
+function floorKey(floor: string | null | undefined): string | null {
+  if (typeof floor !== 'string') return null;
+  const v = floor.trim();
+  return v.length > 0 ? v : null;
 }

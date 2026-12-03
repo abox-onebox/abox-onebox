@@ -23,7 +23,11 @@ import { OrderAvailabilityService } from '../../common/services/order-availabili
 import { UserPayeeService } from '../../common/services/user-payee.service';
 import { blindBoxView } from '../../common/utils/blind-box';
 import { maskPhone } from '../../common/utils/crypto';
-import { leaderServesBuilding, pickContactLeader } from '../../common/utils/leader-scope';
+import {
+  isLeaderActive,
+  leaderServesBuilding,
+  pickContactLeader,
+} from '../../common/utils/leader-scope';
 // ⚠️ M4-3：`genRefundNo` 已随「退款单建单下沉到 `RefundService.buildRefundRow`」一并移除
 //    —— 本模块不再自己造退款单号（第二份实现必然漂移）
 import { genOrderNo } from '../../common/utils/order-no';
@@ -288,7 +292,7 @@ export class OrderService {
     const recipientName = inName ?? user.recipientName ?? null;
     const workstation = inStation ?? user.workstation ?? null;
 
-    // ④ 团长归属（邀请码优先，回落用户默认绑定）；**都没有 → null（本楼未归属）**
+    // ④ 团长归属（邀请码优先，回落用户默认绑定）；**都没有 → null**（交给 ⑤·2 决定拦不拦）
     const leader = await this.resolveLeader(dto.leaderCode, user);
 
     // ⑤ 楼群与分配矩阵命中 → 30005
@@ -350,10 +354,26 @@ export class OrderService {
       });
     }
     /**
-     * ⭐ 2026-11-11 P1 根治：无在职团长在**首页**表现为 `canOrder=false` + 引导换楼；
+     * ⭐ 2026-11-11 P1 根治：无在职团长在**首页**表现为 `canOrder=false`；
      *    若有人绕过首页直调 `POST /orders`，这里必须显式拦住 —— 不映射就会 fall-through
      *    到金额计算，最后才在 `resolveLeader` 抛 30007，等于把 `availability` 结果静默丢弃。
      *    复用 30007（语义同为「没有可用团长」），但文案取唯一出口 `reasonText`。
+     *
+     * ⚠️ **2026-12-03 复核：这一支是活路径，不是死代码** —— 别因为「后面已经有 30026」就
+     *    把它当「正常流程不可达」删掉或改文案，那会造出本批正在收口的那类注释漂移：
+     *
+     *    · 判据不同源：`hasActiveLeader`（`order-availability.service.ts:126-129`）查的是
+     *      **整栋楼**有没有在职团长；`resolveLeader()` 只查**这个人绑的那一位**。
+     *      前者为真推不出后者，但后者有值 ⇒ 本楼至少他那位在职 ⇒ 本支不成立 ——
+     *      **反过来不成立**：他没绑 / 绑的已停职，而楼里恰好一个在职团长都没有
+     *      （新楼还没招到团长、唯一那位刚被停职）⇒ 走到这里、`leader === null`、本支点火。
+     *    · 它**必须**排在 ⑤·2 的 30026 **之前**（顺序见下段）：正是为了让这批人拿到 30007
+     *      那句「…或自己申请成为团长」，而不是被 30026 指去一个**空候选列表**（死路里的死路）。
+     *    · 单测钉住这条线：`order-leader-required.spec.ts` 的「楼里一个在职团长都没有 ⇒
+     *      30007（不是 30026）」；把本支挪到 30026 之后或干脆不映射，该用例立刻变红。
+     *    · 保留的第二重价值：它是「楼没团长」这件事**唯一**的映射出口 —— 任何将来复用
+     *      `availability` 而不经过本方法前面几层的入口（后台补单 / 脚本），漏了本支就会把
+     *      「楼没团长」静默降级成一张无归属单。删了就没有第二道了。
      */
     if (availability.reason === 'leader_unavailable') {
       throw new BizException(
@@ -362,6 +382,86 @@ export class OrderService {
         undefined,
         { reason: availability.reason },
       );
+    }
+
+    /**
+     * ⑤·2 下单**强制二选一**：没选团长就不能下单，除非自己就是（在职）团长
+     * —— 2026-12-03 用户拍板，硬拦不软引导。
+     *
+     * ## 位置：**在所有「楼维度」判定之后，在金额计算之前**
+     *
+     * 完整顺序（按这段读，不要按编号猜）：
+     * `① 截单(30001) → ② 份数(30002) → ③ 余额入参(30006)
+     *  → ④ resolveLeader（只取结果，不抛）
+     *  → ⑤ 楼群(20016) + 开团(30005)
+     *  → ⑤b 停售/结构(60009/60010/60011) + 无在职团长(30007)
+     *  → ⑤·2 **本段(30026)** → ⑦ 金额 → ⑧ 落库`
+     *
+     * 为什么必须排在 `availability` **之后**（2026-12-03 二次订正，前两版都放早了）：
+     *   · 放在 ④ 之后 ⇒ 没选楼的人先被指去「选团长」，点进去又被 `checkFollowTarget` 的
+     *     `no_building` 挡回来 —— **绕两圈**（用户投诉的正是这个）；
+     *   · 放在 ⑤/⑤b 之间 ⇒ 「楼里一个在职团长都没有」的人拿到 30026，端上跳去选人，
+     *     候选列表**是空的** —— 死路里的死路。
+     *   · 放在 `availability` 之后 ⇒ 每一层都报**最具体**的那个原因：
+     *     没选楼 20016 · 楼没开团 30005 · 楼停售 60010 · **楼里没团长 30007（文案已带
+     *     「或自己申请成为团长」）** · 有团长可选但他没选 30026。
+     *     「楼里没人」与「他没选人」是两种处境，端上要做的事也不同，不能混成一个码。
+     *
+     * ## 为什么是硬拦（不是「允许无归属、事后指派」）
+     *
+     * ABox 的履约是**熟人模型**：一栋楼里有很多团长，每人带自己的同事小团，
+     * 团长与团员互相认识。一张「无归属」的单意味着**没有一个熟人对他这顿饭负责** ——
+     * 出问题时用户不知道该找谁，平台也没有「本楼团长共同兜底」这回事
+     * （那正是旧口径的错：让 20 个团长互相看见对方的团）。
+     * 故在**下单这一层**就把归属问清楚：选一位本楼团长，或者自己成为团长。
+     *
+     * ## 例外：下单人本人就是在职团长 ⇒ 允许，订单落 NULL（自购）
+     *
+     * 团长不能跟随自己（`checkFollowTarget` 的 `self` 禁令），`resolveLeader` 只认
+     * `ab_user.team_leader_id`，所以他自己的单**必然** `leader === null`。
+     * 若不给他开这个口子，团长本人就永远下不了单 —— 而这是日常行为（用户原话：
+     * 「陌生人大概率选择自己当团长」）。
+     * 他的自购单落 NULL 后仍**看得见**（`common/utils/order-scope.ts` 的
+     * `user_id = 本团长` 那一段），且不计佣（`isSelfPurchase`，钱的口径不变）。
+     *
+     * ⚠️ 判据必须复用 `isLeaderActive`（`common/utils/leader-scope.ts` 唯一实现），
+     *    与 U1 下发的 `daily.isActiveLeader` **同一个函数**：端上就是据此决定
+     *    「要不要劝他去选团长」的，两处若各写一遍 `status === ACTIVE`，
+     *    就会出现「首页说你能自购、下单又说你不是团长」。
+     * ⚠️ **停职**团长不该继续享受「可下单」的待遇（他没有履约身份，出了问题同样没人负责）。
+     *
+     * ## ⛔ 绝对不要在这里加「兜底团长」
+     *
+     * 「未绑定就取本楼 id 最小的在职团长」已于 2026-11-29 **永久废止**：
+     * 生产实测把订单记给了种子假团长（#1 李明，phone 18600000001），
+     * 真团长查不到单、佣金记到一个不存在的人头上。
+     * 任何形态的「按楼挑一个」「取 id 最小」「取最近活跃」都是同一种猜测，
+     * 一律不许回到这条路径上（不是「暂缓」，是口径上不存在这回事）。
+     *
+     * ## 两种文案对应的 `data.action`（端上据此跳不同页面）
+     *
+     * · `select_leader`  —— 他从没选过团长（`user.teamLeaderId == null`）：
+     *   端上应直达「选择团长」候选列表（本楼在职团长，已按楼层聚拢）。
+     * · `leader_inactive` —— 选过，但那位团长已停职 / 已不服务本楼：
+     *   端上应提示「重新选择」并复用同一条选人链路，而不是让他改什么码。
+     *
+     * ⚠️ 区分靠的是 `user.teamLeaderId` 是否为 null，**不是**猜：`resolveLeader` 在
+     *    `own.status !== ACTIVE` 与「历史跨楼绑定」两种情况下都返回 null，
+     *    这两类用户的共同点是「绑定过」，文案与出口一致。
+     */
+    if (!leader) {
+      const selfAsLeader = await this.leaderRepo.findOne({ where: { userId: Number(user.id) } });
+      if (!isLeaderActive(selfAsLeader?.status)) {
+        const neverPicked = user.teamLeaderId == null;
+        throw new BizException(
+          ErrorCode.LEADER_REQUIRED,
+          neverPicked
+            ? '请先选择你认识的团长，或自己申请成为团长后再下单'
+            : '你之前选择的团长已不再服务本楼，请重新选择团长或自己成为团长',
+          undefined,
+          { action: neverPicked ? 'select_leader' : 'leader_inactive' },
+        );
+      }
     }
 
     /**
@@ -1941,15 +2041,27 @@ export class OrderService {
    * 现在的语义：
    *   · 有邀请码 → 用它（无效/停职照旧抛 30007）；
    *   · 有绑定且在职 → 用它；
-   *   · 都没有 → `null` ⇒ 订单 `team_leader_id` 落 NULL（该列可空，已核实 schema）。
-   *     此时**不阻断下单**（转化优先），订单进入「本楼未归属」池：
-   *     `LeaderWorkbenchService.scopeOrders` 的
-   *     `(team_leader_id IS NULL AND building_id = :bid)` 分支本来就能捞到它，
-   *     团长看得见、可事后指派；`team_leader_id` 为空的单不产生佣金对象
-   *     （见本文件顶部 `autoConfirmByDate` 的相关说明），不会把钱记给错人。
+   *   · 都没有 → `null`，由**调用方** `create()` 的 ⑤·2 硬拦（见该处注释）。
    *
-   * ⚠️ 与 `availability.reason === 'leader_unavailable'`（楼里**一个在职团长都没有**）
-   *    是两件事，那条硬拦保留：楼里有人但不能确定是谁，与楼里根本没人，处置不同。
+   * ## ⭐ 2026-12-03 恢复「无归属即不许下单」（用户拍板）
+   *
+   * 2026-11-29 去猜团长的同时，把「未绑团长」也放行了（订单落 NULL 进「本楼未归属」池，
+   * 由本楼团长事后指派）。2026-12-03 的熟人模型要求**下单层强制二选一**：
+   * 要么选一位本楼团长，要么自己就是团长（自购）。理由不是转化，而是履约：
+   * 一栋楼有多个熟人小团时，「无归属」等于**没有一个熟人对他这顿饭负责**，
+   * 而过去的兜底做法（同楼团长共同可见）让 A 团长的团员信息暴露给 B 团长。
+   *
+   * ⚠️ 因此 `resolveLeader` 返回 `null` 已**不再是可放行的信号** —— 它就是
+   *    「需要拦」的信号，判据在 `create()` 的 ⑤·2（唯一落点，`30026 LEADER_REQUIRED`）。
+   *    本方法只负责「归谁」，**不负责**抛不抛；两件事分开才不会出现
+   *    「改文案要去改解析逻辑」这种耦合。
+   *
+   * ⚠️ 顺序（2026-12-03 定稿）：硬拦**不在本方法之后执行**，而是排在
+   *    `resolveGroup()`（20016 未选楼）→ 开团校验（30005）→ `availability`
+   *    （停售 60010 / 楼里无在职团长 30007）**之后**。每一层都先报最具体的原因：
+   *    没选楼 → 20016；楼没开团 → 30005；楼停售 → 60010；楼里没团长 → 30007
+   *    （文案已带「或自己申请成为团长」）；都在、但他没选 → **30026**。
+   *    判据见 `create()` 的 ⑤·2。
    */
   private async resolveLeader(
     leaderCode: string | undefined,

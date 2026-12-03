@@ -1,6 +1,6 @@
 import { LeaderStatus } from '@abox/shared-types';
 
-import { MealService } from '../../src/modules/meal/meal.service';
+import { compareLeaderByFloor, MealService } from '../../src/modules/meal/meal.service';
 
 /**
  * 候选团长池 —— **必须把团长本人滤掉**（2026-11-29）
@@ -104,6 +104,72 @@ describe('MealService.listBuildingLeaders（候选池排除本人）', () => {
       expect.objectContaining({
         where: { buildingId: 4, status: LeaderStatus.ACTIVE },
       }),
+    );
+  });
+});
+
+/**
+ * 楼层：**下发 + 聚拢排序**（2026-12-03）
+ *
+ * ## 为什么要这两条
+ * 熟人模型下用户靠「同楼层」认人（一栋楼几十个团长，昵称都不认识，但「12F 那个」
+ * 一眼就知道是谁）。故候选池必须 ① 真的把 `floor` 发出去；② 按楼层聚在一起。
+ *
+ * ## 为什么「未填楼层排最后」要单独钉
+ * MySQL 的 `ASC` 把 NULL 排**最前**。若哪天有人把排序挪回 SQL 的
+ * `order: { floor: 'ASC' }`，`null` 会插到 9F 前面 —— 功能「看起来能用」，
+ * 但用户会在最上面看到一排没楼层的名字，认不出人。这条就是那次的护栏。
+ *
+ * ## 反向自证（实测）
+ * · 删掉 `.sort(compareLeaderByFloor)` ⇒「楼层聚拢」两条红，其余全绿
+ * （证明它们测的是排序而不是 filter）；
+ * · 把 `compareLeaderByFloor` 的「null 排最后」改成 `null 排最前` ⇒ 恰好 1 条红。
+ */
+describe('MealService.listBuildingLeaders（楼层下发与聚拢）', () => {
+  type FloorRow = LeaderRow & { floor: string | null };
+  const withFloor: FloorRow[] = [
+    { id: 31, userId: 1201, realName: '无楼层甲', level: 'formal', status: 1, floor: null },
+    { id: 12, userId: 1202, realName: '九楼', level: 'formal', status: 1, floor: '9F' },
+    { id: 8, userId: 1203, realName: '十二楼A', level: 'trainee', status: 1, floor: '12F' },
+    { id: 5, userId: 1204, realName: '十二楼B', level: 'gold', status: 1, floor: '12F' },
+    { id: 42, userId: 1205, realName: '空串当没填', level: 'formal', status: 1, floor: '  ' },
+  ];
+
+  const callFull = async (data: FloorRow[]) =>
+    (
+      (await makeService(data as unknown as LeaderRow[]).svc) as unknown as {
+        listBuildingLeaders: (b: number) => Promise<Array<{ id: number; floor: string | null }>>;
+      }
+    ).listBuildingLeaders(4);
+
+  it('出参带 floor（`12F` 原样下发，未填为 null，空白串归一成 null）', async () => {
+    const out = await callFull(withFloor);
+    const byId = new Map(out.map((l) => [l.id, l.floor]));
+    expect(byId.get(8)).toBe('12F');
+    expect(byId.get(12)).toBe('9F');
+    expect(byId.get(31)).toBeNull();
+    expect(byId.get(42)).toBeNull();
+  });
+
+  it('按楼层聚拢：同楼层相邻、无楼层排最后、同层内按 id 升序', async () => {
+    const out = await callFull(withFloor);
+    // 12F（id 5、8）→ 9F（id 12）→ 无楼层（id 31、42，按 id 升序）
+    expect(out.map((l) => l.id)).toEqual([5, 8, 12, 31, 42]);
+  });
+
+  it('compareLeaderByFloor 的纯判据（不依赖服务，直接钉三条规则）', () => {
+    // 有楼层 > 无楼层
+    expect(compareLeaderByFloor({ id: 1, floor: '9F' }, { id: 2, floor: null })).toBeLessThan(0);
+    expect(compareLeaderByFloor({ id: 2, floor: null }, { id: 1, floor: '9F' })).toBeGreaterThan(0);
+    // 都有楼层 ⇒ 按值；同值/都无 ⇒ 按 id
+    expect(compareLeaderByFloor({ id: 9, floor: '12F' }, { id: 1, floor: '9F' })).toBeLessThan(0);
+    expect(compareLeaderByFloor({ id: 8, floor: '12F' }, { id: 5, floor: '12F' })).toBeGreaterThan(
+      0,
+    );
+    expect(compareLeaderByFloor({ id: 31, floor: null }, { id: 42, floor: null })).toBeLessThan(0);
+    // undefined 与 null 同视（DAO 取回可能是 undefined）
+    expect(compareLeaderByFloor({ id: 1, floor: undefined }, { id: 2, floor: null })).toBeLessThan(
+      0,
     );
   });
 });

@@ -25,8 +25,13 @@
             <text class="lp__avatar-letter">{{ initial(l.name) }}</text>
           </view>
           <view class="lp__body">
-            <text class="lp__name">{{ l.name || '本楼团长' }}</text>
-            <text class="lp__meta"> {{ l.level ? `${levelLabel(l.level)} · ` : '' }}团长 </text>
+            <view class="lp__name-row">
+              <text class="lp__name">{{ l.name || '本楼团长' }}</text>
+              <!-- 楼层只用于「认出熟人」：一栋楼几十个团长时，光看名字认不出谁是同事。
+                   无值不占位（不写「楼层待补」这类占位语）。 -->
+              <text v-if="floorText(l)" class="lp__floor">{{ floorText(l) }}</text>
+            </view>
+            <text class="lp__meta">{{ levelText(l) }}</text>
           </view>
           <text v-if="l.id === currentId" class="lp__tag">当前</text>
           <text v-else class="lp__go">选择</text>
@@ -39,10 +44,17 @@
         <text class="lp__empty-sub">开团后由平台统一安排配送；你也可以申请成为本楼团长。</text>
       </view>
 
-      <!-- 佣金归属说明：这是钱的事，必须在选中之前说清楚 -->
+      <!-- 佣金归属说明：这是钱的事，必须在选中之前说清楚。
+           ⚠️ 2026-12-03：第一句「请选择你认识的团长」是**防「选错人」的唯一手段**，不能省 ——
+              系统只能保证这单**团长看得见**（进他的本楼订单列表），
+              但**无法保证他真的去送**：送不送是人情，不是代码。
+              「认识」这件事只有用户自己在点之前能判断，所以必须在这里提示，不能事后解释。 -->
       <view class="lp__foot">
+        <text class="lp__foot-text lp__foot-text--first">
+          请选择你认识的团长——团长只给自己团里的同事送餐，选错了可能没人送到你工位。
+        </text>
         <text class="lp__foot-text">
-          团长只服务本楼。你选择的团长将负责本楼配送，之后下单的佣金归 TA；已成交订单的归属不变。
+          团长只服务本楼；之后下单的佣金归 TA，已成交订单的归属不变。
         </text>
       </view>
     </view>
@@ -69,6 +81,20 @@
  *
  * 不用「出餐 / 取餐 / 自提」；这里是「配送」与「工位」。
  * 佣金归属必须在**选中之前**说明（`lp__foot`），不是选完再解释。
+ *
+ * ## 为什么第一句必须是「请选择你认识的团长」（2026-12-03）
+ *
+ * 本业务的本质是**熟人代餐**：团长不是职业送餐员，他只给自己团里的同事送。
+ * 代码能保证的只有「这单团长看得见」（进他的本楼订单列表），
+ * **保证不了他真的去送** —— 送不送是人情，不是代码。
+ * 于是「选错人」这件事，系统事后没有任何补救手段（没有派单、没有强制履约）。
+ * ⇒ 唯一能防住它的，就是让用户在**点之前**知道要选认识的人。这句话不能省。
+ *
+ * ## 楼层（`floor`）
+ *
+ * 一栋楼几十个团长时，光看名字认不出谁是自己同事；楼层是用户**唯一能自己核对**的线索。
+ * 字段由后端在 `HomeLeaderBrief` 上加，端上按**可选**接（见 `LeaderFloorBrief`），
+ * 没有值就不占位。
  */
 import type { HomeLeaderBrief } from '@abox/shared-types';
 import { computed, nextTick, ref, watch } from 'vue';
@@ -99,6 +125,26 @@ const LEVEL_TEXT: Record<string, string> = {
 
 function levelLabel(level: string): string {
   return LEVEL_TEXT[level] ?? level;
+}
+
+/**
+ * 候选池里的一条 = `HomeLeaderBrief` + **后端同批加入**的 `floor`
+ *
+ * ⚠️ 这里用交叉类型而不是直接改 `packages/shared-types`（那是后端的文件，两边同时改
+ *    同一个类型必然冲突）。后端字段一落地，本类型自动退化成本体，无需再动。
+ * ⚠️ 按**可选**处理：线上旧版接口 / 老楼没配楼层时该字段不存在，此时不占位。
+ */
+type LeaderFloorBrief = HomeLeaderBrief & { floor?: string | null };
+
+/** 楼层文案（`12F`）；无值返回空串 ⇒ 模板侧 `v-if` 整块不渲染 */
+function floorText(l: HomeLeaderBrief): string {
+  const floor = (l as LeaderFloorBrief).floor;
+  return typeof floor === 'string' ? floor.trim() : '';
+}
+
+/** 副标题：有等级写等级，没有就只写身份（不渲染成「· 团长」这种断头句） */
+function levelText(l: HomeLeaderBrief): string {
+  return l.level ? levelLabel(l.level) : '团长';
 }
 
 function initial(name: string | null): string {
@@ -274,10 +320,33 @@ function onPick(leaderId: number): void {
   min-width: 0;
 }
 
+.lp__name-row {
+  display: flex;
+  align-items: center;
+  gap: $space-1;
+  min-width: 0;
+}
+
 .lp__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   font-size: $fs-body;
   font-weight: bold;
   color: $c-text;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 楼层：与右侧「当前」标同一族（同一种 chip 语言），用户扫列表时能横向对齐比较 */
+.lp__floor {
+  flex: none;
+  padding: 4rpx 16rpx;
+  font-size: $fs-micro;
+  color: $c-gold-fg;
+  background: $c-surface;
+  border: 1rpx solid $c-gold-bd;
+  border-radius: $radius-sm;
 }
 
 .lp__meta {
@@ -327,8 +396,17 @@ function onPick(leaderId: number): void {
 }
 
 .lp__foot-text {
+  display: block;
   font-size: $fs-caption;
   line-height: 1.7;
   color: $c-text-weak;
+
+  /* 第一句是「别选错人」的唯一提示，故用主文字色 + 加粗抬高权重；
+     第二句讲佣金归属，属补充信息，保持弱化。 */
+  &--first {
+    margin-bottom: $space-1;
+    font-weight: bold;
+    color: $c-text;
+  }
 }
 </style>

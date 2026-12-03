@@ -120,7 +120,7 @@ describe('evaluateAvailability（用户端完整谓词）', () => {
         cutoffAtMs: CUTOFF_MS,
         cutoffWindowMinutes: WINDOW_MIN,
       }),
-    ).toBe('该办公楼暂未开放预订，请选择列表中的其他办公楼');
+    ).toBe('该办公楼暂未开放预订，请选择其他办公楼，或自己申请成为团长');
   });
 
   it('★ 求值全序护栏：停售与结构层仍优先于「无团长」', () => {

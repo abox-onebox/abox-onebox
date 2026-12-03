@@ -51,15 +51,23 @@ export function isSelfPurchase(
  * 「这单的佣金归不归这个团长」——**未归属订单不计佣**（2026-12-03 用户口径）
  *
  * ## 为什么要有这条
- * 「未选团长」下的订单**刻意落 `team_leader_id = NULL`**（归属不猜人）。
- * 但履约是楼维度的：`LeaderOrderService.applyScope` 把
- * 「`teamLeaderId IS NULL` 且同楼」的订单划进本楼团长的可见范围 —— 他要负责送到工位。
- * 于是同一张孤儿单出现了**两个事实**：
+ * 无归属订单（`team_leader_id IS NULL`）有两个来源：团长**自购单**（不能跟随自己，
+ * 只能落 NULL）与 2026-12-03 之前的存量孤儿单。归属一律不猜。
+ * 但履约历史上是楼维度的 —— 旧口径的工作台把「`teamLeaderId IS NULL` 且同楼」的订单
+ * 一律划进本楼团长的可见范围，于是同一张孤儿单出现了**两个事实**：
  *   · 他确实交付了（事实，照记）；
  *   · 他没有归属（钱，不该给）。
  * 分不清这两件事，就会出现「手动确认发了佣金、自动确认（`auto-confirm.task` 把 NULL
  * 归入 `orphans`）不发」——**同一张单经不同路径得出两种钱的结论**，这是本项目
  * 头号顽疾「两个真相」。用户口径：**严格不计佣**，一分不产生。
+ *
+ * ## ⚠️ 归属与可见范围自 2026-12-03 起是**同一件事**
+ * 可见范围已收紧为「归属我的单 **或** `team_leader_id IS NULL` 且同楼 **且下单人就是我**」
+ * （唯一实现 `common/utils/order-scope.ts` 的 `applyLeaderOrderScope`）。
+ * ⇒ 「他看得见但不属于他」这类孤儿单**从源头不再产生**：别人的无归属单，他压根看不见，
+ *   也就不存在「他负责送到工位」这回事。
+ * 本函数仍是**钱的唯一判据**，且与可见范围同源（都只认 `team_leader_id = 我`）——
+ * 前者回答「钱给谁」，后者回答「谁看得见」，两者现在指向同一个人，不再分叉。
  *
  * ## 为什么判据放在这里而不是各调用点
  * 调用点会变多（L9 手动确认 / 4.4 自动兜底 / 将来补确认），每处手写一遍 `if`
@@ -125,6 +133,29 @@ export function checkFollowTarget(args: {
   return null;
 }
 
+/**
+ * 「这个团长档案是不是**在职**」—— 判据的唯一实现（2026-12-03 收口）
+ *
+ * 此前这段判断在本仓写了两份形态、共 8 处（`leader.status === LeaderStatus.ACTIVE`
+ * 的裸比较散在 `auth` / `meal` / `order` / `leader-guard` / `leader-lookup` /
+ * `invite` 等处）。之所以收口到本文件：**「是不是在职团长」是要教给端上的事实**
+ * （U1 的 `isActiveLeader`、自购例外、团长端准入），它一旦分叉，
+ * 就会出现「首页说你是团长、下单时又说你不是」。
+ *
+ * ⚠️ 只回答「档案在职」，**不回答**「他有没有在这个楼下单的资格」——
+ *    那还要看 `leaderServesBuilding`（同楼）。
+ * ⚠️ 空值一律 `false`：`Number(null) === 0`、`Number(undefined) === NaN`，
+ *    不守卫会把「没有团长档案」误判成某种状态。
+ *
+ * 命名保留 `isLeaderActive`（`invite.service.ts` 早已导出同名函数，签名一致）：
+ * 那次是同一判据的第一份，本次把它**移到公共位置**并由原处 re-export，
+ * 避免多出一个「看起来不一样但其实是同一件事」的新名字。
+ */
+export function isLeaderActive(status: number | null | undefined): boolean {
+  if (status == null) return false;
+  return Number(status) === LeaderStatus.ACTIVE;
+}
+
 /** `pickContactLeader` 只需要这四个字段（完整实体与精简投影都能直接传） */
 export interface ContactLeaderLike {
   id: number;
@@ -142,10 +173,16 @@ export interface ContactLeaderLike {
  * 端上只能兜成「本楼团长」四个字，用户仍然不知道该找谁。
  *
  * ## 为什么回落的是「本楼」而不是「随便一个」
- * 履约本身是楼维度的：`LeaderOrderService.applyScope` 本来就把
- * 「`team_leader_id IS NULL` 且同楼」的订单划进本楼团长的可见范围（他要负责送到工位）。
- * 所以「无归属订单由本楼团长履约」不是这里新造的规则，而是**与工作台同一口径**。
- * 归属（佣金）仍然是 NULL —— 本函数只解决「找谁」，不解决「钱给谁」。
+ * 用户能接受的答案是「你所在那栋楼的团长」，跨楼给一个人名只会让他去找一个
+ * 管不着自己这单的人。故候选按**订单所在楼 + 在职**过滤（`leaderServesBuilding`）。
+ *
+ * ## ⚠️ 本函数给的是「联系入口」，**不是**「履约归属」（2026-12-03 订正）
+ * 旧注释这里写的是「可见范围本来就包含同楼 NULL 单，所以他负责送到工位」——
+ * 那条口径已废止：可见范围收紧为「归属我的 **或** 同楼 NULL **且下单人就是我**」
+ * （见 `common/utils/order-scope.ts`）。也就是说，回落出来的这位团长
+ * **未必看得见这张单**，更不能据此认为他该为它负责。
+ * 本函数只回答「用户点代退/咨询时，屏幕上该显示谁的名字和电话」——
+ * 钱（佣金）仍然只认 `isOrderAttributedTo` 的 `team_leader_id`，两者不要混。
  *
  * @param rows          候选团长（调用方按楼查，或按单查）
  * @param orderLeaderId 订单上的 `team_leader_id`（可能为 null / 已停职 / 跨楼脏数据）

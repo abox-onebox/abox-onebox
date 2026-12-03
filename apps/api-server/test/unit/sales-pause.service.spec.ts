@@ -411,12 +411,20 @@ describe('OrderAvailabilityService · 停售接线（W1）', () => {
     });
     expect(leaderRepo.findOne).toHaveBeenCalledTimes(1);
 
-    // 负样本：无在职团长 ⇒ 判不可下单，文案走 reasonText() 唯一出口
+    /**
+     * 负样本：无在职团长 ⇒ 判不可下单，文案走 `reasonText()` 唯一出口。
+     *
+     * ⚠️ 期望值是**逐字**比对的，改文案必须同步改这里（2026-12-03 就漏同步过一次）
+     *    —— 文案原为「…请选择列表中的其他办公楼」，现为
+     *    「…请选择其他办公楼，**或自己申请成为团长**」：
+     *    熟人模型下「楼里没团长」的人出路是**自己当团长**（可选团长列表此时是空的），
+     *    只留「换楼」等于把他推去选一个没有候选的列表。故别把文案改回旧口径。
+     */
     leaderRepo.findOne.mockResolvedValueOnce(null);
     const blocked = await svc.forBuilding(MEAL_DATE, 1);
     expect(blocked.canOrder).toBe(false);
     expect(blocked.reason).toBe('leader_unavailable');
-    expect(blocked.reasonText).toBe('该办公楼暂未开放预订，请选择列表中的其他办公楼');
+    expect(blocked.reasonText).toBe('该办公楼暂未开放预订，请选择其他办公楼，或自己申请成为团长');
   });
 
   it('WHEN 停售生效 THEN 文案含运营填的 reason', async () => {

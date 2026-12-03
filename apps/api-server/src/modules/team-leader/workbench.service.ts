@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 
 import {
   DELIVERY_STATUS_LABEL,
@@ -15,6 +15,7 @@ import { BizConfigService } from '../../common/services/biz-config.service';
 import { OrderAvailabilityService } from '../../common/services/order-availability.service';
 import { toFen } from '../../common/utils/money';
 import { currentTimeline, formatTimeOfDay } from '../../common/utils/order-timeline';
+import { applyLeaderOrderScope, LEADER_ORDER_ALIAS } from '../../common/utils/order-scope';
 import { addDays, arrivalAtOf, cutoffAtOf, todayBj, toBjIso } from '../../common/utils/time';
 import { Building } from '../../database/entities/building.entity';
 import { TeamLeader } from '../../database/entities/leader.entity';
@@ -215,17 +216,18 @@ export class LeaderWorkbenchService {
     };
   }
 
-  /** 所辖订单（mealDate + 团长范围） */
+  /**
+   * 所辖订单（mealDate + 团长范围）
+   *
+   * ⚠️ 范围判据**不在本文件**，唯一实现在 `common/utils/order-scope.ts`。
+   *    这里原本自己写了一遍与 `LeaderOrderService.applyScope` 逐字相同的 SQL
+   *    （`teamLeaderId = 我 OR (NULL AND 同楼)`）—— 2026-12-03 收紧可见范围时
+   *    若只改一处，就会出现「工作台战报算的是 20 个团长的单、列表只显示我的」，
+   *    两个数字打架且都不报错。
+   */
   private async scopeOrders(leader: TeamLeader, mealDate: string): Promise<Order[]> {
     const qb = this.orderRepo.createQueryBuilder('o').where('o.mealDate = :mealDate', { mealDate });
-    qb.andWhere(
-      new Brackets((w) => {
-        w.where('o.teamLeaderId = :leaderId', { leaderId: Number(leader.id) }).orWhere(
-          '(o.teamLeaderId IS NULL AND o.buildingId = :buildingId)',
-          { buildingId: Number(leader.buildingId) },
-        );
-      }),
-    );
+    applyLeaderOrderScope(qb, leader, LEADER_ORDER_ALIAS);
     return qb.getMany();
   }
 }

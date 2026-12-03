@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 
-import { LeaderLevel, LeaderStatus } from '@abox/shared-types';
+import { LeaderLevel } from '@abox/shared-types';
 
 import { normalizePage, paginate } from '../../common/utils/response';
 import { now } from '../../common/utils/time';
@@ -349,5 +349,12 @@ export class LeaderInviteService {
   }
 }
 
-/** 复用：判断团长是否在职（供本模块内多处判定，避免字面量散落） */
-export const isLeaderActive = (status: number): boolean => status === LeaderStatus.ACTIVE;
+/**
+ * 复用：判断团长是否在职
+ *
+ * ⚠️ 2026-12-03 起**实现已移到** `common/utils/leader-scope.ts` 的 `isLeaderActive`
+ *    （U1 的 `isActiveLeader`、下单的自购例外、团长端准入全用同一份）。
+ *    这里只做 re-export，保留既有引用路径不扩散改动；**不要再写回裸比较** ——
+ *    那正是「首页说你是团长、下单时又说你不是」的来源。
+ */
+export { isLeaderActive } from '../../common/utils/leader-scope';

@@ -289,7 +289,7 @@
  *    记给了种子假团长，真团长查不到、佣金也发不出去。
  */
 import { computed, ref } from 'vue';
-import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
+import { onLoad, onShareAppMessage, onShow } from '@dcloudio/uni-app';
 import type { HomeDailyResult, LeaderInviteLanding, MealItemView } from '@abox/shared-types';
 import { LEADER_LEVEL_META, LeaderLevel } from '@abox/shared-types';
 
@@ -300,7 +300,7 @@ import { fetchSupplierQualifications } from '@/api/traceability';
 import { ApiError, CODE_BUILDING_UNBOUND } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { useCountdown } from '@/composables/use-countdown';
-import { buildUrl, navigateTo } from '@/utils/router';
+import { buildUrl, navigateTo, pageQuery } from '@/utils/router';
 import { bindLeaderByInvite } from '@/utils/auth';
 import { takePendingInviteCode } from '@/utils/invite-entry';
 import { formatMealDate, formatTime } from '@/utils/format';
@@ -653,6 +653,8 @@ async function load(): Promise<void> {
     quantity.value = 1;
     // 以服务端剩余秒数起表，规避设备时钟偏差
     start(d.countdownSec);
+    // 从下单页「去选团长」过来时，数据到位后再开弹层（见 pendingPickLeader）
+    consumePendingPickLeader();
   } catch (e) {
     if (daily.value === null) loadError.value = e instanceof ApiError ? e : null;
     toastApiError(e);
@@ -718,6 +720,31 @@ function openLeaderPicker(): void {
 
 function closeLeaderPicker(): void {
   leaderPickerVisible.value = false;
+}
+
+// ---- 从下单页回来「去选团长」（2026-12-03）----
+
+/**
+ * 待办意图：下单页遇到「还没选团长」（自己没选 / 本地快照过期）时，
+ * `reLaunch('/pages/index/index?pickLeader=1')` 把用户送回首页，由这里接手开弹层。
+ *
+ * ⚠️ 不能在 `onLoad` 里立刻开：弹层候选池是 `daily.leaders`，那一刻还没拉到 ——
+ *    弹出来是空列表，而 `openLeaderPicker()` 对空候选的处理是「跳去选楼页」，
+ *    用户就被从一个死路丢进另一个死路（他要选**本楼**团长，不是换楼）。
+ *    故先记标记，等 `load()` 成功后再消费。
+ */
+let pendingPickLeader = false;
+
+function consumePendingPickLeader(): void {
+  if (!pendingPickLeader) return;
+  pendingPickLeader = false;
+  if (!daily.value?.leaders?.length) {
+    // 本楼确实没有可跟随的团长：**不跳选楼页**（那里解决不了这个问题），
+    // 页面下方本来就有「申请成为团长」的入口，这里只把话说清楚。
+    uni.showToast({ title: '本楼暂无团长，可直接申请成为团长', icon: 'none' });
+    return;
+  }
+  leaderPickerVisible.value = true;
 }
 
 /**
@@ -825,6 +852,15 @@ async function syncLeader(): Promise<void> {
     // 对账失败不阻断首页；保留本地上一值（可能陈旧，但绝不让页面崩溃）
   }
 }
+
+onLoad((options) => {
+  // 下单页「去选团长」入口（`?pickLeader=1`）。
+  // ⚠️ 这里只记标记，真正开弹层的时机交给 `load()` 成功之后（见 consumePendingPickLeader）——
+  //    此刻 `daily` 还是 null，弹出来会是空列表。
+  if (pageQuery(options as Record<string, unknown>, 'pickLeader') === '1') {
+    pendingPickLeader = true;
+  }
+});
 
 onShow(() => {
   void load();

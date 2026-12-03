@@ -57,6 +57,20 @@ export const CODE_BUILDING_UNBOUND = 20016;
  */
 export const CODE_SALES_PAUSED = 60009;
 
+/**
+ * 下单必须已有团长（`30026 LEADER_REQUIRED`，2026-12-03 新增）
+ *
+ * 业务变了：ABox 是**熟人代餐**，团长只给自己团里的人送，所以「没选团长 = 下不了单」。
+ * 服务端 `POST /orders` 硬拦并回带 `data.action` 说明成因：
+ *   · `select_leader`   —— 从没选过团长
+ *   · `leader_inactive` —— 选过，但那位团长已不再服务本楼（停职 / 换楼）
+ *
+ * ⚠️ 端上**不能**自己判「有没有团长」来提前拦：`daily.leader` 是页面打开时的快照，
+ *    用户在别处（首页弹层 / 另一台设备）改了归属，快照就过期了。
+ *    以服务端这一码为准，端上只负责给出下一步动作（去选团长）。
+ */
+export const CODE_LEADER_REQUIRED = 30026;
+
 /** 业务异常（携带服务端 code / data / requestId，便于端上分支与排障） */
 export class ApiError extends Error {
   readonly code: number;
