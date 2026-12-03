@@ -148,25 +148,12 @@ export function fetchShareMaterial(): Promise<LeaderShareMaterialData> {
   return http.get<LeaderShareMaterialData>('/leader/share');
 }
 
-export interface LeaderQrcodeData {
-  inviteCode: string;
-  scene: string;
-  path: string;
-  /** clamp 后的实际宽度（`[280, 1280]`） */
-  width: number;
-  qrcodeUrl: string | null;
-  /** 码图 base64（不含 data: 前缀）：端上海报合成写本地临时文件用，绕开 downloadFile 域名白名单 */
-  qrcodeBase64?: string | null;
-  mock: boolean;
-  tips: string;
-}
-
-/** L3 · 生成小程序码（服务端 clamp 宽度；未接微信能力时返回 mock 标记） */
-export function generateLeaderQrcode(width?: number): Promise<LeaderQrcodeData> {
-  return http.post<LeaderQrcodeData>(
-    `/leader/share/qrcode${width ? `?width=${encodeURIComponent(String(width))}` : ''}`,
-  );
-}
+// L3 `POST /leader/share/qrcode` 端上**刻意不提供封装函数**（2026-12-03 删除，删因写全）：
+// ① 用户 2026-12-01 裁定分享「就一个方式＝分享卡片」（`pages/leader/share.vue:120`），
+//    码图/海报没有端上入口 ⇒ 该导出恒 0 页面引用，`admin:coverage` 长期恒红；
+// ② **后端端点与 `share.service.generateQrcode()` 保留** —— `scripts/e2e-m2.mjs:1085` 与
+//    `:1476` 真在调它（含「退出团长后码图应失效」的断言），且它是码图能力的唯一出口；
+// ③ 将来若要做海报合成，把这 6 行封装加回来即可（服务端宽度 clamp 与 mock 标记都已就绪）。
 
 // ---------------------------------------------------------------------------
 // L14–L18 · 团长档案 / 规则 / 协议 / 申请
