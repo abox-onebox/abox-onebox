@@ -27,8 +27,20 @@
  *   ③ `leader-order.service.ts` L9 的 SQL（`status IN (...) AND mealDate <= :today`）。
  *      JS 与 SQL 无法共用实现，故由单测同时钉住函数与常量。
  *
- * ⚠️ **与「自动确认」不是一回事**：`auto-confirm.task` 仍只推进 `delivered`，
- *    对卡在更前面的单只告警、**不猜**（fail-closed）。本判据只服务**人工**确认路径。
+ * ## ⭐ 自动兜底与人工确认**共用本判据**（2026-12-03 用户口径）
+ *
+ * 用户原话：「团长不手动确认时，自动兜底要能兜住，且与手动判据同源。」
+ *
+ * 故 `OrderService.autoConfirmByDate`（T 日 14:00 跑批 + 手动补跑）**直接 import**
+ * 本文件的 `CONFIRMABLE_FROM_STATUSES` 与 `canLeaderConfirm`，不再自己写一份
+ * 「只认 delivered」的窄集合。改前两条路径宽严不同：团长在团长页点得动 `cut_off` 的单，
+ * 系统 14:00 却不认 —— 同一张单两个结论，佣金一分不产生（生产实证见上）。
+ *
+ * ⚠️ 但要分清**确认**与**计佣**两件事，别把它们当作同一条规则：
+ *   · 确认（订单收口）= 本判据；
+ *   · 计佣 = `CommissionService.accrueForOrders` 内的归属守卫
+ *     （`isOrderAttributedTo` / 自购判据）——「能确认但不给钱」是**合法组合**
+ *     （孤儿单：货送到了要收口，`team_leader_id` 为空则没有佣金对象）。
  */
 import { OrderStatus } from '@abox/shared-types';
 

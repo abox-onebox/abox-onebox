@@ -44,37 +44,42 @@ import { currentTimeline, formatTimeOfDay } from '../../common/utils/order-timel
  */
 export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.PENDING_PAY]: [OrderStatus.PAID, OrderStatus.CANCELLED],
-  // ⭐ 2026-12-03：`→ completed` 是**团长手动确认交付**那条边（L9）。
-  //    缺口形状：`截单 → 备货 → 配送 → 送达` 全靠后台人工点，没人点就永久停在 cut_off，
-  //    而团长连自己的单都确认不了（原先只认 delivered）⇒ 25 笔订单卡在已截单。
-  //    门槛改为「交付日已到」后，这四个状态都能被团长直接确认成 completed。
-  //    ⚠️ 与「自动确认」不是一回事：`auto-confirm.task` 仍只推进 `delivered`，
-  //       对卡在更前面的单只告警、不猜（fail-closed）。这里是**人工**路径，有人担责。
+  // ⭐ 2026-12-03：`→ completed` 这几条边现在有**两条**写入路径，判据同源：
+  //    ① **团长手动确认**（L9 `LeaderOrderService.confirmPickup`）—— 有人担责；
+  //    ② **系统兜底收口**（`OrderService.autoConfirmByDate`，T 日 14:00 跑批 / 手动补跑）
+  //       —— 团长不点时替他把订单闭环（用户口径：兜底要能兜住，且与手动判据同源）。
+  //    两者都读同一个 `CONFIRMABLE_FROM_STATUSES` + `mealDate <= 今天` 闸门
+  //    （`leader-confirm-gate.ts`），故本表「有 `→ COMPLETED` 的源状态」必须与之**双向相等**
+  //    —— 由 `leader-confirm-gate.spec.ts` 与门禁 `order:edges` 双钉。
+  //    缺口形状（改判据前的生产实证）：`截单 → 备货 → 配送 → 送达` 全靠后台人工点，
+  //    没人点就永久停在 cut_off，而团长连自己的单都确认不了（原先只认 delivered）
+  //    ⇒ 实测 25 笔订单卡在已截单、另一笔跨了一个多月佣金一分不产生。
   [OrderStatus.PAID]: [
     OrderStatus.CUT_OFF,
-    OrderStatus.COMPLETED, // 团长手动确认（L9）
+    OrderStatus.COMPLETED, // 团长手动确认（L9）/ 系统兜底收口（auto-confirm）
     OrderStatus.CANCELLED,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
   [OrderStatus.CUT_OFF]: [
     OrderStatus.COOKED,
-    OrderStatus.COMPLETED, // 团长手动确认（L9）
+    OrderStatus.COMPLETED, // 团长手动确认（L9）/ 系统兜底收口（auto-confirm）
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
   [OrderStatus.COOKED]: [
     OrderStatus.DELIVERING,
-    OrderStatus.COMPLETED, // 团长手动确认（L9）
+    OrderStatus.COMPLETED, // 团长手动确认（L9）/ 系统兜底收口（auto-confirm）
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
   [OrderStatus.DELIVERING]: [
     OrderStatus.DELIVERED,
-    OrderStatus.COMPLETED, // 团长手动确认（L9）
+    OrderStatus.COMPLETED, // 团长手动确认（L9）/ 系统兜底收口（auto-confirm）
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
   [OrderStatus.DELIVERED]: [
+    // T11：系统批量确认的**主路径**，也是团长手动确认的最后一站（两条路径共用这条边）
     OrderStatus.COMPLETED,
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段

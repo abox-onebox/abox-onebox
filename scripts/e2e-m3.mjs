@@ -11491,14 +11491,21 @@ async function main() {
         body: { date: D29C },
       });
       const c29 = conf29.body?.data?.result;
+      /**
+       * ⚠️ **2026-12-03 口径变更**：自动确认的判据与手动确认（L9）**同源**
+       *    （`CONFIRMABLE_FROM_STATUSES` + `mealDate <= 今天`），不再是「只转 delivered」。
+       *    用户口径：「团长不手动确认时，自动兜底要能兜住，且与手动判据同源。」
+       *    故本节断言随之改写：`paid/cut_off/cooked/delivering` 四单**也会被收口**，
+       *    但**仍报为履约异常**（异常快照取在确认之前）—— 见下方两条 assert。
+       */
       assert(
-        conf29.body?.code === 0 && conf29.body?.data?.date === D29C && c29?.confirmedCount === 2,
+        conf29.body?.code === 0 && conf29.body?.data?.date === D29C && c29?.confirmedCount === 6,
         '§29 4.4 补跑按**传入日期**执行并回显 `date`（补跑与跑批共用同一执行口，故补跑的数与跑批一致）',
         `code=${conf29.body?.code} date=${conf29.body?.data?.date} confirmed=${c29?.confirmedCount}`,
       );
       assert(
-        c29?.confirmedQuantity === 3 && c29?.commissionFen === 696,
-        '⭐ §29 4.4 确认 **2 单 / 3 份** 并计佣 **¥6.96**（= round2(51.60×9%) + round2(25.80×9%)）—— 费率取**计佣时的等级快照**（正式 9%），不是「当前费率」',
+        c29?.confirmedQuantity === 7 && c29?.commissionFen === 1624,
+        '⭐ §29 4.4 确认 **6 单 / 7 份** 并计佣 **¥16.24**（= round2(51.60×9%) + 5×round2(25.80×9%)）—— 费率取**计佣时的等级快照**（正式 9%），不是「当前费率」',
         `份数=${c29?.confirmedQuantity} 佣金分=${c29?.commissionFen}`,
       );
       assert(
@@ -11506,9 +11513,10 @@ async function main() {
           c29?.notDelivered?.byStatus?.paid === 1 &&
           c29?.notDelivered?.byStatus?.cut_off === 1 &&
           c29?.notDelivered?.byStatus?.delivering === 1 &&
-          c29?.notDelivered?.byStatus?.cooked === 1,
-        '⭐⭐ §29 4.4 **只转 `delivered`**：`paid`/`cut_off`/`cooked`/`delivering` 共 4 单报为**履约异常** —— 在 14:00 替一张**没送到**的单确认收货，比不确认危险得多（它会把「货没到」这个事实永久抹掉）',
-        `异常=${c29?.notDelivered?.count} byStatus=${JSON.stringify(c29?.notDelivered?.byStatus)}`,
+          c29?.notDelivered?.byStatus?.cooked === 1 &&
+          c29?.abnormalConfirmed === 4,
+        '⭐⭐ §29 4.4 **异常快照取在确认之前**：`paid`/`cut_off`/`cooked`/`delivering` 共 4 单报为**履约异常**（其中 4 单本次已被兜底收口）—— 若确认后才统计，计数会恒为 0，出餐/配送掉链子这事就永远看不见了',
+        `异常=${c29?.notDelivered?.count} 已收口=${c29?.abnormalConfirmed} byStatus=${JSON.stringify(c29?.notDelivered?.byStatus)}`,
       );
       assert(
         c29?.orphanConfirmed === 1,
@@ -11525,14 +11533,14 @@ async function main() {
       assert(
         st29of.get(`${PREFIX29}D1`) === 'completed' &&
           st29of.get(`${PREFIX29}D2`) === 'completed' &&
-          st29of.get(`${PREFIX29}P1`) === 'paid' &&
-          st29of.get(`${PREFIX29}C1`) === 'cut_off' &&
-          st29of.get(`${PREFIX29}V1`) === 'delivering' &&
-          st29of.get(`${PREFIX29}K1`) === 'cooked' &&
+          st29of.get(`${PREFIX29}P1`) === 'completed' &&
+          st29of.get(`${PREFIX29}C1`) === 'completed' &&
+          st29of.get(`${PREFIX29}V1`) === 'completed' &&
+          st29of.get(`${PREFIX29}K1`) === 'completed' &&
           st29of.get(`${PREFIX29}X1`) === 'completed' &&
           st29of.get(`${PREFIX29}N1`) === 'completed' &&
           st29of.get(`${PREFIX29}Z1`) === 'cancelled',
-        '⭐ §29 状态已落库：`delivered → completed`；履约异常四单**原样不动**；已终态 / 已取消的**不被再动**',
+        '⭐ §29 状态已落库：可确认的六单（含卡在 `paid`/`cut_off`/`cooked`/`delivering` 的那四单）→ `completed`；已终态 / 已取消的**不被再动**',
         ['D1', 'D2', 'P1', 'C1', 'V1', 'K1', 'X1', 'N1', 'Z1']
           .map((k) => `${k}=${tag29(k)}`)
           .join(' '),
@@ -11562,13 +11570,30 @@ async function main() {
         '§29 无归属团长的单**不产生佣金行**（`ab_commission` 里查无此单）',
         `佣金行数=0`,
       );
+      /**
+       * ⭐ 2026-12-03 新增：「卡在履约途中的单」这次**真的计了佣**，且金额按各自份数算。
+       * 只断言总额会放过「某一单漏计佣但另一单多计」这类错，故逐单点一下。
+       */
+      const cm29of = new Map(
+        readRows(
+          'SELECT order_no, amount, quantity FROM ab_commission WHERE team_leader_id = ?',
+          [lid29],
+        ).map((r) => [String(r.order_no), r]),
+      );
+      assert(
+        cm29of.size === 6 &&
+          Number(cm29of.get(`${PREFIX29}C1`)?.amount) === 2.32 &&
+          Number(cm29of.get(`${PREFIX29}K1`)?.quantity) === 1,
+        '⭐ §29 卡在 `paid`/`cut_off`/`cooked`/`delivering` 的四单**与已送达单同源计佣**（共 6 条佣金行，`cut_off` 那单 ¥2.32）—— 改前判据只认 `delivered`，这四单会一直卡着、佣金一分不产生',
+        `佣金行=${cm29of.size} C1=${cm29of.get(`${PREFIX29}C1`)?.amount}`,
+      );
 
       const ld29a = leader29();
       assert(
-        Number(ld29a?.total_orders) === 3 &&
+        Number(ld29a?.total_orders) === 7 &&
           Number(ld29a?.total_commission) === 0 &&
           !readDb('SELECT balance FROM ab_balance WHERE user_id = ?', [uid29]),
-        '⭐⭐ §29 **「事实」与「钱」分开记**：计佣后 `total_orders`=3（事实，计佣时累加）而 `total_commission`=0 且**余额账户都还没建**（钱，入账时才动）—— 若把事实也留到入账才记，补入账会把单数**重复加上去**并污染 `last_order_at`',
+        '⭐⭐ §29 **「事实」与「钱」分开记**：计佣后 `total_orders`=7（事实，计佣时累加；= 2+1+1+1+1+1 份）而 `total_commission`=0 且**余额账户都还没建**（钱，入账时才动）—— 若把事实也留到入账才记，补入账会把单数**重复加上去**并污染 `last_order_at`',
         `total_orders=${ld29a?.total_orders} total_commission=${ld29a?.total_commission} 余额行=${readDb('SELECT balance FROM ab_balance WHERE user_id = ?', [uid29]) ? '有' : '无'}`,
       );
 
@@ -11608,8 +11633,8 @@ async function main() {
         conf29b.body?.code === 0 &&
           c29b?.confirmedCount === 0 &&
           c29b?.notDelivered?.count === 4 &&
-          cmCount29 === 2,
-        '⭐ §29 4.4 **幂等**：重跑 `confirmedCount=0`（已确认的不再动）、异常计数不变、佣金行**仍为 2 条** —— 逐单条件更新 + `uk_commission_order_type` 双层保险',
+          cmCount29 === 6,
+        '⭐ §29 4.4 **幂等**：重跑 `confirmedCount=0`（已确认的不再动）、异常快照不变（仍是确认前那 4 单）、佣金行**仍为 6 条** —— 逐单条件更新 + `uk_commission_order_type` 双层保险',
         `confirmed=${c29b?.confirmedCount} 异常=${c29b?.notDelivered?.count} 佣金行=${cmCount29}`,
       );
 
@@ -11622,10 +11647,10 @@ async function main() {
       assert(
         settle29.body?.code === 0 &&
           settle29.body?.data?.date === D29C &&
-          s29?.scanned === 2 &&
-          s29?.settled === 2 &&
-          s29?.amountFen === 696,
-        '⭐ §29 4.5 佣入账：扫到 2 条 `pending` → 全部入账 **¥6.96**（与 D35 是**同一个 `settlePending()`**，不存在第二套入账逻辑）',
+          s29?.scanned === 6 &&
+          s29?.settled === 6 &&
+          s29?.amountFen === 1624,
+        '⭐ §29 4.5 佣入账：扫到 6 条 `pending` → 全部入账 **¥16.24**（与 D35 是**同一个 `settlePending()`**，不存在第二套入账逻辑）',
         `code=${settle29.body?.code} scanned=${s29?.scanned} settled=${s29?.settled} 金额分=${s29?.amountFen}`,
       );
       assert(
@@ -11640,10 +11665,10 @@ async function main() {
       assert(
         String(cmD1b?.status) === 'settled' &&
           cmD1b?.settled_at !== null &&
-          Number(bal29?.balance) === 6.96 &&
-          Number(bal29?.total_in) === 6.96 &&
-          Number(ld29b?.total_commission) === 6.96,
-        '⭐⭐ §29 **两段式第二段**：入账后佣金行 `settled` + `settled_at` 非空、余额 0 → **¥6.96**、`total_in` 同步、团长 `total_commission` 同步 —— 三处**同源**（`creditCommissions` 是唯一把佣金写进余额的地方）',
+          Number(bal29?.balance) === 16.24 &&
+          Number(bal29?.total_in) === 16.24 &&
+          Number(ld29b?.total_commission) === 16.24,
+        '⭐⭐ §29 **两段式第二段**：入账后佣金行 `settled` + `settled_at` 非空、余额 0 → **¥16.24**、`total_in` 同步、团长 `total_commission` 同步 —— 三处**同源**（`creditCommissions` 是唯一把佣金写进余额的地方）',
         `状态=${cmD1b?.status} settled_at=${cmD1b?.settled_at ? '有' : '空'} 余额=${bal29?.balance} total_in=${bal29?.total_in} total_commission=${ld29b?.total_commission}`,
       );
       const blog29 = readDb(
@@ -11651,8 +11676,8 @@ async function main() {
         [uid29],
       );
       assert(
-        Number(blog29?.c) === 2 && Math.round(Number(blog29?.s) * 100) === 696,
-        '§29 入账**逐笔**留余额流水（2 条 `commission` / `direction=+1` / 合计 ¥6.96）—— 余额每一次变动都要有据可查（与 L11 余额、L19 流水可相互验算）',
+        Number(blog29?.c) === 6 && Math.round(Number(blog29?.s) * 100) === 1624,
+        '§29 入账**逐笔**留余额流水（6 条 `commission` / `direction=+1` / 合计 ¥16.24）—— 余额每一次变动都要有据可查（与 L11 余额、L19 流水可相互验算）',
         `流水数=${blog29?.c} 合计分=${Math.round(Number(blog29?.s) * 100)}（原值 ${blog29?.s}）`,
       );
 
@@ -11669,8 +11694,8 @@ async function main() {
         `scanned=${s29b?.scanned} settled=${s29b?.settled}`,
       );
       assert(
-        Number(bal29b?.balance) === 6.96,
-        '§29 重跑**不加钱**（余额仍 ¥6.96）—— 逐行 `UPDATE ... WHERE status="pending"` 以 `affected` 判定归属，并发重复入账进 `skipped`',
+        Number(bal29b?.balance) === 16.24,
+        '§29 重跑**不加钱**（余额仍 ¥16.24）—— 逐行 `UPDATE ... WHERE status="pending"` 以 `affected` 判定归属，并发重复入账进 `skipped`',
         `余额=${bal29b?.balance}`,
       );
 
@@ -11860,8 +11885,8 @@ async function main() {
       );
       const bal29c = readDb('SELECT balance FROM ab_balance WHERE user_id = ?', [uid29]);
       assert(
-        Math.round(Number(bal29c?.balance) * 100) === 232,
-        '§29 已入账佣金被冲销 → 余额同步扣减（6.96 − 4.64 = **¥2.32**）—— 与 §13 的待入账分支正好构成**两条路径的分水岭**：钱进过余额才扣得回来',
+        Math.round(Number(bal29c?.balance) * 100) === 1160,
+        '§29 已入账佣金被冲销 → 余额同步扣减（16.24 − 4.64 = **¥11.60**）—— 与 §13 的待入账分支正好构成**两条路径的分水岭**：钱进过余额才扣得回来',
         `余额=${bal29c?.balance}`,
       );
       assert(
@@ -11910,7 +11935,7 @@ async function main() {
       };
       assert(
         Object.values(left29).every((v) => v === 0),
-        '§29 夹具还原：退款单 / 订单 / 佣金 / 余额 / 团长 / 用户全部清除 —— 佣金行与余额行不还原，下一次重跑的平台负债就会凭空多出 ¥6.96，并让 D38↔D33 的对账断言在「两次读之间」产生假绿',
+        '§29 夹具还原：退款单 / 订单 / 佣金 / 余额 / 团长 / 用户全部清除 —— 佣金行与余额行不还原，下一次重跑的平台负债就会凭空多出 ¥16.24，并让 D38↔D33 的对账断言在「两次读之间」产生假绿',
         `r=${left29.r} o=${left29.o} c=${left29.c} b=${left29.b} l=${left29.l} u=${left29.u}`,
       );
     }

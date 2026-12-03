@@ -71,14 +71,21 @@ export class AutoConfirmTask {
         (r.promotions.length ? ` · 触发晋级 ${r.promotions.length} 人` : ''),
     );
 
-    // ⚠️ 履约异常必须**显式喊出来**：这些单没被确认、佣金也计不了，
-    //    若只混在成功日志里，运营只会看到「确认了 N 单」，异常永远浮不上来。
+    /**
+     * ⚠️ 履约异常必须**显式喊出来**：它回答的是「**这批货是不是没按正常流程送到**」，
+     *    而不是「有几单没确认」—— 2026-12-03 起这些单里除 `pending_pay` 外都会被
+     *    系统兜底收口（`OrderService.autoConfirmByDate` 与手动确认同源）。
+     *    若只混在成功日志里，运营只会看到「确认了 N 单」，出餐/配送环节的问题永远浮不上来。
+     */
     if (r.notDelivered.count) {
       this.logger.warn(
-        `⚠️ date=${date} 有 ${r.notDelivered.count} 单到 14:00 仍未送达` +
+        `⚠️ date=${date} 有 ${r.notDelivered.count} 单到 14:00 仍未走完正常送达流程` +
           `（${Object.entries(r.notDelivered.byStatus)
             .map(([s, n]) => `${s}=${n}`)
-            .join(' / ')}）—— 状态未改动，请人工核查出餐与配送`,
+            .join(' / ')}）` +
+          `—— 其中 ${r.abnormalConfirmed} 单已由系统兜底收口，` +
+          `${r.notDelivered.count - r.abnormalConfirmed} 单仍停在原状态（多为未支付/退款中），` +
+          `请核查出餐与配送`,
       );
     }
   }

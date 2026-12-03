@@ -35,6 +35,7 @@ import {
   now as nowTime,
   payExpireAt,
   toBjIso,
+  todayBj,
   tomorrowBj,
 } from '../../common/utils/time';
 import { currentTimeline, formatTimeOfDay } from '../../common/utils/order-timeline';
@@ -54,6 +55,14 @@ import { RefundService } from '../finance/refund.service';
 import { LeaderPromotionService } from '../team-leader/promotion.service';
 import { CouponService } from '../coupon/coupon.service';
 import { buildTimeline, explainSelfCancelBlock, userStatusText } from './order-state-machine';
+/**
+ * ⭐ 2026-12-03：自动兜底与手动确认（L9）**共用同一判据**
+ *
+ * 直接 import 判据文件本身（`leader-confirm-gate.ts`），而不是从
+ * `leader-order.service` 的 re-export 转一手 —— 判据的**唯一真源**就是那个文件，
+ * 少一层中转就少一处可能被改歪的地方（且那个文件不拖 NestJS 依赖链，单测便宜）。
+ */
+import { canLeaderConfirm, CONFIRMABLE_FROM_STATUSES } from './leader-confirm-gate';
 import { CancelOrderReqDto, CreateOrderReqDto } from './dto/order.dto';
 
 /** 元 → 分（金额跨层只在 service 边界换算一次） */
@@ -90,13 +99,26 @@ export interface AutoConfirmByDateResult {
     commissionFen: number;
   }>;
   /**
-   * ⭐ 该出餐日**既未送达、也未取消/退款**的订单 —— **履约异常**，如实计数、**不改状态**。
+   * ⭐ **确认前的履约异常快照**：该出餐日到 14:00 仍**没走完正常送达流程**的订单。
    *
-   * T 日 11:30 应已送达，到 14:00 仍停在 `paid`/`cut_off`/`cooked`/`delivering`，
-   * 说明出餐或配送环节掉了链子。**不猜**（既不能当已送达而确认，也不能替运营取消），
-   * 只如实报出来，由人工处理 —— fail-closed。
+   * T 日 11:30 应已送达，到 14:00 仍停在 `paid`/`cut_off`/`cooked`/`delivering`
+   * （以及本该在截单时被取消却还活着的 `pending_pay`），说明出餐或配送环节掉了链子。
+   * 它回答的是「**这批货是不是没按正常流程送到**」，**不是**「有几单没确认」。
+   *
+   * ⚠️ **口径变更（2026-12-03）**：这些单里除 `pending_pay` 外，**本次会被系统兜底确认**，
+   *    故本字段是「**确认之前**取下的事实快照」，值恒等于「14:00 时的异常面」，
+   *    不会因为随后被确认而变 0 —— 否则运营永远看不见履约异常（顺序见
+   *    `autoConfirmByDate` 方法头「异常快照必须早于确认」）。
+   *    想知道「其中几单已被本次收口」，看 `abnormalConfirmed`。
    */
   notDelivered: { count: number; byStatus: Record<string, number>; orderNos: string[] };
+  /**
+   * 上述异常快照中，**本次被系统兜底推进为 `completed`** 的单数。
+   *
+   * 与 `notDelivered.count` 的差 = 仍需人工处理（典型：`pending_pay` 未付款不确认，
+   * 退款流程中的单不在可确认集合内）。运营看「差值」才知道还有多少要人管。
+   */
+  abnormalConfirmed: number;
   /**
    * 无归属团长、但订单仍被确认完成的数量。
    *
@@ -198,11 +220,19 @@ export class OrderService {
   ) {}
 
   /**
-   * 14:00 仍未送达即视为**履约异常**的状态集（`autoConfirmByDate` 用）
+   * 14:00 仍**没走完正常送达流程**的状态集 = 履约异常的判据（`autoConfirmByDate` 用）
+   *
+   * ⚠️ **语义是「履约异常」，不是「未确认」**（2026-12-03 口径变更后尤其要分清）：
+   *    异常面 = 到 14:00 还没走到 `delivered` 的那些单。它们如今**会被系统兜底确认**
+   *    （`CONFIRMABLE_FROM_STATUSES`，与手动路径同源），但「没按正常流程送到」这个
+   *    **事实不会因为被确认而消失** —— 确认只是把订单收口，出餐/配送掉链子这件事仍要
+   *    让运营看见。故本集合保留，且它取的是**确认之前**的快照。
    *
    * ⚠️ 只列「仍在履约途中」的状态：`completed`/`cancelled` 是正常终态，退款各态
    *    有自己的流程（用户主动发起，不是履约事故），故都不算异常。
    *    `pending_pay` 在截单时就应被兜底取消，若 14:00 还存在也是异常 —— 一并纳入。
+   *    ⚠️ 但 `pending_pay` **不在** `CONFIRMABLE_FROM_STATUSES` 内（钱没付，不构成交付）
+   *    ⇒ 它只进异常快照，**不会被确认**。两者的差就是这个集合里唯一「确认不了」的那类。
    */
   private static readonly NOT_DELIVERED_STATUSES: OrderStatus[] = [
     OrderStatus.PENDING_PAY,
@@ -1133,33 +1163,42 @@ export class OrderService {
   // ==========================================================================
 
   /**
-   * 自动确认兜底：把 `delivered` 的单批量转 `completed` 并计佣
+   * 自动确认兜底：把「交付日已到、仍未确认」的单批量收口为 `completed`，并按归属计佣
    *
-   * 口径依据：《订单状态机与全链路流转 v1.0》§3 「T 日 14:00 auto-confirm.task ⚠️锚点2
-   * 自动确认收货」+ §二 T11（`delivered → completed`，系统批量）。
+   * ## ⭐ 判据与手动路径（L9 `confirmPickup`）**同源** —— 2026-12-03 用户口径
+   * 用户原话：「团长不手动确认时，自动兜底要能兜住，且与手动判据同源。」
+   *
+   * 判据一律 `canLeaderConfirm(status, mealDate, today)`（`leader-confirm-gate.ts`）：
+   *   · 状态 ∈ `CONFIRMABLE_FROM_STATUSES`（paid / cut_off / cooked / delivering / delivered）；
+   *   · **且** `mealDate <= 今天`（未来单一律不许确认 —— 「提前拿佣金」的风险靠这条封住）。
+   *
+   * ⚠️ **本方法不得再手写一份状态数组**。改前它只认 `delivered`，于是出现
+   *    「团长在团长页点得动、系统 14:00 不认」—— 同一张单两条路径两种结论。
+   *    生产实证：一笔 `meal_date = 2026-11-30` 的单停在 `cut_off`，既没确认也没取消，
+   *    佣金一分不产生、用户端一直显示未完结。
    *
    * ## 为什么要它
-   * 团长可能根本不点「一键分发」（忘了 / 忙 / 失联）。若没有兜底，这些单会永远停在
-   * `delivered`：**订单不闭环、佣金不到账、用户端一直显示「待取餐」**。这条任务是
-   * 「**不依赖人操作**」的兜底能力 —— 团长配合时走 L9（即时），不配合时走它。
+   * 团长可能根本不点「一键分发」（忘了 / 忙 / 失联）。若没有兜底，这些单会永远不闭环：
+   * **订单不闭环、佣金不到账、用户端一直显示「待取餐」**。这条任务是「**不依赖人操作**」
+   * 的兜底能力 —— 团长配合时走 L9（即时），不配合时走它。
    *
-   * ## ⭐ 只转 `delivered`（用户 2026-09-17 裁定）
-   * 状态机 T11 只写了一条边：`delivered → completed`。仍停在 `paid`/`cut_off`/`cooked`/
-   * `delivering` 的单说明**货没送到**（T 日 11:30 应已送达）—— 那是**履约异常**，
-   * 不是「该确认没确认」。对它们：
-   *   · **不改状态**（既不能当已送达而确认，也不能替运营取消）
-   *   · 计入出参 `notDelivered` 并按状态分类，让运营看见
-   *   —— fail-closed：**缺关键事实时不猜**（同 M3-8 `50009`、D41 `40014` 的纪律）。
+   * ## ⭐ 异常快照必须早于确认（顺序不能反）
+   * `notDelivered` 的语义是「**确认前的履约异常快照**」：到 14:00 还没走完
+   * `cooked → delivering → delivered`，说明出餐/配送环节掉了链子。
+   * 快照**必须**在批量确认之前取 —— 一旦先确认再统计，凡是能确认的都已成 `completed`，
+   * 计数恒为 0，运营就**永远看不到**「这批货没按正常流程送到」。
+   * 其中 `pending_pay` **不在** `CONFIRMABLE_FROM_STATUSES` 内（钱没付，不构成交付）
+   * ⇒ 只计入快照、**不确认**。
    *
-   * ⚠️ 已知口径差异（**待裁决，见文档**）：`L9 confirmPickup` 放行 `delivering`
-   *    （团长能确认「配送中」的单），本方法不放行。两者宽严不同是**刻意**的 ——
-   *    团长站在现场，他确认「我收到了」是有信息支撑的；而系统在 14:00 只凭状态
-   *    推断，`delivering` 也可能是「正在路上」，替用户确认收货风险更大。
+   * ## ⭐ 无归属单照常收口（但不计佣）
+   * `team_leader_id IS NULL`（用户未选团长）或团长档案已不存在 ⇒ 订单**照常**推进
+   * `completed`（货送到了，事实必须照记），佣金交给 `accrueForOrders` 内部的
+   * `isOrderAttributedTo` 归属守卫。本方法**不另写**归属判断 —— 第三份表述必然漂移。
    *
-   * ## 幂等
-   * 逐单条件更新（`WHERE id=? AND status='delivered'`），以 `affected` 判定归属 ——
-   * 并发下已被 L9 或上一次跑批确认过的单 `affected=0`，跳过、且**不计佣**
-   * （计佣本身还有 `uk_commission_order_type` 兜底，双层保险）。
+   * ## 幂等与并发
+   * 逐单条件更新（`WHERE id = ? AND status IN (:...CONFIRMABLE_FROM_STATUSES)`），
+   * 以 `affected` 判定归属：并发下已被 L9 或上一次跑批推进过的单 `affected = 0`，
+   * 跳过、且**不计佣**（计佣本身还有 `uk_commission_order_type` 兜底，双层保险）。
    * 故**重跑与手动补跑都安全**，且能补上「上次因故没跑到的单」。
    *
    * ⚡ M5-6 批量化：审计行改为**每个事务末尾一次多值 `INSERT`**（N 条 → 1 条）。
@@ -1173,15 +1212,26 @@ export class OrderService {
    *
    * ⚠️ **晋级审计在事务外**（与 L9 一致）：钱已经计了，审计失败不该把「已确认 + 已计佣」
    *    整体回滚，故只记日志、不抛错。
+   *
+   * ## 审计：必须能看出「这单是系统替人确认的」
+   * 每张被挂上 `completed` 的单落一条 `ab_operation_log`，其中
+   *   · `snapshot.trigger = 'auto_confirm_fallback'` —— 机器可判的「系统兜底」标记；
+   *   · `snapshot.fromStatus` = **确认前的真实状态**（`paid`/`cut_off`/`cooked`/`delivering`/
+   *     `delivered` 之一，不再是写死的 `delivered`）—— 纠纷时能看出这单当时走到哪一步；
+   *   · `snapshot.reason` 用自然语言写明「系统代替人工确认」。
+   * ⚠️ `fromStatus` 取自本方法 SELECT 时的快照。并发下若该行被别处从 `paid` 推到 `cut_off`、
+   *    再被本方法推进，日志里的 `fromStatus` 会是最初读到的值 —— 这是有意的取舍（宁可记
+   *    「它曾经是什么」，也不为了一个更精确的 from 去多读一次数据库、把事务拖长）。
    */
   async autoConfirmByDate(
     date: string,
     operatorId?: number | null,
   ): Promise<AutoConfirmByDateResult> {
     const at = nowTime();
+    const today = todayBj();
     const logRepoOf = (m: EntityManager) => m.getRepository(OperationLog);
 
-    // ---- ① 履约异常：14:00 仍未送达（如实计数，绝不改状态）------------------
+    // ---- ① 履约异常快照（**必须在确认之前**取，见方法头「顺序不能反」）--------
     const abnormal = await this.orderRepo.find({
       where: { mealDate: date, status: In(OrderService.NOT_DELIVERED_STATUSES) },
       order: { id: 'ASC' },
@@ -1189,15 +1239,31 @@ export class OrderService {
     const byStatus: Record<string, number> = {};
     for (const o of abnormal) byStatus[o.status] = (byStatus[o.status] ?? 0) + 1;
 
-    // ---- ② 待确认：delivered（按团长分组）----------------------------------
-    const delivereds = await this.orderRepo.find({
-      where: { mealDate: date, status: OrderStatus.DELIVERED },
+    // ---- ② 待确认：与 L9 **同源**（状态集 + 交付日已到）----------------------
+    const scoped = await this.orderRepo.find({
+      where: { mealDate: date, status: In(CONFIRMABLE_FROM_STATUSES) },
       order: { id: 'ASC' },
     });
+    /**
+     * 双重过滤，两件事各管一半，不是重复：
+     *   · 上面的 `In(...)` 是**取数范围**（用同一个常量，别再手写一份）；
+     *   · 这里的 `canLeaderConfirm` 是**唯一判据**（含 `mealDate <= 今天` 的时间闸）。
+     * 手动补跑允许传入未来日期，此时 `mealDate = date` 恰好会把未来单取进来 ——
+     * 时间闸必须逐单过，不能靠调用方传对日期。
+     *
+     * ⚠️ 门禁代价（如实登记，别以为它在盯着）：`order:edges` **静态解析不了**
+     *    `CONFIRMABLE_FROM_STATUSES` 这种**跨文件 import 的常量数组**，故本方法下面两处
+     *    条件更新会成为「未解析（守卫是动态值）」并被显式列出（`order:edges` 输出里点名的
+     *    `order.service.ts:1320` / `:1429`）。补偿控制是
+     *    `test/unit/leader-confirm-gate.spec.ts` 那条「`CONFIRMABLE_FROM_STATUSES` 与
+     *    `ORDER_TRANSITIONS` 的 `→completed` 源状态集**双向相等**」——所以：
+     *    **要改可确认的状态集，改常量，别在这里写第二个数组**。
+     */
+    const confirmables = scoped.filter((o) => canLeaderConfirm(o.status, o.mealDate, today));
 
     const byLeader = new Map<number, Order[]>();
     const orphans: Order[] = [];
-    for (const o of delivereds) {
+    for (const o of confirmables) {
       const lid = o.teamLeaderId == null ? null : Number(o.teamLeaderId);
       if (!lid) {
         orphans.push(o);
@@ -1212,6 +1278,8 @@ export class OrderService {
     const promotions: AutoConfirmByDateResult['promotions'] = [];
     /** ⭐ F-10：「钱停住了」的原因一律进这里（与 `settlePending` 的 `skippedReasons` 同名同义） */
     const skippedReasons: string[] = [];
+    /** 本次**真正**推进成功的订单 id（用于算「异常快照里有几单已被收口」） */
+    const confirmedIds = new Set<number>();
     let confirmedCount = 0;
     let confirmedQuantity = 0;
     let commissionFen = 0;
@@ -1249,13 +1317,18 @@ export class OrderService {
         const transitioned: Order[] = [];
         const logs: QueryDeepPartialEntity<OperationLog>[] = [];
         for (const o of orders) {
-          // 条件更新：仅当仍是 `delivered` 才推进（防与 L9 / 重复跑批并发）
+          /**
+           * 条件更新：仅当**仍是可确认状态**才推进（防与 L9 / 重复跑批 / 退款并发）。
+           *
+           * 守卫用 `CONFIRMABLE_FROM_STATUSES`（与手动路径 L9 同一条集合）：
+           * 改前写死 `status = 'delivered'`，于是卡在 `cut_off` 的单永远推进不了。
+           */
           const upd = await m
             .createQueryBuilder()
             .update(Order)
             .set({ status: OrderStatus.COMPLETED, completedAt: at })
             .where('id = :id', { id: o.id })
-            .andWhere('status = :st', { st: OrderStatus.DELIVERED })
+            .andWhere('status IN (:...st)', { st: CONFIRMABLE_FROM_STATUSES })
             .execute();
           if ((upd.affected ?? 0) === 0) continue;
 
@@ -1269,12 +1342,24 @@ export class OrderService {
             module: 'order',
             action: '自动确认收货',
             targetId: String(o.id),
-            requestData: { orderNo: o.orderNo, mealDate: date, teamLeaderId: leaderId },
+            requestData: {
+              orderNo: o.orderNo,
+              mealDate: date,
+              teamLeaderId: leaderId,
+              /** 与 `snapshot.fromStatus` 同值，放这里是为了用单号直查日志时也能看到 */
+              fromStatus: o.status,
+            },
             snapshot: {
-              fromStatus: OrderStatus.DELIVERED,
+              /** ⭐ **确认前的真实状态**（不是写死的 `delivered`）—— 见方法头「审计」 */
+              fromStatus: o.status,
               toStatus: OrderStatus.COMPLETED,
               source: 'system',
-              reason: 'T 日 14:00 自动确认兜底（团长未确认收货）',
+              /** 机器可判的来源标记：这单是**系统替人确认**的，不是团长亲手点的 */
+              trigger: 'auto_confirm_fallback',
+              reason:
+                `T 日 14:00 系统兜底收口（团长未确认交付）：` +
+                `确认前状态 ${o.status}，未走完 cooked→delivering→delivered 正常送达流程，` +
+                `由系统代替人工确认`,
             },
           });
         }
@@ -1292,6 +1377,7 @@ export class OrderService {
       confirmedCount += outcome.transitioned.length;
       confirmedQuantity += outcome.acc.quantity;
       commissionFen += outcome.acc.amountFen;
+      for (const o of outcome.transitioned) confirmedIds.add(Number(o.id));
 
       if (outcome.transitioned.length) {
         leaders.push({
@@ -1332,7 +1418,15 @@ export class OrderService {
       }
     }
 
-    // ---- ③ 无归属团长的单：收口但不计佣 ------------------------------------
+    // ---- ③ 无归属团长的单：**照常收口**，但不计佣 ---------------------------
+    /**
+     * ⚠️ 改前这里对孤儿单**直接跳过确认**（`continue`）⇒ 若团长不点，订单永远不闭环。
+     *    用户口径是「**能确认、但不给钱**」：
+     *      · 收口 —— 货送到了，事实必须照记（否则每一轮跑批都会再跳过它，永远自愈不了）；
+     *      · 钱   —— `team_leader_id` 为空就没有佣金对象，本方法**不在这里判归属**
+     *               （唯一实现是 `accrueForOrders` 内的 `isOrderAttributedTo`）；
+     *               这些单根本没有团长可传，故压根不进计佣分支 —— 与「守卫判它不归属」等价。
+     */
     let orphanConfirmed = 0;
     if (orphans.length) {
       await this.dataSource.transaction(async (m: EntityManager) => {
@@ -1343,22 +1437,31 @@ export class OrderService {
             .update(Order)
             .set({ status: OrderStatus.COMPLETED, completedAt: at })
             .where('id = :id', { id: o.id })
-            .andWhere('status = :st', { st: OrderStatus.DELIVERED })
+            .andWhere('status IN (:...st)', { st: CONFIRMABLE_FROM_STATUSES })
             .execute();
           if ((upd.affected ?? 0) === 0) continue;
 
           orphanConfirmed += 1;
+          confirmedIds.add(Number(o.id));
           logs.push({
             adminUserId: operatorId ?? null,
             module: 'order',
             action: '自动确认收货',
             targetId: String(o.id),
-            requestData: { orderNo: o.orderNo, mealDate: date },
+            requestData: {
+              orderNo: o.orderNo,
+              mealDate: date,
+              teamLeaderId: o.teamLeaderId ?? null,
+              fromStatus: o.status,
+            },
             snapshot: {
-              fromStatus: OrderStatus.DELIVERED,
+              fromStatus: o.status,
               toStatus: OrderStatus.COMPLETED,
               source: 'system',
-              reason: '无归属团长的单：履约已发生，收口但不计佣',
+              trigger: 'auto_confirm_fallback',
+              reason:
+                `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${o.status}；` +
+                `无归属团长（team_leader_id 为空或团长档案不存在）⇒ 收口但不计佣`,
             },
           });
         }
@@ -1366,24 +1469,38 @@ export class OrderService {
       });
     }
 
+    /**
+     * 异常快照里**已被本次收口**的单数（`notDelivered.count - 它` = 仍需人工处理）。
+     *
+     * 典型「仍需人工处理」= `pending_pay`（未付款不确认）与退款流程中的单。
+     */
+    const abnormalConfirmed = abnormal.filter((o) => confirmedIds.has(Number(o.id))).length;
     const notDeliveredCount = abnormal.length;
+    const stillAbnormal = notDeliveredCount - abnormalConfirmed;
     this.logger.log(
       `自动确认 date=${date} 确认 ${confirmedCount} 单（${confirmedQuantity} 份 / ${leaders.length} 个团长）` +
         `计佣 ¥${(commissionFen / 100).toFixed(2)}（pending，次日 02:00 入账）` +
         `· 无归属收口 ${orphanConfirmed} 单` +
-        `· 履约异常 ${notDeliveredCount} 单${notDeliveredCount ? '（需人工处理）' : ''}` +
+        `· 确认前履约异常 ${notDeliveredCount} 单（其中 ${abnormalConfirmed} 单已兜底收口）` +
         (operatorId ? `（操作人#${operatorId}）` : '（跑批）'),
     );
     // ⭐ F-10：钱被拦下的原因必须进 WARN（与 `commission-settle.task.ts:83` 同款）
     if (skippedReasons.length) {
       this.logger.warn(`自动确认 date=${date} 有跳过项：${skippedReasons.join('；')}`);
     }
+    /**
+     * ⚠️ 这条 WARN 措辞得小心：`notDelivered` 是**确认前**的快照，其中大部分单本次已被
+     *    兜底收口。喊它的目的不是「快去看那些没确认的单」，而是
+     *    「**这批货没按正常流程送到**，出餐/配送环节多半掉了链子，请核查」。
+     */
     if (notDeliveredCount) {
       this.logger.warn(
-        `自动确认 date=${date} 有 ${notDeliveredCount} 单到 14:00 仍未送达` +
+        `自动确认 date=${date} 有 ${notDeliveredCount} 单到 14:00 仍未走完正常送达流程` +
           `（${Object.entries(byStatus)
             .map(([s, n]) => `${s}=${n}`)
-            .join(' / ')}）—— 已保持原状态，请检查出餐与配送环节`,
+            .join(' / ')}）` +
+          `—— 其中 ${abnormalConfirmed} 单已由系统兜底收口，` +
+          `${stillAbnormal} 单仍停在原状态（多为未支付/退款中），请核查出餐与配送环节`,
       );
     }
 
@@ -1398,6 +1515,7 @@ export class OrderService {
         byStatus,
         orderNos: abnormal.map((o) => o.orderNo),
       },
+      abnormalConfirmed,
       orphanConfirmed,
       skippedReasons,
       promotions,
