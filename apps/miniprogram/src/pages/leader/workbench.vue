@@ -340,7 +340,7 @@ const war = computed<{
 const pendingDesc = computed(() => {
   const p = pickup.value;
   if (!p) return '待确认分发';
-  return p.pendingQuantity > 0 ? `${p.pendingQuantity} 份待取` : '今日已全部分发';
+  return p.pendingQuantity > 0 ? `${p.pendingQuantity} 份待交付` : '今日已全部交付';
 });
 
 const entries = computed(

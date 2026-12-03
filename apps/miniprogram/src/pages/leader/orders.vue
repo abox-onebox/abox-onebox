@@ -124,6 +124,16 @@
           <view class="row__right">
             <text class="row__amount">{{ fenToYuanText(item.totalAmountFen) }}</text>
             <ab-status-badge :text="item.statusText" :status="item.status" />
+            <!-- ⚠️ 必须 `@tap.stop`（编译成 catchtap）：整行绑的是 goRefund，
+                 不拦住的话点「确认交付」会同时跳去代退页 -->
+            <button
+              v-if="item.canConfirm"
+              class="row__confirm"
+              hover-class="row__confirm--hover"
+              @tap.stop="doConfirm(item)"
+            >
+              确认交付
+            </button>
           </view>
         </view>
 
@@ -176,19 +186,24 @@ import { onShow } from '@dcloudio/uni-app';
 import { OrderStatus } from '@abox/shared-types';
 
 import { fetchWorkbench } from '@/api/leader';
-import { exportLeaderOrders, fetchLeaderAbnormal, fetchLeaderOrders } from '@/api/leader-order';
+import {
+  confirmPickup,
+  exportLeaderOrders,
+  fetchLeaderAbnormal,
+  fetchLeaderOrders,
+} from '@/api/leader-order';
 import type { LeaderOrderItem } from '@/api/leader-order';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { PAGE_SIZE } from '@/constants';
-import { displayOr, fenToYuanText, formatMealDate } from '@/utils/format';
+import { displayOr, fenToYuanText, formatMealDate, uuid } from '@/utils/format';
 import { buildUrl, navigateTo } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 
 const tabs = [
   { label: '全部', value: '' },
   { label: '待支付', value: OrderStatus.PENDING_PAY },
-  { label: '待发货', value: OrderStatus.PAID },
-  { label: '已送达', value: OrderStatus.DELIVERED },
+  { label: '已预订', value: OrderStatus.PAID },
+  { label: '待确认', value: OrderStatus.DELIVERED },
   { label: '已完成', value: OrderStatus.COMPLETED },
   { label: '退款中', value: OrderStatus.REFUND_APPLYING },
 ];
@@ -296,6 +311,39 @@ async function loadSummary(): Promise<void> {
     };
   } catch {
     // 保留默认 0 值
+  }
+}
+
+/**
+ * 单条「确认交付」（交付日已到、但供应商/运营没在后台推进过的单）
+ *
+ * 为什么需要这个入口：`截单 → 备货 → 配送 → 送达` 全靠后台人工点，没人点就永久停在已截单，
+ * 而团长原先只能在「今日交付」页操作、跨日就再也点不到 —— 于是订单一直显示未完结。
+ *
+ * ⚠️ 幂等键每单独立：重复提交由服务端按首次结果处理（`10006`），不会重复计佣。
+ */
+async function doConfirm(item: LeaderOrderItem): Promise<void> {
+  const ok = await new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: '确认交付',
+      content: `确认这 ${item.quantity} 份已经送到工位？确认后即计佣，不可撤销。`,
+      confirmText: '确认',
+      success: (r) => resolve(!!r.confirm),
+      fail: () => resolve(false),
+    });
+  });
+  if (!ok) return;
+
+  try {
+    const res = await run(() => confirmPickup([item.orderNo], uuid()));
+    uni.showToast({
+      title: res.repeated ? res.tips : `已交付，计佣 ¥${res.commissionYuan}`,
+      icon: 'none',
+      duration: 2400,
+    });
+    await reload();
+  } catch (e) {
+    toastApiError(e, '确认失败');
   }
 }
 
@@ -660,6 +708,27 @@ onShow(() => {
     flex-direction: column;
     align-items: flex-end;
     margin-left: $space-3;
+  }
+
+  /* 单条「确认交付」：只在服务端标记 canConfirm 的行出现 */
+  &__confirm {
+    margin-top: $space-2;
+    padding: 0 $space-3;
+    height: 52rpx;
+    line-height: 52rpx;
+    font-size: $fs-caption;
+    color: #fff;
+    background: $c-gold;
+    border: none;
+    border-radius: $radius-sm;
+
+    &::after {
+      border: none;
+    }
+  }
+
+  &__confirm--hover {
+    opacity: 0.9;
   }
 
   &__amount {

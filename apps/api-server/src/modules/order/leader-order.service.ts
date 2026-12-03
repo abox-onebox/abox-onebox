@@ -20,27 +20,15 @@ import {
   LeaderOrdersQueryDto,
   PickupConfirmReqDto,
 } from './dto/leader-order.dto';
+import { canLeaderConfirm, CONFIRMABLE_FROM_STATUSES } from './leader-confirm-gate';
 
 /**
- * L9「一键分发」**允许被确认的源状态**（单一真相 · 本文件只此一处）
+ * 团长确认交付的准入判据已抽到 `./leader-confirm-gate`（纯函数，可单测、不拖 DI）。
  *
- * ## ⭐ 口径（2026-10-08 裁决 · 缺陷 BE-01 收口）
- * 只允许 `delivered → completed`。`delivering`（货在路上、配送单尚未标记送达）
- * **不得**被顺手推进：替一张没送到的单确认收货，会把「货没到」这个事实永久抹掉，
- * 且团长可据此**提前拿到佣金**。
- *
- * ## 三处必须一致的来源（改任意一处都要同步另两处）
- *   ① 本常量（实现）；
- *   ② `order-state-machine.ts` 的 `ORDER_TRANSITIONS` —— 本常量必须等于
- *      「`ORDER_TRANSITIONS[from]` 含 `COMPLETED` 的那些 `from`」；
- *      （当前只有 `delivered`；`delivering` 的出边是 `[delivered, refund_applying]`）
- *   ③ `scripts/e2e-m3.mjs:11025-11027` —— 4.4 自动确认已断言
- *      「`delivering` 的单报为履约异常、不转 completed」，手动路径必须同口径。
- *
- * ⚠️ 现状的原缺陷形状就是「SELECT 与 UPDATE 各写一份状态集合」，两份迟早漂移；
- *    故此处收敛为一个常量，两处（SELECT / UPDATE）都引用它。
+ * 这里保留 re-export：外部一直从本文件取这两个符号，改 import 路径属于无谓的扩散。
+ * ⚠️ 口径与「为什么从状态门槛改成时间门槛」全部写在那个文件的头注里。
  */
-export const CONFIRMABLE_FROM_STATUSES: OrderStatus[] = [OrderStatus.DELIVERED];
+export { CONFIRMABLE_FROM_STATUSES, canLeaderConfirm } from './leader-confirm-gate';
 
 /**
  * 团长侧订单服务（M2 · 2.3 / 2.5）
@@ -219,11 +207,18 @@ export class LeaderOrderService {
     const rows = await qb.orderBy('o.createdAt', 'ASC').getMany();
     const users = await this.loadUsers(rows);
 
-    const deliveredStatuses = [OrderStatus.DELIVERED, OrderStatus.COMPLETED];
     const totalQuantity = rows.reduce((s, o) => s + Number(o.quantity || 0), 0);
-    const doneQuantity = rows
-      .filter((o) => deliveredStatuses.includes(o.status as OrderStatus))
-      .reduce((s, o) => s + Number(o.quantity || 0), 0);
+    /**
+     * ⚠️ 2026-12-03 口径修正：`pending` 由「未到楼」改为「**未确认**」。
+     *    确认门槛放宽到「交付日已到即可」（见 L9 方法头裁决①）之后，
+     *    「已送达但团长还没点」与「还在路上」对团长是**同一件事：我还要确认**。
+     *    旧写法把 `delivered` 排除在 pending 外，会让页面显示「0 份待交付」
+     *    而按钮其实还能点 —— 数字与可操作性互相矛盾。
+     */
+    const confirmedQuantityOf = (list: typeof rows): number =>
+      list
+        .filter((o) => o.status === OrderStatus.COMPLETED)
+        .reduce((s, o) => s + Number(o.quantity || 0), 0);
 
     // 配送记录按楼群维度（uk_delivery_date_group = mealDate + buildingGroupId）
     const groupId = rows[0]?.buildingGroupId;
@@ -237,11 +232,9 @@ export class LeaderOrderService {
       mealDate,
       totalQuantity,
       /** 已确认（completed）份数 */
-      confirmedQuantity: rows
-        .filter((o) => o.status === OrderStatus.COMPLETED)
-        .reduce((s, o) => s + Number(o.quantity || 0), 0),
-      /** 待取餐 + 已送达 份数（可确认范围） */
-      pendingQuantity: totalQuantity - doneQuantity,
+      confirmedQuantity: confirmedQuantityOf(rows),
+      /** 尚未确认的份数（= 总额 − 已完成；含仍在途的） */
+      pendingQuantity: totalQuantity - confirmedQuantityOf(rows),
       /**
        * ⭐ 与 L9 **同源**：`CONFIRMABLE_FROM_STATUSES`（方法头裁决①）。
        *
@@ -273,50 +266,64 @@ export class LeaderOrderService {
    *
    * ## ⭐ 2026-10-08 裁决（缺陷 BE-01 / BE-02 收口 —— 改前这两处都在偷偷犯错）
    *
-   *   ① **只认 `delivered`**（`CONFIRMABLE_FROM_STATUSES`）：`delivering` —— 货在路上、
-   *      配送单尚未标记送达 —— **不许**被顺手推进成 `completed`。替一张没送到的单确认
-   *      收货，会把「货没到」这个事实永久抹掉，而团长凭这一下就能**提前拿到佣金**。
-   *      同一口径在「4.4 自动确认」上早已被 e2e 钉死：
-   *      `scripts/e2e-m3.mjs:11025-11027` 断言 `delivering` 的单报为履约异常、不转 completed。
-   *      ⚠️ 源状态集合此前在 SELECT 与 UPDATE 各写一份（两份迟早漂移），现已收敛为常量。
-   *   ② **`delivering` 的单必须如实暴露，不许静默消失**：单独计数后以
-   *      `skippedDeliveringCount` 下发，端上据此提示「还有 N 单未送达，送达后才能确认」。
-   *      静默跳过后团长看到的是「没有待确认的订单」—— 而真实原因是货没到：
-   *      前者他只能反复点按钮，后者他可以去催配送。
+   *   ① **交付日已到即可确认，不再要求先被标成 `delivered`**（`CONFIRMABLE_FROM_STATUSES`）。
+   *      2026-10-08 的旧裁决只认 `delivered`，本意是「防止货没到就确认、团长提前拿佣金」。
+   *      但生产实测暴露了它的致命副作用：`cut_off → cooked → delivering → delivered`
+   *      全靠供应商/运营在后台人工点，**没人点就永久停在 `cut_off`** ——
+   *      而团长连自己的单都确认不了，于是 25 笔订单卡在已截单（最早跨了一个多月）。
+   *      团长「亲手把东西发到工位」是交付事实最可靠的来源，故门槛改为
+   *      **交付日已过或当天**（`mealDate <= 今天`），而不是「别人有没有在后台点过」。
+   *      终态与退款态不在集合内（各自有流程）；`pending_pay` 也不在（没付钱不构成交付）。
+   *      ⚠️ 日期上限仍是**今天**：未来单（`mealDate > 今天`）一律不可确认 ——
+   *         否则「明天的单今天就确认」会直接绕开时间约束。
+   *   ② **未到交付日的单必须如实暴露**：以 `skippedFutureCount` 下发，端上据此提示
+   *      「还有 N 单没到交付日」。静默跳过后团长只会反复点按钮，看不出是「还没到」。
    *   ③ **计佣入参 = 真正推进成功的行**（BE-02）：改为逐单条件更新、收集 `affected = 1`
    *      的那些单。集合 UPDATE 只回一个总数、**不回「哪几行归我」**（本仓
    *      `order.service.ts:674-678` 已就这一取舍写过裁决）；若拿 SELECT 读到的集合去计佣，
    *      并发下被别人抢走的单会被照算佣金，并污染 `ab_team_leader.total_orders`。
    */
   async confirmPickup(leader: TeamLeader, dto: PickupConfirmReqDto) {
-    const mealDate = todayBj();
+    /**
+     * ⭐ 定向补确认（带 `orderNos`）允许**跨日**，无单号的批量确认仍只认**今天**。
+     *
+     * 为什么两种口径：过去的单若不补确认，会永久停在已截单（见方法头裁决①）；
+     * 但无单号时若也放开 `<= 今天`，一通点击就会把历史上所有未完结单（含种子数据）
+     * 全部确认并计佣 —— 那是会直接改动账目的操作，不能由一个不带参数的请求触发。
+     */
+    const today = todayBj();
+    const scoped = !!dto.orderNos?.length;
 
-    const orders = await this.buildPickupQuery(leader, mealDate, dto.orderNos)
+    const orders = await this.buildPickupQuery(leader, today, dto.orderNos, !scoped)
       .andWhere('o.status IN (:...st)', { st: CONFIRMABLE_FROM_STATUSES })
       .getMany();
 
     /**
-     * ⭐ 在配送途中、本次**刻意不推进**的单（同范围：`mealDate` + 团长所辖 + 同批单号）
+     * 本次**刻意不推进**的单 = 交付日还没到（`mealDate > 今天`）。
      *
-     * 复用 `applyScope` 收窄，避免把别团长的 `delivering` 单算进来（IDOR）。
+     * 复用 `applyScope` 收窄，避免把别团长的单算进来（IDOR）。
+     * ⚠️ 只在带了单号时才有意义：无单号走的是「今天」精确匹配，查不到未来单。
      */
-    const skippedDeliveringCount = await this.buildPickupQuery(leader, mealDate, dto.orderNos)
-      .andWhere('o.status = :st', { st: OrderStatus.DELIVERING })
-      .getCount();
+    const skippedFutureCount = scoped
+      ? await this.buildPickupQuery(leader, today, dto.orderNos, false)
+          .andWhere('o.mealDate > :today', { today })
+          .andWhere('o.status IN (:...st)', { st: CONFIRMABLE_FROM_STATUSES })
+          .getCount()
+      : 0;
 
     if (!orders.length) {
       // 已全部确认时重复点击：返回零值而非报错（幂等友好）
       return {
-        mealDate,
+        mealDate: today,
         confirmedCount: 0,
         confirmedQuantity: 0,
         commissionFen: 0,
         repeated: true,
-        /** 见方法头裁决②：有货在路上的单时，把「为什么没有待确认」如实给端上 */
-        skippedDeliveringCount,
+        /** 见方法头裁决②：有未到交付日的单时，把「为什么没有待确认」如实给端上 */
+        skippedFutureCount,
         tips:
-          skippedDeliveringCount > 0
-            ? `还有 ${skippedDeliveringCount} 单在配送途中，送达后才能确认分发`
+          skippedFutureCount > 0
+            ? `有 ${skippedFutureCount} 单还没到交付日，到当天才能确认`
             : '没有待确认的订单（可能已全部确认）',
       };
     }
@@ -358,7 +365,7 @@ export class LeaderOrderService {
     this.logger.log(
       `一键分发：团长#${leader.id} 确认 ${confirmed.length} 单 / ${accrued.quantity} 份，` +
         `计佣 ¥${(accrued.amountFen / 100).toFixed(2)}（费率 ${Number(leader.commissionRate) * 100}%）` +
-        (skippedDeliveringCount ? ` · 配送途中未确认 ${skippedDeliveringCount} 单` : ''),
+        (skippedFutureCount ? ` · 未到交付日 ${skippedFutureCount} 单` : ''),
     );
 
     // C2 晋级审计（M2-2.9）：计佣即改变「月单」，故在事务**外**重算并落表。
@@ -377,7 +384,7 @@ export class LeaderOrderService {
     }
 
     return {
-      mealDate,
+      mealDate: today,
       /** 本次**真正**完成状态推进的订单数（== 计佣入参的行数，见方法头裁决③） */
       confirmedCount: confirmed.length,
       confirmedQuantity: accrued.quantity,
@@ -395,8 +402,8 @@ export class LeaderOrderService {
       rate,
       level,
       repeated: false,
-      /** 见方法头裁决②：同范围内 `delivering` 的单数（本次未确认，送达后才可确认） */
-      skippedDeliveringCount,
+      /** 见方法头裁决②：同范围内**未到交付日**的单数（本次未确认） */
+      skippedFutureCount,
       confirmedAt: now,
     };
   }
@@ -413,10 +420,14 @@ export class LeaderOrderService {
    */
   private buildPickupQuery(
     leader: TeamLeader,
-    mealDate: string,
-    orderNos?: string[],
+    date: string,
+    orderNos: string[] | undefined,
+    exactDate: boolean,
   ): SelectQueryBuilder<Order> {
-    const qb = this.orderRepo.createQueryBuilder('o').where('o.mealDate = :mealDate', { mealDate });
+    const qb = this.orderRepo.createQueryBuilder('o');
+    // exactDate=true → 只认当天（无单号的批量确认）；false → 交付日已到的全部（定向补确认）
+    if (exactDate) qb.where('o.mealDate = :d', { d: date });
+    else qb.where('o.mealDate <= :d', { d: date });
     this.applyScope(qb, leader);
     if (orderNos?.length) qb.andWhere('o.orderNo IN (:...nos)', { nos: orderNos });
     return qb;
@@ -458,6 +469,12 @@ export class LeaderOrderService {
       payAmountFen: toFen(Number(o.payAmount)),
       status: o.status,
       statusText: ORDER_STATUS_VIEW[o.status as OrderStatus]?.leader ?? o.status,
+      /**
+       * 这一单现在能不能由团长确认交付（端上据此亮按钮）。
+       * ⚠️ 与 L9 同源：状态在 `CONFIRMABLE_FROM_STATUSES` 内 **且** 交付日已到（`<= 今天`）。
+       *    只判状态不判日期的话，明天的单也会亮按钮，点下去必被后端拒。
+       */
+      canConfirm: canLeaderConfirm(o.status, o.mealDate, todayBj()),
       mealDate: o.mealDate,
       remark: o.remark ?? null,
       createdAt: o.createdAt,

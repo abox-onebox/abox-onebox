@@ -9,11 +9,11 @@ export enum OrderStatus {
   PAID = 'paid',
   /** 已截单（T-1 24:00 锁定） */
   CUT_OFF = 'cut_off',
-  /** 已出餐（供应商确认，须 <= 09:30） */
+  /** 已备货（供货方确认，须 <= 09:30） */
   COOKED = 'cooked',
   /** 配送中（货拉拉发出） */
   DELIVERING = 'delivering',
-  /** 待取餐（11:30 送达办公楼） */
+  /** 待签收（11:30 送达办公楼） */
   DELIVERED = 'delivered',
   /** 已完成（团长确认 / T 日 14:00 自动确认 + 佣金入账） */
   COMPLETED = 'completed',
@@ -30,9 +30,10 @@ export enum OrderStatus {
 /** 用户端 5 态展示 */
 export type UserOrderStatusView =
   | '待支付'
-  | '待出餐'
+  | '已预订'
+  | '待交付'
   | '配送中'
-  | '待取餐'
+  | '待签收'
   | '已完成'
   | '已取消'
   | '退款申请中'
@@ -42,10 +43,9 @@ export type UserOrderStatusView =
 /** 团长端 6 态展示 */
 export type LeaderOrderStatusView =
   | '待支付'
-  | '待出餐'
-  | '已出餐'
+  | '待交付'
+  | '待确认'
   | '配送中'
-  | '待取餐'
   | '已完成'
   | '已取消'
   | '退款申请中'
@@ -57,9 +57,9 @@ export type AdminOrderStatusView =
   | '待支付'
   | '已支付'
   | '已截单'
-  | '已出餐'
+  | '已备货'
   | '配送中'
-  | '待取餐'
+  | '已送达'
   | '已完成'
   | '已取消'
   | '退款申请中'
@@ -72,11 +72,11 @@ export const ORDER_STATUS_VIEW: Record<
   { user: string; leader: string; admin: string }
 > = {
   [OrderStatus.PENDING_PAY]: { user: '待支付', leader: '待支付', admin: '待支付' },
-  [OrderStatus.PAID]: { user: '待出餐', leader: '待出餐', admin: '已支付' },
-  [OrderStatus.CUT_OFF]: { user: '待出餐', leader: '待出餐', admin: '已截单' },
-  [OrderStatus.COOKED]: { user: '待出餐', leader: '已出餐', admin: '已出餐' },
+  [OrderStatus.PAID]: { user: '已预订', leader: '待交付', admin: '已支付' },
+  [OrderStatus.CUT_OFF]: { user: '待交付', leader: '待交付', admin: '已截单' },
+  [OrderStatus.COOKED]: { user: '待交付', leader: '待交付', admin: '已备货' },
   [OrderStatus.DELIVERING]: { user: '配送中', leader: '配送中', admin: '配送中' },
-  [OrderStatus.DELIVERED]: { user: '待取餐', leader: '待取餐', admin: '待取餐' },
+  [OrderStatus.DELIVERED]: { user: '待签收', leader: '待确认', admin: '已送达' },
   [OrderStatus.COMPLETED]: { user: '已完成', leader: '已完成', admin: '已完成' },
   [OrderStatus.CANCELLED]: { user: '已取消', leader: '已取消', admin: '已取消' },
   [OrderStatus.REFUND_APPLYING]: { user: '退款申请中', leader: '退款申请中', admin: '退款申请中' },

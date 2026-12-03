@@ -1,4 +1,4 @@
-import { OrderStatus } from '@abox/shared-types';
+import { ORDER_STATUS_VIEW, OrderStatus } from '@abox/shared-types';
 
 import {
   buildTimeline,
@@ -129,9 +129,37 @@ describe('自助取消闸门（C6）', () => {
 
 describe('三视角文案与迁移表完整性', () => {
   it('三视角文案同源（用户/团长/后台可不同）', () => {
-    expect(userStatusText(OrderStatus.PAID)).toBe('待出餐');
-    expect(userStatusText(OrderStatus.CUT_OFF)).toBe('待出餐');
+    expect(userStatusText(OrderStatus.PAID)).toBe('已预订');
+    expect(userStatusText(OrderStatus.CUT_OFF)).toBe('待交付');
+    expect(userStatusText(OrderStatus.CUT_OFF)).toBe('待交付');
     expect(userStatusText(OrderStatus.REFUND_APPLYING)).toBe('退款申请中');
+  });
+
+  /**
+   * ⭐ 2026-12-03 防复发：11 态 × 3 视角的**每一句对外文案**都不得含餐饮语义。
+   *
+   * 为什么要有这条：这份文案真源在 `packages/shared-types`，而门禁 `mp:release`
+   * 的禁词扫描原先只覆盖 `apps/miniprogram/src` ⇒「待出餐 / 已出餐 / 待取餐」
+   * 在团长页与用户端**活了整整一个版本**，每次门禁都是绿的。
+   * 词表与那道的 `BANNED_WORDS` 同口径。
+   */
+  it('11 态三视角文案不含餐饮语义（出餐 / 取餐 / 待取 / 自提）', () => {
+    const banned = ['出餐', '取餐', '待取', '自提'];
+    for (const [status, views] of Object.entries(ORDER_STATUS_VIEW)) {
+      for (const [role, text] of Object.entries(views)) {
+        for (const w of banned) {
+          expect(`${status}.${role} = ${text}`).not.toContain(w);
+        }
+      }
+    }
+  });
+
+  /**
+   * `paid`（已付款、未截单）与 `cut_off`（已截单）是两个阶段，
+   * 旧映射把两者都写成「待出餐」⇒ 用户既分不清进度，也看不到「已预订」这个确认感。
+   */
+  it('已付款与已截单在用户视角必须是两个不同的词', () => {
+    expect(userStatusText(OrderStatus.PAID)).not.toBe(userStatusText(OrderStatus.CUT_OFF));
   });
 
   it('未知状态回落原值（不抛错，避免时间线渲染炸掉）', () => {

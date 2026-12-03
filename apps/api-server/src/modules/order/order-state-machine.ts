@@ -44,19 +44,33 @@ import { currentTimeline, formatTimeOfDay } from '../../common/utils/order-timel
  */
 export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.PENDING_PAY]: [OrderStatus.PAID, OrderStatus.CANCELLED],
-  [OrderStatus.PAID]: [OrderStatus.CUT_OFF, OrderStatus.CANCELLED, OrderStatus.REFUNDED], // D11：依据见上方「D11」段
+  // ⭐ 2026-12-03：`→ completed` 是**团长手动确认交付**那条边（L9）。
+  //    缺口形状：`截单 → 备货 → 配送 → 送达` 全靠后台人工点，没人点就永久停在 cut_off，
+  //    而团长连自己的单都确认不了（原先只认 delivered）⇒ 25 笔订单卡在已截单。
+  //    门槛改为「交付日已到」后，这四个状态都能被团长直接确认成 completed。
+  //    ⚠️ 与「自动确认」不是一回事：`auto-confirm.task` 仍只推进 `delivered`，
+  //       对卡在更前面的单只告警、不猜（fail-closed）。这里是**人工**路径，有人担责。
+  [OrderStatus.PAID]: [
+    OrderStatus.CUT_OFF,
+    OrderStatus.COMPLETED, // 团长手动确认（L9）
+    OrderStatus.CANCELLED,
+    OrderStatus.REFUNDED, // D11：依据见上方「D11」段
+  ],
   [OrderStatus.CUT_OFF]: [
     OrderStatus.COOKED,
+    OrderStatus.COMPLETED, // 团长手动确认（L9）
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
   [OrderStatus.COOKED]: [
     OrderStatus.DELIVERING,
+    OrderStatus.COMPLETED, // 团长手动确认（L9）
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
   [OrderStatus.DELIVERING]: [
     OrderStatus.DELIVERED,
+    OrderStatus.COMPLETED, // 团长手动确认（L9）
     OrderStatus.REFUND_APPLYING,
     OrderStatus.REFUNDED, // D11：依据见上方「D11」段
   ],
@@ -159,13 +173,13 @@ export interface TimelineStep {
 export const TIMELINE_STEPS: TimelineStep[] = [
   { node: OrderStatus.PAID, order: 1, pendingText: '待支付' },
   { node: OrderStatus.CUT_OFF, order: 2, pendingText: '待截单' },
-  { node: OrderStatus.COOKED, order: 3, pendingText: '待出餐' },
+  { node: OrderStatus.COOKED, order: 3, pendingText: '待备货' },
   { node: OrderStatus.DELIVERING, order: 4, pendingText: '待配送' },
   /**
    * ⚠️ 送达时刻**派生自真源**（PR-02 收口）：改前是手写 `'预计 11:30 送达'`。
    *    ⚠️ 两条必须知道的事实（复核结论，别误判它「直接下发用户端」）：
    *    ① 该文案当前是**死文案** —— `buildTimeline()` 写作 `text: userStatusText(node) || step.pendingText`，
-   *       而 `ORDER_STATUS_VIEW` 对 11 态**全覆盖**（`DELIVERED.user = '待取餐'`）⇒ `||` 右侧永不触发；
+   *       而 `ORDER_STATUS_VIEW` 对 11 态**全覆盖**（`DELIVERED.user = '待签收'`）⇒ `||` 右侧永不触发；
    *    ② 本常量在**模块加载时**求值，此刻配置尚未载入 ⇒ 取到的是 `DEFAULT_TIMELINE`（出厂值）。
    *    仍要收口它的理由：它是**潜伏的第二份表述** —— 一旦哪天有人把 `userStatusText` 的覆盖去掉，
    *    它就会成为用户可见的错值。删除字面量比「指望它永远不被用到」便宜。

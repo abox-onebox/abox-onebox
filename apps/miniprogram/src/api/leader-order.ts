@@ -40,6 +40,13 @@ export interface LeaderOrderItem {
   status: OrderStatus;
   /** 团长视角状态文案（服务端三视角映射，端上不自行拼） */
   statusText: string;
+  /**
+   * 这一单能否由团长确认交付（端上据此亮按钮）。
+   *
+   * 判据在服务端（状态已放开到截单后各阶段 + 交付日已到），端上**不自行拼**：
+   * 两边各写一份必然漂移 —— 按钮亮着却点不动，比按钮不亮更糟。
+   */
+  canConfirm: boolean;
   /** 出餐日 `YYYY-MM-DD` */
   mealDate: string;
   remark: string | null;
