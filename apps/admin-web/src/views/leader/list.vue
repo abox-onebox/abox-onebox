@@ -2,7 +2,7 @@
   <div class="page-container">
     <h2 class="page-container__title">团长管理 · 名录（C2 四级分佣）</h2>
     <p class="page-container__meta">
-      模块：M33-03/04 · 原型 P32 · 接口：D19 名录 / D20 任命与转交 / D21 常规变更 / D22 资质补录 ·
+      模块：M33-03/04 · 原型 P32 · 接口：D19 名录 / D20 任命团长 / D21 常规变更 / D22 资质补录 ·
       数据源 <code>ab_team_leader</code> + <code>ab_leader_invite</code>（手机号脱敏）
     </p>
 
@@ -104,8 +104,11 @@
           placement="top"
         >
           <span>
+            <!-- 入口名 2026-12 随口径改：旧名「任命 / 转交团长」把「转交」摆在门口，
+                 让人第一眼以为这活的主线是转交；而「转交」现在只是弹窗里一个**可选项**（同时停职）。
+                 与弹窗标题「任命团长（可择一停职）」同源。 -->
             <el-button type="primary" :disabled="!canManage" @click="openAppoint()">
-              任命 / 转交团长
+              任命团长
             </el-button>
           </span>
         </el-tooltip>
@@ -236,20 +239,33 @@
       />
     </div>
 
-    <!-- ─────────────── D20 任命 / 转交 ─────────────── -->
-    <el-dialog v-model="appointVisible" title="任命 / 转交团长" width="620px">
+    <!-- ─────────────── D20 任命（可择一停职） ─────────────── -->
+    <!-- 标题 2026-12 随口径改：旧标题「任命 / 转交团长」与弹窗第一行「本次任命**只新增**一位」
+         是两个相反的指令，而旧口径正是被「转交」这个词锚定的 ⇒ 改成中性的「任命团长（可择一停职）」 -->
+    <el-dialog v-model="appointVisible" title="任命团长（可择一停职）" width="620px">
       <div class="dialog__body">
+        <!-- ⚠️ 2026-12 口径变更（D20）：`transferFromLeaderId` 改为**可选**。
+             不传 ⇒ 纯新增一位（同楼可多位团长，各带自己的小团）；传了 ⇒ 停职该位再新增。
+             旧的「该楼已有团长」闸门（20012 + 二次确认「确认转交」）**已拆掉**，那段文案必须
+             同步删干净 —— 留着运营会以为**不选一位就提交不了**，于是随手选第一个 ⇒ 又退回旧口径，
+             同楼第 3 个人入库时随机顶掉一位无辜团长。 -->
         <el-alert type="info" :closable="false" class="dialog__block">
           <template #title>
             被任命者必须是<b>已注册的小程序用户</b>（团长是叠加身份，没有用户就没有微信身份）。
-            目标办公楼若已有在职团长，系统会要求你<b>确认转交</b>，确认后原团长被<b>停职</b>
+            同一栋楼<b>可以有多位团长</b>：本次任命<b>只新增一位</b>，不会动任何现役团长；
+            若要顶替某位（他不再服务该楼），在下方「同时停职」里选中他 —— 提交后他转为<b>停职</b>
             （历史佣金与推荐关系保留）。
           </template>
         </el-alert>
 
         <el-form label-width="110px">
           <el-form-item label="用户 ID" required>
-            <el-input-number v-model="appointForm.userId" :min="1" :controls="false" />
+            <el-input-number
+              v-model="appointForm.userId"
+              :min="1"
+              :controls="false"
+              @change="onAppointUserIdChange"
+            />
             <span class="dialog__tip">ab_user.id（可在「用户」或订单详情里查到）</span>
           </el-form-item>
           <el-form-item label="服务办公楼" required>
@@ -257,6 +273,7 @@
               v-model="appointForm.buildingId"
               placeholder="选择办公楼"
               style="width: 100%"
+              @change="onAppointBuildingChange"
             >
               <el-option
                 v-for="b in options.buildings"
@@ -266,6 +283,29 @@
                 :disabled="b.status !== 1"
               />
             </el-select>
+            <span class="dialog__tip dialog__tip--block">{{ appointBuildingNote }}</span>
+          </el-form-item>
+          <!-- 「同时停职」是**可选项，不是必填**：不选＝纯新增（默认路径）。
+               只在「该楼确有在职团长」时出现 —— 空楼下拉没有意义，还会让人以为必须选。
+               `userId` 相同的那位被过滤掉（下拉里不能出现「停职他自己再加他自己」）。 -->
+          <el-form-item v-if="appointSameBuildingLeaders.length" label="同时停职">
+            <el-select
+              v-model="appointForm.transferFromLeaderId"
+              clearable
+              filterable
+              placeholder="不选＝纯新增（同楼可多位团长并存）"
+              style="width: 100%"
+            >
+              <el-option
+                v-for="l in appointSameBuildingLeaders"
+                :key="l.id"
+                :label="`${l.realName}（${l.levelLabel} · ${l.floor || '未填楼层'}）`"
+                :value="l.id"
+              />
+            </el-select>
+            <span class="dialog__tip dialog__tip--block"
+              >仅在你确实要顶替某位时才选；不选不会动任何人</span
+            >
           </el-form-item>
           <el-form-item label="姓名" required>
             <el-input
@@ -461,12 +501,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage, ElMessageBox } from 'element-plus';
-import { LEADER_AGREEMENT_VERSION } from '@abox/shared-types';
+import { ElMessage } from 'element-plus';
+import { LEADER_AGREEMENT_VERSION, LeaderStatus } from '@abox/shared-types';
 
 import {
   appointLeader,
   auditLeader,
+  ERR_LEADER_TRANSFER_INVALID,
   fetchAdminLeaders,
   fetchLeaderFilterOptions,
   updateLeader,
@@ -527,7 +568,62 @@ const appointForm = reactive({
   phone: '',
   floor: '',
   level: 'trainee',
+  /** 可选：要顶替掉的那位在职团长 id。**不填＝纯新增**（同楼可多位团长） */
+  transferFromLeaderId: undefined as number | undefined,
   reason: '',
+});
+
+/**
+ * 「该楼当前在职团长」—— 只为「同时停职」下拉服务
+ *
+ * ⚠️ 为什么不新开接口：D19 名录本就支持 `buildingId + status` 过滤，
+ *    为一次下拉再造一个 `/admin/leaders/active-of-building` 就是两处口径要各自维护
+ *    （同 `leader-scope.ts` 反复记的那条教训）。这里只把同一份名录数据取窄一点。
+ * ⚠️ `seq` 是**过期响应护栏**：运营在弹窗里快速换楼时，A 楼的响应可能晚于 B 楼的请求落地，
+ *    不做序号校验就会把 A 楼的人列进 B 楼的下拉 —— 选了他 ⇒ 后端校验不过（或更糟，停职了别人）。
+ */
+const appointSameBuilding = reactive({
+  loading: false,
+  error: false,
+  list: [] as LeaderRow[],
+  /** 服务端 total（可能 > list.length，见 `appointBuildingNote` 的截断提示） */
+  total: 0,
+  seq: 0,
+});
+
+/**
+ * 「同时停职」下拉的候选：同楼 + 在职，且排除本次被任命的这个人
+ *
+ * ⚠️ 排除同 `userId` 是**语义**要求而非防御：下拉里出现「停职他自己，再加他自己」，
+ *    运营会以为是在做「重新入职」，实际提交会被后端按「非在职」拒。
+ */
+const appointSameBuildingLeaders = computed(() =>
+  appointSameBuilding.list.filter((l) => l.userId !== appointForm.userId),
+);
+
+/**
+ * 办公楼下方那句现状说明 —— **这次口径改动的落点**
+ *
+ * 旧流程是「撞 20012 → 弹确认框 → 转交」，即**默认顶替**；新流程是「默认新增，顶替只是可选项」。
+ * 文案必须让「不选也没问题」先被读到，否则运营会以为这是必填，随手选第一个 ⇒ 又回到旧口径。
+ */
+const appointBuildingNote = computed<string>(() => {
+  const s = appointSameBuilding;
+  if (!appointForm.buildingId) return '先选办公楼。同一栋楼可以有多位团长，本次为新增。';
+  if (s.loading) return '正在查看该楼在职团长…';
+  if (s.error) return '该楼在职团长加载失败，本次只能按「纯新增」提交（可关闭弹窗重开重试）。';
+
+  const picked = appointSameBuildingLeaders.value.find(
+    (l) => l.id === appointForm.transferFromLeaderId,
+  );
+  if (picked) return `提交后「${picked.realName}」将转为停职，同时新增本次填写的这位。`;
+
+  if (s.total === 0) return '该楼暂无在职团长，本次为新增。';
+
+  // 截断必须说出来：静默只列前 N 位，运营会以为「那位已经不在了」
+  const truncated =
+    s.total > s.list.length ? `（下拉只列出前 ${s.list.length} 位，其余请先到名录里停职）` : '';
+  return `该楼已有 ${s.total} 位在职团长，本次为新增；如需顶替某位，请在下方「同时停职」中选择${truncated}`;
 });
 
 const updateVisible = ref(false);
@@ -598,6 +694,60 @@ function goApplications(): void {
 
 // ------------------------------------------------------------------ D20
 
+/**
+ * 取「该楼在职团长」（只喂「同时停职」下拉）
+ *
+ * ⚠️ 失败**不阻断任命**：这是可选信息的加载，加载失败时按「纯新增」提交仍然是对的
+ *    （新口径下不传 `transferFromLeaderId` 就是合法请求）。故只把失败写进 `error`，
+ *    由 `appointBuildingNote` 如实说明 —— 不要 toast 拦人。
+ */
+async function loadAppointBuildingLeaders(buildingId: number | undefined): Promise<void> {
+  const s = appointSameBuilding;
+  const seq = ++s.seq;
+  s.list = [];
+  s.total = 0;
+  s.error = false;
+  if (!buildingId) return;
+
+  s.loading = true;
+  try {
+    const res = await fetchAdminLeaders({
+      buildingId,
+      status: LeaderStatus.ACTIVE,
+      // 上限 100（DTO `pageSize` 的 Max）。超出时 note 会如实说「只列出前 N 位」，
+      // 不做静默截断 —— 静默截断会让运营误判「那位已经不在职了」。
+      pageSize: 100,
+      page: 1,
+    });
+    if (seq !== s.seq) return; // 过期响应：期间又换了楼
+    s.list = res.list ?? [];
+    s.total = res.total ?? 0;
+  } catch {
+    if (seq !== s.seq) return;
+    s.error = true;
+  } finally {
+    if (seq === s.seq) s.loading = false;
+  }
+}
+
+/** 弹窗里换办公楼 → 清掉上次选的「同时停职」（它属于旧楼，留着必然报错）并重取候选 */
+function onAppointBuildingChange(): void {
+  appointForm.transferFromLeaderId = undefined;
+  void loadAppointBuildingLeaders(appointForm.buildingId);
+}
+
+/**
+ * 用户 ID 变了 → 若「同时停职」里选的正是这个人，清掉
+ *
+ * 下拉本身已把同 `userId` 的那位过滤掉了，但存在先后顺序：先选人、后改 ID 时，
+ * v-model 里会留下一个**不在候选列表中的 id**，`el-select` 只能把裸 id 渲染出来 ——
+ * 而那句说明（`appointBuildingNote`）也会退回「该楼已有 N 位」的常态文案，两处都对不上。
+ */
+function onAppointUserIdChange(): void {
+  const picked = appointSameBuilding.list.find((l) => l.id === appointForm.transferFromLeaderId);
+  if (picked && picked.userId === appointForm.userId) appointForm.transferFromLeaderId = undefined;
+}
+
 function openAppoint(): void {
   Object.assign(appointForm, {
     userId: undefined,
@@ -606,9 +756,12 @@ function openAppoint(): void {
     phone: '',
     floor: '',
     level: 'trainee',
+    transferFromLeaderId: undefined,
     reason: '',
   });
   appointVisible.value = true;
+  // 从工具条带了 buildingId 进来时，直接把该楼在职团长取回来 —— 别让运营先手动改一次楼才看到下拉
+  void loadAppointBuildingLeaders(appointForm.buildingId);
 }
 
 async function doAppoint(): Promise<void> {
@@ -624,54 +777,43 @@ async function doAppoint(): Promise<void> {
 
   submitting.value = true;
   try {
-    await appointLeader({
+    const res = await appointLeader({
       userId: f.userId,
       buildingId: f.buildingId,
       realName: f.realName.trim(),
       phone: f.phone.trim(),
       floor: f.floor.trim() || undefined,
       level: f.level,
+      // **不选＝不传**：后端按「纯新增」处理，不触碰任何现役团长。
+      // 传了才走「停职该位 + 新增」（后端校验同楼 + ACTIVE，错误码 20012 已废弃）。
+      transferFromLeaderId: f.transferFromLeaderId ?? undefined,
       reason: f.reason.trim(),
     });
     appointVisible.value = false;
-    ElMessage.success('任命已生效');
+    // 成功提示必须能分出「动了人」还是「没动人」：只写「任命已生效」的话，
+    // 顶替场景下运营无法确认那位到底停没停（而这是不可逆的）。
+    const stopped = res.transferredFrom?.realName;
+    ElMessage.success(
+      stopped
+        ? `已新增团长「${res.leader.realName}」，原团长「${stopped}」已停职`
+        : `已新增团长「${res.leader.realName}」`,
+    );
     await reload();
   } catch (e) {
-    // 20012 转交确认：把「现任是谁」摆到台面上，让人看清了再决定，而不是默默顶替
-    if (e instanceof ApiError && e.code === 20012) {
-      const occupiedBy = (e.data as { occupiedBy?: { leaderId: number; realName: string } })
-        ?.occupiedBy;
-      if (occupiedBy) {
-        try {
-          await ElMessageBox.confirm(
-            `该办公楼当前团长为「${occupiedBy.realName}」（id=${occupiedBy.leaderId}）。` +
-              '确认转交后，他会被置为停职（历史佣金与推荐关系保留）。',
-            '确认转交团长',
-            { type: 'warning', confirmButtonText: '确认转交', cancelButtonText: '再想想' },
-          );
-          submitting.value = true;
-          await appointLeader({
-            userId: f.userId!,
-            buildingId: f.buildingId!,
-            realName: f.realName.trim(),
-            phone: f.phone.trim(),
-            floor: f.floor.trim() || undefined,
-            level: f.level,
-            transferFromLeaderId: occupiedBy.leaderId,
-            reason: f.reason.trim(),
-          });
-          appointVisible.value = false;
-          ElMessage.success(`已完成转交，原团长「${occupiedBy.realName}」已停职`);
-          await reload();
-        } catch {
-          // 用户点了「再想想」→ 什么都不做（保持弹窗，可继续改表单）
-        }
-      } else {
-        ElMessage.error(e.message);
-      }
-    } else {
-      ElMessage.error(e instanceof ApiError ? e.message : '任命失败');
+    // 20012（「该楼已有团长」）已随新口径废除 —— 这里不再有二次确认流程：
+    // 同楼已有团长**不是错误**，只是「本次为新增」。若仍收到 20012，说明前后端版本不一致，
+    // 如实报错让人去查，不要用旧流程把它悄悄兜住。
+    //
+    // 20013 = 「同时停职」里选的那位已经不成立（已停职 / 换了楼）。下拉数据是打开弹窗那一刻的
+    // 快照，别人先改过就会这样。⇒ 清掉选择 + 重取候选，让运营当即可再点一次提交，
+    // 而不是拿着一个永远过不了的 id 反复点「确认任命」，还以为是系统坏了。
+    if (e instanceof ApiError && e.code === ERR_LEADER_TRANSFER_INVALID) {
+      appointForm.transferFromLeaderId = undefined;
+      void loadAppointBuildingLeaders(appointForm.buildingId);
+      ElMessage.warning(e.message);
+      return; // finally 里会复位 submitting；弹窗保持打开，接着选一位对的就行
     }
+    ElMessage.error(e instanceof ApiError ? e.message : '任命失败');
   } finally {
     submitting.value = false;
   }
@@ -891,6 +1033,15 @@ onMounted(async () => {
     margin-left: $space-2;
     color: $c-text-weak;
     font-size: $fs-caption;
+
+    /* 独占一行的说明（如办公楼下方那句「该楼已有 N 位团长…」）：
+       与输入框同一左沿，不能像行内 tip 那样往右缩 */
+    &--block {
+      display: block;
+      margin-top: $space-1;
+      margin-left: 0;
+      line-height: 1.45;
+    }
   }
 }
 </style>

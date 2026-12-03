@@ -424,15 +424,37 @@ export class LeaderAdminService {
   // ==========================================================================
 
   /**
-   * D20 任命（或转交）团长
+   * D20 任命团长（**默认＝新增一位**；可选显式转交）
    *
    * 【为什么被任命者必须是**已注册用户**】团长是叠加在 user 上的身份（L10），
    *   没有 `ab_user` 就没有微信身份 —— 这样的「团长」收不到取餐提醒、登不进小程序，
    *   是纯粹的脏数据。故先查用户，不存在 / 已停用即 20011。
    *
-   * 【转交闸门】目标楼已有在职团长时，必须显式传 `transferFromLeaderId` 且与现任一致，
-   *   否则 20012 并回带 `data.occupiedBy`。现任被置为**停职**（不是删除），
-   *   历史佣金 / 推荐关系 / 待结算佣金全部保留 —— 换人不该抹掉别人已经赚到的钱。
+   * ## ⭐ 契约变更（2026-12-03 · P0-2）：**默认 = 新增，不再是「占位转交」**
+   *
+   * 改前：先 `findOne({ buildingId, status: ACTIVE })` 找「这栋楼的现任团长」，
+   * 找到就要求调用方传 `transferFromLeaderId` 且**必须等于那一位的 id**，否则 20012。
+   * 三个后果，每一个都在生产里真实发生过：
+   *   ① **多团长在后台根本无法落地** —— 业务模型是「一栋楼多个团长，每人带自己的
+   *      熟人小团」，而后台认为一栋楼只能有一位，第 2 位一任命就被 20012 挡在门外；
+   *   ② 那条 `findOne` **没有 `order`** ⇒ 同楼有 3 位在职团长时命中谁由存储引擎决定，
+   *      于是「确认转交」可能把**一个无辜的 A** 停职（管理员看到的和被停的可以不是同一个人）；
+   *   ③ 一栋楼只有一个团长的假设是 2026-12-03 之前的口径，已被用户明确废止。
+   *
+   * 新语义（前后端按此实现）：
+   *   · **不传** `transferFromLeaderId` ⇒ 纯新增一位团长。同楼可以有多位，
+   *     **不触碰任何现役团长的状态**（不写状态、不写留痕）；
+   *   · **传了** ⇒ 校验该 id **确实存在、确实在本楼、确实是 ACTIVE**，停职他
+   *     （写状态 + 同事务留痕），再新增这位。传错/传旧值报 `20013` / `10004`，
+   *     **不再报 20012**：20012 的语义是「这栋楼被占了，你得确认」，而这栋楼现在
+   *     根本不需要腾位置。
+   *
+   * ⚠️ **错误码 20012 `BUILDING_LEADER_OCCUPIED` 保留常量、不再抛出**
+   *    （归属见 `common/constants/error-code.ts` 同处注释）：错误码是契约的一部分，
+   *    删常量会牵动错误码表、端上映射与文档；把它留着并标注「不再抛出」比删掉安全。
+   *
+   * ⚠️ **停职某人只该是「我明确点名要停他」**：新语义下没有任何「按楼自动挑一个」的
+   *    分支 —— 这正是 ①② 的根因。别为了「兼容旧调用」把 occupant 反查加回来。
    */
   async appoint(dto: AppointLeaderDto, operatorAdminId: number | null = null) {
     const building = await this.buildingRepo.findOne({ where: { id: dto.buildingId } });
@@ -457,37 +479,29 @@ export class LeaderAdminService {
       throw new BizException(ErrorCode.PHONE_TAKEN);
     }
 
-    // ---------------------------------------------------------------- 转交闸门
-    const occupant = await this.leaderRepo.findOne({
-      where: { buildingId: dto.buildingId, status: LeaderStatus.ACTIVE },
-    });
-    const isTransfer = Boolean(occupant && Number(occupant.userId) !== dto.userId);
-
-    if (isTransfer && occupant) {
-      if (!dto.transferFromLeaderId || dto.transferFromLeaderId !== Number(occupant.id)) {
-        throw new BizException(
-          ErrorCode.BUILDING_LEADER_OCCUPIED,
-          `「${building.name}」当前团长为 ${occupant.realName}（id=${occupant.id}），转交需显式确认`,
-          undefined,
-          {
-            occupiedBy: {
-              leaderId: Number(occupant.id),
-              realName: occupant.realName,
-              phoneMasked: maskPhone(occupant.phone),
-              level: occupant.level,
-              levelLabel: this.levelLabel(occupant.level),
-            },
-          },
-        );
-      }
-    }
+    /**
+     * ---------------------------------------------------------------- 可选转交
+     *
+     * 只有管理员**点名**时才发生停职。`dto.transferFromLeaderId` 是「要腾位置的那一位」，
+     * 它必须是一个**真实、在职、且确实服务这栋楼**的团长 —— 三个条件缺一即拒绝，
+     * 且**拒绝发生在事务之前**（一个都不许写）。
+     *
+     * 为什么三个条件都要校验（而不是只信前端传来的 id）：
+     *   · 不校验存在性 ⇒ 传一个不存在的 id 会**静默不动任何人**，管理员以为腾了位置；
+     *   · 不校验在职 ⇒ 已经停职的人再停一次会多写一行 `2 → 2` 的留痕，
+     *     而留痕是佣金判据的时间轴（多一行假事实会让区间边界错一格）；
+     *   · 不校验同楼 ⇒ 一次误填就能把**别栋楼的团长**停职，而他名下的单还在跑。
+     */
+    const transferTarget = dto.transferFromLeaderId
+      ? await this.loadTransferTarget(dto.transferFromLeaderId, dto.buildingId)
+      : null;
 
     const level = (dto.level as LeaderLevel | undefined) ?? LeaderLevel.TRAINEE;
     const now = new Date();
 
     const saved = await this.dataSource.transaction(async (manager) => {
-      // 1) 转交 → 现任停职（保留全部历史档案）
-      if (isTransfer && occupant) {
+      // 1) 显式转交 → 被点名的那一位停职（保留全部历史档案）
+      if (transferTarget) {
         /**
          * ⚠️ 条件写（`id + status=变更前状态`）而不是 `update(id, ...)`：
          * `affected` 要能回答「**这次真的推进了吗**」，否则并发下 `UPDATE` 打空
@@ -501,16 +515,16 @@ export class LeaderAdminService {
         const suspended = await manager
           .getRepository(TeamLeader)
           .update(
-            { id: Number(occupant.id), status: occupant.status },
+            { id: Number(transferTarget.id), status: transferTarget.status },
             { status: LeaderStatus.SUSPENDED },
           );
         if (!suspended.affected) {
           // 并发：别人已经先改了这一行 ⇒ 状态变更没发生 ⇒ **不写留痕**（写了就是假事实），
-          // 并且**整笔任命回滚**：管理员的前提「现任是 X」已经不成立，让他刷新重来，
-          // 比在一栋「现任是谁都说不清」的楼上完成转交安全得多。
+          // 并且**整笔任命回滚**：管理员的前提「要停的是 X 且他在职」已经不成立，
+          // 让他刷新重来，比在一栋「现任是谁都说不清」的楼上完成转交安全得多。
           throw new BizException(
             ErrorCode.LEADER_STATUS_ILLEGAL,
-            '该楼现任团长状态已被并发修改，请刷新后重试',
+            '该团长状态已被并发修改，请刷新后重试',
           );
         }
         /**
@@ -521,17 +535,22 @@ export class LeaderAdminService {
          * 缺任何一处，判据就会把「最后一次变更」当成「那一刻的状态」，静默多发/少发。
          * 转交这里尤其容易漏：它是 D20 的**副作用**（主角是被任命者），
          * 只在日志里留一句「由 #x → 用户#y」是看不出「这位团长从今天起停职」的。
+         *
+         * ⚠️ 新增语义下这条留痕**只在真的停职了某人才写**：
+         *    不传 `transferFromLeaderId` 的纯新增，本段整段不执行（不留痕、不动任何人）——
+         *    「新增了一位团长」这件事本身由 `ab_operation_log`（`@OperationLog`）记录，
+         *    它不是**在职状态变更**，不该进状态轴。
          */
         await logLeaderStatusChange(manager, {
-          leaderId: Number(occupant.id),
-          fromStatus: occupant.status,
+          leaderId: Number(transferTarget.id),
+          fromStatus: transferTarget.status,
           toStatus: LeaderStatus.SUSPENDED,
           changedAt: now,
           reason: `D20 转交：楼#${dto.buildingId} 改由用户#${dto.userId} 接任`,
           operatorAdminId,
         });
         this.logger.log(
-          `团长转交：楼#${dto.buildingId} 由 #${occupant.id}（${occupant.realName}）→ 用户#${dto.userId}`,
+          `团长转交：楼#${dto.buildingId} 由 #${transferTarget.id}（${transferTarget.realName}）→ 用户#${dto.userId}`,
         );
       }
 
@@ -592,18 +611,65 @@ export class LeaderAdminService {
 
     return {
       leader: view[0],
-      transferredFrom: occupant
+      /** 本次被停职的人（不传 `transferFromLeaderId` 的纯新增 ⇒ `null`） */
+      transferredFrom: transferTarget
         ? {
-            leaderId: Number(occupant.id),
-            realName: occupant.realName,
-            phoneMasked: maskPhone(occupant.phone),
+            leaderId: Number(transferTarget.id),
+            realName: transferTarget.realName,
+            phoneMasked: maskPhone(transferTarget.phone),
           }
         : null,
       reason: dto.reason,
-      note:
-        '任命已生效（团长为叠加身份，无需对方确认）。历史佣金与推荐关系保留在原团长名下；' +
-        '如原团长仍有待结算佣金或在途提现，需另行走财务流程结清。',
+      note: transferTarget
+        ? '任命已生效（团长为叠加身份，无需对方确认）。被点名转交的团长已停职，' +
+          '历史佣金与推荐关系保留在他名下；如他仍有待结算佣金或在途提现，需另行走财务流程结清。'
+        : '任命已生效（团长为叠加身份，无需对方确认）。本楼原有的在职团长状态未做任何改动' +
+          '（新增不占位：一栋楼可以有多位团长，各自带自己的团）；如需腾位置请显式传 transferFromLeaderId。',
     };
+  }
+
+  /**
+   * 读取「要腾位置的那一位」（D20 可选转交）
+   *
+   * 三个条件缺一即拒，且**在事务之前**拒 —— 一笔都不许写：
+   *   · 存在（否则管理员以为腾了位置，其实一个人都没动）；
+   *   · 在职（`status = ACTIVE`，否则会多写一行 `2 → 2` 的假留痕，把佣金时间轴切错）；
+   *   · **确实服务这栋楼**（否则一次误填就能停掉别栋楼的团长，而他名下的单还在跑）。
+   *
+   * ## ⚠️ 错误码：三种失败**统一 20013 `LEADER_STATUS_ILLEGAL`**
+   *
+   * 三种失败共用一句判断「**该 id 不属于本楼在职团长**」，只是文案里说清细因
+   * （不存在 / 已停职 / 服务的是别的楼）。这样做是刻意的：
+   *   · 端上（admin-web）的转交改为**可选下拉**，它只需要一个分支就能把用户的
+   *     「选错了人」这一件事说清楚 —— 拆成 10004 / 20013 两个码会让它多一条几乎
+   *     走不到的路径，而多出来的那条路径没有任何额外的处置动作；
+   *   · 20012 `BUILDING_LEADER_OCCUPIED` **不在这里复用**：那个码回答的是
+   *     「这栋楼被占了，你得确认」，而新语义下这栋楼**不需要腾位置**。
+   *     传错 id 与「楼被占」不是同一件事，运维排查入口也不同。
+   */
+  private async loadTransferTarget(leaderId: number, buildingId: number): Promise<TeamLeader> {
+    const target = await this.leaderRepo.findOne({ where: { id: leaderId } });
+    if (!target) {
+      throw new BizException(
+        ErrorCode.LEADER_STATUS_ILLEGAL,
+        `转交对象 #${leaderId} 不存在 —— 该 id 不属于本楼在职团长，请刷新团长名录后重选`,
+      );
+    }
+    if (target.status !== LeaderStatus.ACTIVE) {
+      throw new BizException(
+        ErrorCode.LEADER_STATUS_ILLEGAL,
+        `团长 #${leaderId}（${target.realName}）当前不在职（status=${target.status}）` +
+          ` —— 该 id 不属于本楼在职团长，无需转交`,
+      );
+    }
+    if (Number(target.buildingId) !== Number(buildingId)) {
+      throw new BizException(
+        ErrorCode.LEADER_STATUS_ILLEGAL,
+        `团长 #${leaderId}（${target.realName}）服务的是楼#${target.buildingId}，` +
+          `不是本次任命的楼#${buildingId} —— 该 id 不属于本楼在职团长，无法在此转交`,
+      );
+    }
+    return target;
   }
 
   // ==========================================================================
@@ -616,8 +682,23 @@ export class LeaderAdminService {
    * ⚠️ **改等级必须同时改费率**：`level` 是标签、`commissionRate` 是钱，
    *    两者不同步会让佣金按旧费率结算，且界面上看不出矛盾。
    * ⚠️ **不收 `status`**：停用/复职属「例外处理」，只走 D22（单一入口）。
-   * ⚠️ **改所属办公楼要拦「目标楼已被占」**：否则一栋楼会同时出现两位在职团长，
-   *    用户下单时的归属团长就变成不确定行为（`ab_user.team_leader_id` 只有一个）。
+   *
+   * ## ⭐ 2026-12-03（P0-2）：**去掉「目标楼已被占」闸门**
+   *
+   * 改前换楼会 `findOne({ buildingId, status: ACTIVE })`，命中就报 20012
+   * 「一栋楼不能有两个在职团长」。那条判据建立在**一栋楼只有一个团长**的旧口径上，
+   * 而用户口径（2026-12-03）已经是「一栋楼多个团长，每人带自己的熟人小团」——
+   * 于是：
+   *   · 楼里已有团长时，任何团长**都调不进来**（后台无法落地多团长）；
+   *   · 那条 `findOne` **没有 `order`**，同楼多人时命中谁不确定 ——
+   *     提示里点名的那位可能是另一位，管理员据此做的判断是错的。
+   *
+   * 现在换楼**不再看目标楼有没有人**：调入就是把这条档案的 `building_id` 改掉
+   * （同时同步 `ab_user.building_id`，见事务内）。
+   *
+   * ⚠️ 换楼的**副作用仍按原口径**：他在旧楼的自购单从此「不计佣但照常收口」——
+   *    判据在 `OrderService.autoConfirmByDate` 的换楼守卫与 `leaderServesBuilding`
+   *    唯一实现里，不在这里。别在本方法里顺手去改历史订单。
    */
   async update(id: number, dto: UpdateLeaderDto) {
     const leader = await this.leaderRepo.findOne({ where: { id } });
@@ -652,25 +733,21 @@ export class LeaderAdminService {
         throw new BizException(ErrorCode.NOT_FOUND, '目标办公楼未开通');
       }
 
-      const occupant = await this.leaderRepo.findOne({
-        where: { buildingId: dto.buildingId, status: LeaderStatus.ACTIVE },
-      });
-      if (occupant && Number(occupant.id) !== id) {
-        // 与 D20 同一闸门、同一错误码：换楼等于换履约主体，撞车必须显式处理
-        throw new BizException(
-          ErrorCode.BUILDING_LEADER_OCCUPIED,
-          `目标办公楼已由 ${occupant.realName}（id=${occupant.id}）服务，请先走 D20 转交`,
-          undefined,
-          {
-            occupiedBy: {
-              leaderId: Number(occupant.id),
-              realName: occupant.realName,
-              phoneMasked: maskPhone(occupant.phone),
-            },
-          },
-        );
-      }
-
+      /**
+       * ⭐ 2026-12-03（P0-2）：**这里原本有一道「目标楼已被占 → 20012」的闸门，已删除**
+       *
+       * ⚠️ **同楼多团长是合法状态，本闸门于 2026-12-03 移除**（用户口径：
+       *    一栋楼多个团长，每人带自己的熟人小团）。**这不是漏了校验，别加回来**。
+       *
+       * 原判据 `findOne({ buildingId, status: ACTIVE })` 建立在「一栋楼一个在职团长」
+       * 的旧口径上；两种情况它都在做错事：
+       *   · 有人 ⇒ 谁都调不进来（后台无法落地多团长，本批要修的就是这个）；
+       *   · 且该查询**没有 `order`** ⇒ 同楼多人时命中谁不确定，报出来的名字可能是别人。
+       *
+       * 为什么可以安全删掉：换楼只是把这条档案的归属楼改掉，
+       * 不会让任何人「失去履约身份」，也不需要谁腾位置。
+       * ⚠️ 真要限制某人只能服务一栋楼，那是「同一 leader 多行档案」的问题，不在这里。
+       */
       const oldName = (await this.buildingRepo.findOne({ where: { id: leader.buildingId } }))?.name;
       leader.buildingId = dto.buildingId;
       changes.push(`办公楼 ${oldName ?? before.buildingId} → ${building.name}`);

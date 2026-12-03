@@ -1160,6 +1160,80 @@ describe('autoConfirmByDate · 自购孤儿单兜底也要计佣（否则「谁�
     expect(r.leaders[0]).toMatchObject({ leaderId: 6, count: 1, commissionFen: 258 });
   });
 
+  it('⑪b 团长**换楼之后**，旧楼的自购单 ⇒ 收口但**不计佣**（归属与可见范围同口径）', async () => {
+    /**
+     * ⭐⭐ P1-5（2026-12-03）
+     *
+     * 团长档案现在服务楼 3（`LEADER_BASE.buildingId`），这单下在楼 **2** ——
+     * 就是他换楼之前的旧楼。可见范围条件带 `buildingId = 团长当前楼`
+     * （`common/utils/order-scope.ts`），所以**他自己已经看不见这单**。
+     * 若兜底路径仍按「下单人 = 某在职团长」计佣，就是「看不见的单照拿钱」，
+     * 而 `order-scope.ts` 头注明写「归属与可见范围是同一件事」。
+     *
+     * 删掉 `order.service.ts` 里那行 `leaderServesBuilding(...)` 守卫，本条转红
+     * （金额会变成 258、并多一条佣金行），而同组其余用例全绿 —— 它守的正是这条。
+     */
+    const db = makeDb({
+      orders: [
+        orderRow({
+          id: 9311,
+          orderNo: 'ORPHAN-SELF-OLD-BUILDING',
+          userId: 1111,
+          teamLeaderId: null,
+          buildingId: 2, // ← 旧楼（团长现在服务楼 3）
+          status: OrderStatus.CUT_OFF,
+        }),
+      ],
+      leader: { selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z') },
+    });
+    const { svc } = makeOrderService(db, [db.leader]);
+
+    const r = await svc.autoConfirmByDate(PAST);
+
+    // ① 收口照常：货送到了，事实照记（钱与事实分开）
+    expect(db.orders[0].status).toBe(OrderStatus.COMPLETED);
+    expect(r.orphanConfirmed).toBe(1);
+    // ② 钱：一分不产生
+    expect(r.commissionFen).toBe(0);
+    expect(db.commissions).toHaveLength(0);
+    // ③ 审计行要能看出「这是换楼遗留」，而不是和「归属缺失」同形
+    const snap = db.audit[0].snapshot as Record<string, unknown>;
+    expect(String(snap.reason)).toContain('换楼遗留');
+    expect(String(snap.reason)).toContain('收口但不计佣');
+  });
+
+  it('⑪c 对照组：同一张自购单落在**他现在服务的楼** ⇒ 照常计佣（守卫不误伤）', async () => {
+    /**
+     * 与 ⑪b 成对，只差 `buildingId` 一个变量（2 → 3）。
+     * 没有这一条，「守卫写成恒 false」也会让 ⑪b 绿 —— 那是假绿。
+     */
+    const db = makeDb({
+      orders: [
+        orderRow({
+          id: 9312,
+          orderNo: 'ORPHAN-SELF-NEW-BUILDING',
+          userId: 1111,
+          teamLeaderId: null,
+          buildingId: 3, // ← 团长当前服务的楼
+          status: OrderStatus.CUT_OFF,
+        }),
+      ],
+      leader: { selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z') },
+    });
+    const { svc } = makeOrderService(db, [db.leader]);
+
+    const r = await svc.autoConfirmByDate(PAST);
+
+    expect(db.orders[0].status).toBe(OrderStatus.COMPLETED);
+    expect(r.commissionFen).toBe(258);
+    expect(db.commissions).toHaveLength(1);
+    expect(db.commissions[0]).toMatchObject({
+      orderNo: 'ORPHAN-SELF-NEW-BUILDING',
+      teamLeaderId: 6,
+      source: 'self_unlocked',
+    });
+  });
+
   it('⑫ 普通用户的孤儿单 ⇒ 收口但**不**计佣（口径不变，且原因如实写明）', async () => {
     const db = makeDb({
       orders: [
@@ -1390,6 +1464,43 @@ describe('applyByLeader · 代退授权面 = 归属单 + 自购单（不再按�
     await expect(
       svc.applyByLeader(db.leader as never, 'FOREIGN', dto as never),
     ).rejects.toBeInstanceOf(BizException);
+    expect(db.orders[0].status).toBe(OrderStatus.CUT_OFF);
+  });
+
+  it('⑭c **`userId = 本人` 但 `teamLeaderId = 别人`** ⇒ 拒绝（代退不是「用户退自己的单」）', async () => {
+    /**
+     * ⭐⭐ P1-3（2026-12-03）· 这一格是**两个身份交叉**造出来的，最容易漏：
+     *
+     * 「B 参了 A 的团」⇒ `ab_user.team_leader_id = A`、下单写 `team_leader_id = A`，
+     * 但这张单的**下单人是 B**。于是：
+     *   · 归属判据 `isOrderAttributedTo(A, B的团长id)` ⇒ false（本来就不该放行）；
+     *   · 而只判 `isSelfPurchase(order.userId=B, leader.userId=B)` ⇒ **true**
+     *     ⇒ 只要 B 也成了团长，他就能对**归属 A 的单**发起代退，把它推进
+     *     `refund_applying`（用户那边看到「退款申请中」），而 A 完全不知道。
+     *
+     * 判据补上 `order.teamLeaderId == null` 后，本条必须拒。
+     * 删掉那个条件，本条转红（其余用例仍绿 —— 这正是它存在的理由）。
+     */
+    const db = makeDb({
+      orders: [
+        orderRow({
+          id: 9404,
+          orderNo: 'MY-ORDER-IN-OTHERS-GROUP',
+          userId: 1111, // 下单人 = 本团长本人
+          teamLeaderId: 7, // ⚠️ 但归属是**别人**（另一份团长档案）
+          status: OrderStatus.CUT_OFF,
+        }),
+      ],
+    });
+    const { svc } = makeRefundService(db);
+
+    await expect(
+      svc.applyByLeader(db.leader as never, 'MY-ORDER-IN-OTHERS-GROUP', dto as never),
+    ).rejects.toMatchObject({
+      code: ErrorCode.FORBIDDEN,
+      message: '只能对自己团内的订单发起代退申请',
+    });
+    // 闸门在写库之前：状态一分不动
     expect(db.orders[0].status).toBe(OrderStatus.CUT_OFF);
   });
 });

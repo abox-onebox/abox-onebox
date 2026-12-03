@@ -30,7 +30,7 @@ import { LeaderWorkbenchService } from './workbench.service';
  *            L14–L18 资料 / 等级规则 / 申请 / 协议留痕 ·
  *            **L20 退出团长 · L21 我的推荐 · L22 晋级核算 · 2.9 晋级审计链路**。
  * M3-5 已实装：**D19–D22 后台团长管理**（`leader-admin.*` · 原型 P32）——
- *            名录 / 申请流水 / 筛选器 / 详情 / 任命与转交 / 常规变更 / 资质补录。
+ *            名录 / 申请流水 / 筛选器 / 详情 / 任命团长 / 常规变更 / 资质补录。
  *
  * ⚠️ 为 L20 的「资金闸门」与 L22 的「月单实算」直接注入了 finance 域的
  *    `Balance` / `Withdraw` / `Commission` **实体**（`forFeature`），而非依赖

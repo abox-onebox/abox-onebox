@@ -389,7 +389,16 @@ export class BuildingQueryService {
       leaderStats: {
         assignedCount: leaders.length,
         vacantBuildingCount: vacant.length,
-        /** 一名团长服务的楼栋数（>1 表示兼管多栋，与原型「赵静一人管两栋」同口径）*/
+        /**
+         * ⛔ **本字段恒为 0，它是死指标，不要拿它当「兼管」证据**（2026-12-03 实测）：
+         * `countMultiBuilding()` 数的是「同一 `user_id` 出现多行团长档案」，而
+         * `ab_team_leader` 上有 `uk_team_leader_user` —— `migrations/1700000000000-init.ts:78`
+         * 是 `UNIQUE KEY uk_team_leader_user (user_id)`（**单列**，不是 `(user_id, building_id)`）
+         * ⇒ 一人只能有一条档案、只能服务 `building_id` 那一栋 ⇒ 该判据在结构上不可能 > 0。
+         * 旧注释「与原型『赵静一人管两栋』同口径」是**假话**：种子里赵静只有一条
+         * （`seeds/seed.ts:897` → `userId:1004 / buildingId:6` 银泰中心 1 栋），没有任何一处建了第二栋。
+         * 字段保留只为不破前端契约；**待办：连前端 KPI 一起删**（已登记）。
+         */
         multiBuildingCount: countMultiBuilding(leaders),
       },
       groupStats: {

@@ -120,6 +120,40 @@ function statusRows(saved: Array<Record<string, unknown>>) {
   return saved.filter((r) => r.__cls === LeaderStatusLog);
 }
 
+/**
+ * 把 `manager.getRepository()` 换成**同一个可断言的桩**
+ *
+ * `makeManager` 里每次 `getRepository()` 都返回**新对象**，于是 `update` 的
+ * `jest.fn` 抓不到 `mock.calls`。本批要钉「纯新增时**一次条件写都没有**」、
+ * 「显式转交时**只**改被点名那一位」，就必须拿到同一个 spy。
+ * 只替换 `getRepository`，其余（`m.save` / `m.find` / `create`）仍走 `makeManager`。
+ */
+function installRepoStub(manager: unknown) {
+  const repo = {
+    update: jest.fn(async () => ({ affected: 1 })),
+    save: jest.fn(async (e: Record<string, unknown>) => ({ id: 1003, ...e })),
+    insert: jest.fn(async () => ({ identifiers: [] })),
+    find: jest.fn(async () => []),
+    create: jest.fn((v: Record<string, unknown>) => v),
+  };
+  (manager as { getRepository: unknown }).getRepository = jest.fn(() => repo);
+  return repo;
+}
+
+/**
+ * 只挑出「状态条件写」（`update(条件, { status })`）—— `ab_team_leader.status` 的写点
+ *
+ * 为什么不能直接数 `repo.update` 的调用次数：`appoint` 还会
+ * `update(User, { buildingId })`（用户归属楼同步，既有行为），它也是 `repo.update`。
+ * 把两者混在一起数，「新增不动任何人」与「转交只动一个人」两条断言都会失去意义
+ * （一条会假红、另一条要写成 `toHaveBeenCalledTimes(2)` 这种看不懂的数字）。
+ */
+function statusWrites(repo: { update: jest.Mock }): unknown[][] {
+  return repo.update.mock.calls.filter(
+    (c) => typeof c[1] === 'object' && c[1] !== null && 'status' in (c[1] as object),
+  );
+}
+
 const LEADER = {
   id: 6,
   userId: 1111,
@@ -344,29 +378,74 @@ describe('判定顺序 · 同 `changed_at` 并列 ⇒ 靠 `id` 解成全序', ()
  * ② 七个写点
  * ==================================================================== */
 
+/** `appoint` 可显式转交的那位（#11 · 用户 #901，与楼 1 同楼、在职） */
+const TRANSFERABLE = {
+  id: 11,
+  userId: 901,
+  buildingId: 1,
+  realName: '要腾位置的团长',
+  phone: '13800000011',
+  level: LeaderLevel.GOLD,
+  status: LeaderStatus.ACTIVE,
+};
+
 /** D20/D22 所需的依赖桩（`audit` / `appoint` 都会走到 `decorateRoster`） */
-function makeLeaderAdmin(leader: Record<string, unknown>, manager: unknown) {
+function makeLeaderAdmin(
+  leader: Record<string, unknown>,
+  manager: unknown,
+  over: { transferable?: Record<string, unknown> | null } = {},
+) {
+  const transferable = over.transferable === undefined ? TRANSFERABLE : over.transferable;
   const dataSource = {
     transaction: jest.fn(async (cb: (m: unknown) => Promise<unknown>) => cb(manager)),
   };
   const buildingRepo = {
-    findOne: jest.fn(async () => ({ id: 1, name: '国贸 A 座', status: 1, buildingGroupId: 1 })),
+    /** 楼 1 / 楼 2 各自有名字（D21 换楼的 `changes` 要能看出前后是哪两栋） */
+    findOne: jest.fn(async (opt: { where: { id: number } }) => ({
+      id: Number(opt.where.id),
+      name: Number(opt.where.id) === 2 ? '国贸 B 座' : '国贸 A 座',
+      status: 1,
+      buildingGroupId: 1,
+    })),
     find: jest.fn(async () => []),
   };
   const userRepo = {
     findOne: jest.fn(async () => ({ id: 1002, status: 1, nickname: '王芳', openid: 'o-1002' })),
     find: jest.fn(async () => []),
   };
-  /** `appoint` 的三次 `findOne` 靠 `where` 的键区分：userId / phone / buildingId+status */
+  /**
+   * `findOne` 靠 `where` 的键区分三种查法：`id` / `userId` / `phone`。
+   *
+   * ⛔ **`buildingId` 那一支故意抛错**（2026-12-03 · P0-2）：
+   * D20 已改为「**默认新增一位团长**」，不再按楼反查「现任团长」。
+   * 若有人把那道「一栋楼一个团长」的占位闸门加回来，本桩会**响亮失败**
+   * —— 而不是悄悄返回一个 occupant 让旧行为复活、用例照绿（这正是假绿的最常见形状）。
+   */
   const leaderRepo = {
     findOne: jest.fn(async (opt: { where: Record<string, unknown> }) => {
       const w = opt.where ?? {};
-      if ('id' in w) return leader;
+      if ('id' in w) {
+        if (Number(w.id) === Number(leader.id)) return leader;
+        if (transferable && Number(w.id) === Number(transferable.id)) return transferable;
+        return null;
+      }
       if ('userId' in w) return null; // 被任命者尚无档案
       if ('phone' in w) return null; // 手机号未被占用
       if ('buildingId' in w) {
-        // 目标楼当前的现任团长（触发转交闸门）
-        return { id: 9, userId: 900, realName: '现任团长', phone: '13800000009', status: 1 };
+        /**
+         * ⛔ **这是刻意的 fail-closed 探针，不是「桩写得太严」**
+         *
+         * 若这是**合法的新需求**（真的需要按楼反查团长），**改这个桩，别绕过它** ——
+         * 绕过（放宽条件、加白名单、`try/catch` 吞掉）等于把「一条已经被废止的路径」
+         * 重新放回可写状态：D20 一旦又能按楼挑一个人，同楼多人时「被停的是谁」
+         * 就又变成存储引擎决定，而「以为是转交、其实是新增」会静默多出一位团长。
+         * 改桩时请连同 `leader-admin.service.ts` 的契约注释一起改，并补一条断言级用例。
+         */
+        throw new Error(
+          `D20 不许再按楼反查现任团长（where=${JSON.stringify(w)}）——` +
+            '一栋楼可以有多位在职团长，占位闸门已废止。' +
+            '若这是合法的新需求，改这个桩、别绕过它（绕过＝把已废止的路径放回可写状态）',
+        );
       }
       return null;
     }),
@@ -446,8 +525,52 @@ describe('写点 · leader-admin（D20 任命/转交 · D22 停职/恢复）', (
     expect(dataSource.transaction).toHaveBeenCalled();
   });
 
-  it('D20 转交 ⇒ **两行**：现任停职（1→2）+ 被任命者建档（null→1）', async () => {
+  /**
+   * ⭐ D20 契约变更（2026-12-03 · P0-2）：**默认＝新增一位团长**
+   *
+   * 旧用例（本处原先那条）钉的是「不传 `transferFromLeaderId` ⇒ 20012 占位闸门」，
+   * 那条口径已废止：一栋楼多个团长是**预期状态**。现在两条用例分别钉住新契约的两半：
+   *   · 不传 ⇒ 纯新增：前两位在职团长的状态**一分不动**（连 `update` 都不发），只写 1 行留痕；
+   *   · 传了 ⇒ **只**停被点名的那一位，共 2 行留痕。
+   * 若有人把「按楼找现任」加回来，`leaderRepo` 的 `buildingId` 分支会直接抛错（响亮失败）。
+   */
+  it('D20 纯新增（不传 transferFromLeaderId）⇒ 同楼已有 2 位在职团长也能成功，前两位状态不变、只 1 行留痕', async () => {
     const { manager, saved } = makeManager();
+    const repo = installRepoStub(manager);
+    const { svc, leaderRepo } = makeLeaderAdmin({ ...LEADER }, manager);
+
+    const r = await svc.appoint(
+      {
+        buildingId: 1,
+        userId: 1002,
+        phone: '13800001002',
+        realName: '王芳',
+      } as never,
+      99,
+    );
+
+    // ① 没有「转交」这回事：出参如实为 null，新语义下也没有任何人被停职
+    expect(r.transferredFrom).toBeNull();
+    // ② **一次状态条件写都没有**（`ab_team_leader.status` 一个字节都没动）。
+    //    ⚠️ 只过滤 `set` 里带 `status` 的那些：本方法还会 `update(User, { buildingId })`
+    //    （用户归属楼同步），那是既有行为，不是状态变更。
+    expect(statusWrites(repo)).toHaveLength(0);
+    // ③ 也**没有按楼反查现任**（那个 buildingId 分支在桩里是抛错的，走到即红）
+    const wheres = (leaderRepo.findOne as jest.Mock).mock.calls.map((c) => c[0].where);
+    expect(wheres.some((w: Record<string, unknown>) => 'buildingId' in w)).toBe(false);
+    // ④ 留痕只有 1 行：被任命者建档（变更前不存在 ⇒ null → 在职）
+    const rows = statusRows(saved);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      fromStatus: null,
+      toStatus: LeaderStatus.ACTIVE,
+      operatorAdminId: 99,
+    });
+  });
+
+  it('D20 显式转交（传 transferFromLeaderId）⇒ 只停**该 id**，共 2 行留痕', async () => {
+    const { manager, saved } = makeManager();
+    const repo = installRepoStub(manager);
     const { svc } = makeLeaderAdmin({ ...LEADER }, manager);
 
     await svc.appoint(
@@ -456,15 +579,26 @@ describe('写点 · leader-admin（D20 任命/转交 · D22 停职/恢复）', (
         userId: 1002,
         phone: '13800001002',
         realName: '王芳',
-        transferFromLeaderId: 9,
+        transferFromLeaderId: TRANSFERABLE.id,
       } as never,
       99,
     );
 
+    /**
+     * 状态条件写**只发了一次**，且对象是点名的 #11（不是「楼里随便一个」）：
+     * 旧实现在同楼多人时 `findOne` 无 `order`，命中的可能是别人 —— 本条钉住这一点。
+     */
+    const statusUpdates = statusWrites(repo);
+    expect(statusUpdates).toHaveLength(1);
+    expect(statusUpdates[0]).toEqual([
+      { id: TRANSFERABLE.id, status: LeaderStatus.ACTIVE },
+      { status: LeaderStatus.SUSPENDED },
+    ]);
+
     const rows = statusRows(saved);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
-      teamLeaderId: 9,
+      teamLeaderId: TRANSFERABLE.id,
       fromStatus: LeaderStatus.ACTIVE,
       toStatus: LeaderStatus.SUSPENDED,
       operatorAdminId: 99,
@@ -475,10 +609,61 @@ describe('写点 · leader-admin（D20 任命/转交 · D22 停职/恢复）', (
       operatorAdminId: 99,
     });
   });
+
+  it('D21 换楼 ⇒ 目标楼**已有在职团长也允许**调入（不再 20012，也不再按楼反查）', async () => {
+    /**
+     * ⭐ P0-2 的第二半（2026-12-03）：D21 的「目标楼已被占」闸门整体删除。
+     *
+     * 两条断言缺一不可：
+     *   · 换楼**成功**（`changes` 记下 A 座 → B 座，档案真的 save 了）；
+     *   · 过程中**没有**任何 `findOne({ buildingId, ... })` —— 桩里那条分支是抛错的，
+     *     所以「把闸门加回来」这件事会立刻响亮失败（而不是悄悄返回一个 occupant）。
+     */
+    const { manager } = makeManager();
+    const repo = installRepoStub(manager);
+    const { svc, leaderRepo } = makeLeaderAdmin({ ...LEADER }, manager);
+
+    const r = await svc.update(6, { buildingId: 2, reason: '调往 B 座' } as never);
+
+    expect(r.changes.join('；')).toContain('办公楼 国贸 A 座 → 国贸 B 座');
+    expect(repo.save).toHaveBeenCalled();
+    // ⭐ 新楼**真的落库**：只改 `changes` 文案而忘了写 `building_id`，本行转红
+    const savedRow = repo.save.mock.calls[0][0] as { buildingId?: number };
+    expect(Number(savedRow.buildingId)).toBe(2);
+    const wheres = (leaderRepo.findOne as jest.Mock).mock.calls.map(
+      (c) => c[0].where as Record<string, unknown>,
+    );
+    expect(wheres.some((w) => 'buildingId' in w)).toBe(false);
+  });
+
+  it('D20 转交给它栋的 id ⇒ 报 20013 且**一行留痕都不写**（校验在事务之前）', async () => {
+    const { manager, saved } = makeManager();
+    const repo = installRepoStub(manager);
+    // 被点名的 #11 其实服务的是楼 2 ⇒ 与本次任命的楼 1 不符
+    const crossBuilding = { ...TRANSFERABLE, buildingId: 2 };
+    const { svc } = makeLeaderAdmin({ ...LEADER }, manager, { transferable: crossBuilding });
+
+    await expect(
+      svc.appoint(
+        {
+          buildingId: 1,
+          userId: 1002,
+          phone: '13800001002',
+          realName: '王芳',
+          transferFromLeaderId: crossBuilding.id,
+        } as never,
+        99,
+      ),
+    ).rejects.toThrow(/服务的是楼/);
+
+    // 校验在事务之前 ⇒ 状态没动、留痕为空（不是「先停了再报错」）
+    expect(statusWrites(repo)).toHaveLength(0);
+    expect(statusRows(saved)).toHaveLength(0);
+  });
 });
 
 describe('写点 · leader-admin · 条件写打空（并发）', () => {
-  it('D20 转交 · 现任停职打空 ⇒ **整笔任命回滚**（不留半截状态）', async () => {
+  it('D20 转交 · 被点名那位停职打空 ⇒ **整笔任命回滚**（不留半截状态）', async () => {
     const { manager, saved } = makeRacedManager();
     const { svc } = makeLeaderAdmin({ ...LEADER }, manager);
 
@@ -489,7 +674,7 @@ describe('写点 · leader-admin · 条件写打空（并发）', () => {
           userId: 1002,
           phone: '13800001002',
           realName: '王芳',
-          transferFromLeaderId: 9,
+          transferFromLeaderId: TRANSFERABLE.id,
         } as never,
         99,
       ),
@@ -501,7 +686,11 @@ describe('写点 · leader-admin · 条件写打空（并发）', () => {
 });
 
 describe('写点 · team-leader（L17 申请/复职 · L20 本人退出）', () => {
-  function makeTeamLeaderService(manager: unknown, existed: Record<string, unknown> | null) {
+  function makeTeamLeaderService(
+    manager: unknown,
+    existed: Record<string, unknown> | null,
+    over: { inviter?: Record<string, unknown> | null } = {},
+  ) {
     const dataSource = {
       transaction: jest.fn(async (cb: (m: unknown) => Promise<unknown>) => cb(manager)),
     };
@@ -513,6 +702,11 @@ describe('写点 · team-leader（L17 申请/复职 · L20 本人退出）', () 
         return existed;
       }),
       find: jest.fn(async () => []),
+    };
+    const inviteService = {
+      /** 默认没有邀请关系；L17「不继承邀请人」那条用例传一个邀请人进来 */
+      findByInvitee: jest.fn(async () => over.inviter ?? null),
+      bindOnApply: jest.fn(async () => undefined),
     };
     const svc = new TeamLeaderService(
       leaderRepo as never, // leaderRepo
@@ -527,10 +721,7 @@ describe('写点 · team-leader（L17 申请/复职 · L20 本人退出）', () 
       } as never, // balanceRepo
       { count: jest.fn(async () => 0) } as never, // withdrawRepo
       { count: jest.fn(async () => 0) } as never, // commissionRepo
-      {
-        findByInvitee: jest.fn(async () => null),
-        bindOnApply: jest.fn(async () => undefined),
-      } as never, // inviteService
+      inviteService as never, // inviteService
       {} as never, // levelService
       dataSource as never, // dataSource
       { notify: jest.fn(async () => ({ delivered: false })) } as never, // message
@@ -547,7 +738,7 @@ describe('写点 · team-leader（L17 申请/复职 · L20 本人退出）', () 
       } as never, // leaderMoney（`toProfile` 要 `accountOf`）
       { commissionRate: jest.fn(async () => 0.08) } as never, // bizConfig
     );
-    return { svc, dataSource, leaderRepo };
+    return { svc, dataSource, leaderRepo, inviteService };
   }
 
   it('L17 首次申请 ⇒ 一行 `null → 1`（建档即在职，`operator` 留空不伪装成管理员）', async () => {
@@ -592,6 +783,54 @@ describe('写点 · team-leader（L17 申请/复职 · L20 本人退出）', () 
       toStatus: LeaderStatus.ACTIVE,
       operatorAdminId: null,
     });
+  });
+
+  /**
+   * ⭐ P1-4（2026-12-03）：**L17 申请成为团长不再继承邀请人**
+   *
+   * 为什么这条必须单独钉住：改前「同楼邀请人」会被写成新团长的
+   * `ab_user.team_leader_id`，于是他的自购单归**邀请人** —— 他自己工作台看不见、
+   * 自购返点无从谈起，而三处判据（归属 / 可见范围 / 计佣）各自看着都正常。
+   * 这里断言的是**写库入参**（`teamLeaderId` 必须是 `null` 这个常量），
+   * 因为行为侧的差别要等到他下单才显现，且那时已经有别的用例在测。
+   *
+   * ⚠️ 同时钉住「推荐关系不受影响」：`bindOnApply` 仍要收到邀请人 ——
+   * 招募统计与「这单归谁」是两件事，切开的只能是后者。
+   */
+  it('L17 申请成为团长 ⇒ `ab_user.team_leader_id` **一律清空**（不继承邀请人）', async () => {
+    const { manager } = makeManager();
+    const repo = installRepoStub(manager);
+    const inviter = {
+      id: 3,
+      userId: 1200,
+      buildingId: 1,
+      realName: '同楼邀请人',
+      status: LeaderStatus.ACTIVE,
+    };
+    const { svc, inviteService } = makeTeamLeaderService(manager, null, {
+      inviter: { inviterLeaderId: inviter.id, inviterUserId: null },
+    });
+
+    await svc.apply(1002, {
+      buildingId: 1,
+      phone: '13800001002',
+      realName: '王芳',
+      agreementVersion: 'v1.0',
+    } as never);
+
+    // ① 写库入参：楼改新楼、跟随团长为 null（**不是**邀请人的 id）
+    expect(repo.update).toHaveBeenCalledWith(1002, {
+      buildingId: 1,
+      teamLeaderId: null,
+    });
+    // ② 推荐关系照旧落库（邀请人 #3 仍在 `bindOnApply` 的入参里）
+    expect(inviteService.bindOnApply).toHaveBeenCalledWith(
+      1002,
+      1003,
+      LeaderLevel.TRAINEE,
+      { inviterLeaderId: inviter.id, inviterUserId: null },
+      manager,
+    );
   });
 
   it('L20 本人退出 ⇒ 一行 `1 → 2`（退出之后交付的单不再发佣金）', async () => {

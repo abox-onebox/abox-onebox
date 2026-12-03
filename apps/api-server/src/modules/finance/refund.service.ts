@@ -184,17 +184,35 @@ export class RefundService {
      *
      * ## 判据（两条，都是 `common/utils/leader-scope.ts` 的唯一实现）
      *   · `isOrderAttributedTo(order.teamLeaderId, leader.id)` —— 正常归属单；
-     *   · `isSelfPurchase(order.userId, leader.userId)` —— **自购单**。
-     *     自购单必然 `team_leader_id IS NULL`（自己不能跟随自己）⇒ 上面那条恒 false，
-     *     若不单独放行，团长**连自己的单都退不了**（而可见范围里他恰恰看得见自己的自购单）。
+     *   · `isSelfPurchase(order.userId, leader.userId)` **且 `order.teamLeaderId == null`**
+     *     —— **自购单**。自购单必然 `team_leader_id IS NULL`（自己不能跟随自己）⇒ 上面那条
+     *     恒 false，若不单独放行，团长**连自己的单都退不了**（而可见范围里他恰恰看得见
+     *     自己的自购单）。
+     *
+     * ## ⭐ 2026-12-03 补漏（P1-3）：自购分支**必须**再带 `team_leader_id == null`
+     *
+     * 只判 `isSelfPurchase` 会漏掉这一格：**`userId = 本人` 且 `teamLeaderId = 别人`**。
+     * 典型来源是「B 参了 A 的团」（`ab_user.team_leader_id = A`，下单写 `team_leader_id = A`）——
+     * 这单**归 A**，B 只是下单人。此时：
+     *   · 上面那条归属判据为 false（确实不该放行）；
+     *   · 而 `isSelfPurchase(order.userId=B, leader.userId=B)` 为 true
+     *     ⇒ 只要 B 也是团长，他就能对**归属 A 的单**发起代退，把它推进 `refund_applying`，
+     *     用户那边看到「退款申请中」，而 A 完全不知道。
+     *
+     * 语义上这条也本该如此：**代退是「团长替团员退」，不是「用户退自己的单」**。
+     * B 想退自己下的那一单，走用户端自助申请（`POST /refunds`）—— 那条路径校验的是
+     * 「下单人是不是我」，与「佣金归谁」无关，两边各司其职。
+     * 加上 `teamLeaderId == null` 之后，「自购」这个词才回到它原本的含义：
+     * **没有归属到任何团长的单，而下单人恰好是团长本人**。
      *
      * ## 存量影响：零
      * 生产 `team_leader_id IS NULL` 的孤儿单 **0 笔**（2026-12-03 盘查），
      * 故收紧「按楼放行」不会挡住任何一单已经在走的历史流程。
+     * 2026-12-03 追加的 `team_leader_id == null` 同样不误伤：真正的自购单它本来就成立。
      */
     const belongsToLeader =
       isOrderAttributedTo(order.teamLeaderId, leader.id) ||
-      isSelfPurchase(order.userId, leader.userId);
+      (isSelfPurchase(order.userId, leader.userId) && order.teamLeaderId == null);
     if (!belongsToLeader) {
       throw new BizException(ErrorCode.FORBIDDEN, '只能对自己团内的订单发起代退申请');
     }

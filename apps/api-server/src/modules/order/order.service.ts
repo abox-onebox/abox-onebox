@@ -25,6 +25,7 @@ import { blindBoxView } from '../../common/utils/blind-box';
 import { maskPhone } from '../../common/utils/crypto';
 import {
   isLeaderActive,
+  isSelfLeader,
   leaderServesBuilding,
   pickContactLeader,
 } from '../../common/utils/leader-scope';
@@ -1722,14 +1723,37 @@ export class OrderService {
           confirmedIds.add(Number(o.id));
 
           /**
-           * 计佣（**只对 `team_leader_id IS NULL` 且下单人是在职团长的单**）
+           * 计佣（**只对「`team_leader_id IS NULL` 且下单人是在职团长 且 团长就服务这栋楼」的单**）
            *
            * ⚠️ 计佣结果以 `acc.count > 0` 为准，不以「有没有找到团长」为准：
            *    找到了团长但**没解锁返点**时 `accrueForOrders` 会跳过（`selfSkipped`），
            *    此时若照「找到团长」写「已计佣」，审计行就是假的。
+           *
+           * ## ⭐ 换楼守卫（2026-12-03 · P1-5）
+           *
+           * 反查到的团长必须**服务这单所在的楼**，否则当作「没有自购团长」：
+           * 订单照常收口，**不计佣**，走无归属分支。
+           *
+           * 理由（不是洁癖，是同一条判据被违反）：`common/utils/order-scope.ts` 头注写着
+           * 「**归属（钱）与可见范围（看）是同一件事**」。团长从 3 号楼调到 7 号楼之后：
+           *   · 他在 3 号楼的旧自购单**他自己已经看不见**（可见范围条件带
+           *     `buildingId = 团长当前楼`）；
+           *   · 而本处按「下单人 = 某在职团长」就计佣 ⇒ **看不见的单照拿钱**。
+           * 这正是那句话被违反的形状，且方向与「多发」一致（多发收不回）。
+           *
+           * 判据用唯一实现 `leaderServesBuilding`（**不要**在这里手写
+           * `Number(a) === Number(b)`：它还要处理 `buildingId` 缺值 ——
+           * `null` 时返回 false，即「没有楼就没有服务关系」，与 `pickContactLeader` 同口径）。
+           *
+           * ⚠️ 保留批量反查（`leaderRepo.find` **一次**）再逐单判：换楼判定是纯内存比较，
+           *    绝不能退化成「每单查一次团长」（N+1，一批 50 单就是 50 次点查）。
            */
-          const selfLeader =
+          const selfLeaderRaw =
             o.teamLeaderId == null ? selfLeaderOf.get(Number(o.userId)) : undefined;
+          /** 换楼：档案在、但服务楼与本单不一致 ⇒ 视为「没有自购团长」（见上） */
+          const selfLeaderMovedAway =
+            selfLeaderRaw != null && !leaderServesBuilding(selfLeaderRaw.buildingId, o.buildingId);
+          const selfLeader = selfLeaderMovedAway ? undefined : selfLeaderRaw;
           const acc =
             selfLeader && accruableLeaderIds.has(Number(selfLeader.id))
               ? await this.commission.accrueForOrders(selfLeader, [o], 'FLEX_MANUAL', m)
@@ -1764,18 +1788,27 @@ export class OrderService {
               source: 'system',
               trigger: 'auto_confirm_fallback',
               /**
-               * ⚠️ 两种原因必须**写清楚是哪一种**（运维据此决定要不要动手）：
+               * ⚠️ **三种**原因必须写清楚是哪一种（运维据此决定要不要动手）：
                *   · 自购单 + 已计佣 → 正常业务，无需动作；
-               *   · 无归属 + 未计佣 → 归属缺失，要去查这单为什么没有团长。
-               * 只在 requestData 里给 `teamLeaderId: null` 是**看不出来的**：两种情形都是 null。
+               *   · 无归属 + 未计佣 → 归属缺失，要去查这单为什么没有团长；
+               *   · 下单人是团长但**已不在本楼服务** + 未计佣 → 换楼遗留，属正常
+               *     （他要是在新楼，旧楼那张单按口径不计佣），**但要能看出来**：
+               *     否则它会和「归属缺失」同形，运维会去追一个不存在的团长。
+               * 只在 requestData 里给 `teamLeaderId: null` 是**看不出来的**：三种情形都是 null。
                */
               reason:
                 credited > 0
                   ? `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${fromStatus}；` +
                     `下单人本人系在职团长 ⇒ 判定为自购单，已收口并计佣` +
                     `（source=self_unlocked，团长 #${Number(selfLeader!.id)}）`
-                  : `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${fromStatus}；` +
-                    `无归属团长（team_leader_id 为空或团长档案不存在）⇒ 收口但不计佣`,
+                  : selfLeaderMovedAway && selfLeaderRaw
+                    ? `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${fromStatus}；` +
+                      `下单人本人是在职团长 #${Number(selfLeaderRaw.id)}，` +
+                      `但其现在服务楼#${Number(selfLeaderRaw.buildingId)} 与本单楼#${Number(o.buildingId)} ` +
+                      `不一致（换楼遗留的旧楼自购单）⇒ 收口但不计佣：` +
+                      `可见范围与归属同口径，他看不见这单也就不该拿这单的钱`
+                    : `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${fromStatus}；` +
+                      `无归属团长（team_leader_id 为空或团长档案不存在）⇒ 收口但不计佣`,
             },
           });
         }
@@ -2293,6 +2326,35 @@ export class OrderService {
      */
     if (leaderCode) {
       const byCode = await this.leaderLookup.requireActiveByCode(leaderCode);
+      /**
+       * ⭐ **团长填的码指向他自己 ⇒ 归属落 `NULL`（自购）**（2026-12-03 · P2-1）
+       *
+       * ## 补的是哪一格
+       * 本仓有一条不变量：**自购单的 `team_leader_id` 必为 `NULL`**
+       * （团长不能跟随自己 —— `checkFollowTarget` 的 `self`、`AuthService.bindInvite`
+       * 对本人团长的码也已直接返回提示；可见范围与自购返点都建立在这条不变量上）。
+       * 而 `leaderCode` 这一支是它**唯一的漏口**：`requireActiveByCode` 只校验
+       * 「码有效、团长在职」，**不看填码的人是谁** ⇒ 团长随手填自己的团长码（分享链接
+       * 点回自己、端上按钮回调、手工调试），订单就带着 `team_leader_id = 自己的档案 id`
+       * 落库，于是：
+       *   · 这不是自购（`isSelfPurchase` 仍为 true，但归属判据也 true）——
+       *     两个判据同时成立，`accrueForOrders` 会走**他人单**分支（先判自购，仍会走自购，
+       *     但 `unattributedSkipped` / 解锁探测的条件集合随之变成两套口径）；
+       *   · 可见范围里它属于「归属我的单」，工作台看起来正常 —— **错的那部分看不见**；
+       *   · 退款代退判据同理（`isOrderAttributedTo` 直接放行，与自购分支重叠）。
+       * 一句话：这条不变量一旦被打破，所有「先判自购、再判归属」的链路都会走进
+       * **两条判据同时为真的夹缝**，而每一处看起来都工作正常。
+       *
+       * ## 为什么返回 `null` 而不是抛错
+       * 他自己就是那位团长 —— 归属目标本来就是「他自己」，而这在不变量里就写作 `NULL`。
+       * 抛错等于告诉他「你不能给自己下单」，与 `create()` ⑤·2 明文给团长开的自购口子冲突。
+       * 落 `NULL` 后：⑤·2 查到本人在职团长 ⇒ 放行；钱走自购闸门（解锁才计佣）；
+       * 可见范围靠 `user_id = 本人` 那一段（`common/utils/order-scope.ts` ③）。
+       *
+       * ⚠️ 顺序刻意在 `leaderServesBuilding` **之前**：跨楼填自己的码也一样是自购，
+       *    不该报「该团长不服务你所在的办公楼」（他自己服务哪栋楼与这单归谁无关）。
+       */
+      if (isSelfLeader(user.id, byCode.userId)) return null;
       if (leaderServesBuilding(byCode.buildingId, user.buildingId)) return byCode;
       // 显式点了不服务本楼的团长 ⇒ 明确报错，不静默改归属（用户要看得见原因）
       throw new BizException(

@@ -80,11 +80,15 @@ export class LeaderAdminController {
   @Roles('super_admin', 'admin')
   @OperationLog({ module: 'leader', action: '任命或转交团长', targetParam: 'userId' })
   @ApiOperation({
-    summary: 'D20 任命 / 转交团长',
+    summary: 'D20 任命团长（默认新增一位；可选显式转交）',
     description:
-      '被任命者必须是已注册用户（团长是叠加身份，无用户即无微信身份 → 20011）。' +
-      '目标办公楼已有在职团长时必须显式传 transferFromLeaderId，否则 20012 并回带 occupiedBy；' +
-      '确认后现任被**停职**（保留历史佣金/推荐关系），不是删除。' +
+      '被任命者必须是已注册用户（团长是叠加身份，无用户即无微信身份 → 20011）。\n\n' +
+      '⭐ **不传 `transferFromLeaderId`＝纯新增**：一栋楼可以有多位在职团长，' +
+      '不触碰任何现役团长（不写状态、不写状态留痕）。\n' +
+      '传了 `transferFromLeaderId`＝把**该 id** 停职（保留历史佣金/推荐关系），再新增这位；' +
+      '该 id 必须**属于本楼且在职**（存在 / 同楼 / ACTIVE 三条件），不符一律 **20013**，' +
+      '文案会说明是「不存在」还是「已停职」还是「服务的是别的楼」。\n\n' +
+      '⚠️ 20012 `BUILDING_LEADER_OCCUPIED` 保留常量但**不再抛出**（本接口不再要求「腾位置确认」）。\n' +
       '⚠️ 本接口日志的 targetId = 被任命用户 id（请求体里没有团长 id）。',
   })
   appoint(@Body() dto: AppointLeaderDto, @CurrentAdmin('sub') adminId?: number) {
@@ -106,8 +110,12 @@ export class LeaderAdminController {
   @ApiOperation({
     summary: 'D21 变更团长（等级 / 所属办公楼 / 楼层）',
     description:
-      '改等级会**同步写 commission_rate**（等级是标签、费率才是钱）。' +
-      '改所属办公楼时目标楼已被占 → 20012（一栋楼不能有两个在职团长）。' +
+      '改等级会**同步写 commission_rate**（等级是标签、费率才是钱）。\n\n' +
+      '⭐ **换楼不再看目标楼有没有团长**（2026-12-03 · P0-2）：一栋楼可以有多位在职团长，' +
+      '调入即改本档案的 `building_id`（并同步该团长的 `ab_user.building_id`），' +
+      '**不再返回 20012** —— 那个「一栋楼不能有两个在职团长」的假设已废止' +
+      '（同楼多团长是合法状态，不是漏了校验）。\n' +
+      '⚠️ 换楼的副作用：他在**旧楼**的自购单从此收口但不计佣（归属与可见范围同口径）。\n\n' +
       '⚠️ **刻意不收 status** —— 停用/复职属例外处理，只走 D22，避免双入口。',
   })
   update(@Param() p: LeaderIdParamDto, @Body() dto: UpdateLeaderDto) {

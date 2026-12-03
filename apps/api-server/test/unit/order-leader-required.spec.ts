@@ -408,3 +408,37 @@ describe('⑦ 顺序 · 20016 / 30005 / 30007 都必须早于 30026', () => {
     expect(saved).toHaveLength(0);
   });
 });
+
+/* ==================================================================== *
+ * ⑧ `leaderCode` 指向**下单人自己** ⇒ 归属落 NULL（自购）
+ *
+ * 这是不变量「**自购单的 `team_leader_id` 必为 NULL**」唯一的漏口（P2-1）：
+ * `requireActiveByCode` 只校验「码有效、团长在职」，**不看填码的人是谁**。
+ * 破了它之后，所有「先判自购、再判归属」的链路都会走进两条判据同时为真的夹缝，
+ * 而每一处看起来都正常（工作台照常显示、钱照常算）—— 只有对账时才说不清。
+ * ==================================================================== */
+describe('⑧ 团长填自己的团长码 ⇒ 落 NULL（自购），不是「归属自己」', () => {
+  it('leaderCode 的团长本人就是下单人 ⇒ 订单 teamLeaderId = null，且不抛错', async () => {
+    // 用户 1111 就是团长 #6（在职，服务楼 4，与下单楼一致）
+    const { svc, saved } = makeService({ id: 1111, buildingId: 4, teamLeaderId: null }, [
+      LEADER_ACTIVE,
+    ]);
+
+    const r = await svc.create(1111, { ...DTO, leaderCode: 'LDR0001' });
+
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ userId: 1111, teamLeaderId: null });
+    expect(r.payAmountFen).toBe(2580);
+  });
+
+  it('对照组：**别人**填同一位团长的码 ⇒ 照常归属该团长（守卫不误伤正常路径）', async () => {
+    const { svc, saved } = makeService({ id: 2002, buildingId: 4, teamLeaderId: null }, [
+      LEADER_ACTIVE,
+    ]);
+
+    await svc.create(2002, { ...DTO, leaderCode: 'LDR0001' });
+
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ userId: 2002, teamLeaderId: 6 });
+  });
+});

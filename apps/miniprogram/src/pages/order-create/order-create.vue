@@ -624,11 +624,13 @@ const orderedSummary = computed(() => {
  * 「还没有团长」的两句引导（`30026 LEADER_REQUIRED`）
  *
  * ⚠️ 不直接展示 `e.message`：服务端的 message 是排障口径（「缺少团长归属」这类），
- *    用户看完不知道下一步做什么。端上要给的**只有动作** —— 去选团长 / 自己成为团长。
- * ⚠️ 两个成因的**处置动作完全相同**（都是去选团长），差别只在「为什么要重选」：
+ *    用户看完不知道下一步做什么。端上要给的**只有动作** —— 选团长 / 自己成为团长。
+ * ⚠️ 两个成因的**处置动作相同**（都是去选团长），差别只在「为什么要重选」：
  *    · `select_leader`   从没选过
  *    · `leader_inactive` 选过，但那位已不再服务本楼（停职 / 换楼）
- *    故只分一句文案，不拆成两条流程（拆了就是两处要各自维护）
+ *    ⇒ 文案分两句（本常量处），**动作的字面**也分两处（`leaderPickLabel`）：
+ *      从没选过的人看到「去选团长」，选过的人看到「重新选团长」。
+ *      两处判据都只看同一个 `action`，不要各自另写一套条件。
  */
 const LEADER_REQUIRED_SELECT = '请先选择你认识的团长，或自己申请成为团长后再下单。';
 const LEADER_REQUIRED_INACTIVE = '你之前选择的团长已不再服务本楼，请重新选择团长或自己成为团长。';
@@ -638,20 +640,66 @@ function leaderRequiredText(action: unknown): string {
 }
 
 /**
- * 弹「去选团长」—— `action` 取自 `ApiError.payload.action`（服务端下发）
+ * 第一条出路（选团长）的**字面**同样随成因变 —— 判据与上面那句文案**必须同源**
+ *
+ * ⚠️ `leader_inactive` 的人**明明选过**（他选的那位停职 / 换楼了）。
+ *    对他说「去选团长」等于说「你没选过」，他会以为系统把他的选择弄丢了 ——
+ *    而他真正需要的是**重新**选一位。故这一支必须写「重新选团长」。
+ * ⚠️ 第 2 项（自己成为团长）两支共用：停职这件事不改变「要不要自荐」的语义。
+ */
+function leaderPickLabel(action: unknown): string {
+  return action === 'leader_inactive' ? '重新选团长' : '去选团长';
+}
+
+/**
+ * 弹「还没团长」的**两条出路** —— `action` 取自 `ApiError.payload.action`（服务端下发）
  *
  * ⚠️ 入参按 `unknown` 收、只认等值匹配：契约目前是
  *    `'select_leader' | 'leader_inactive'`，将来服务端加第三个成因时，
  *    这里必须**仍有出口**（回落第一句），而不是把一个没识别到的值渲染成半截弹窗。
+ *
+ * ## 为什么从 `showModal` 改成 `showActionSheet`（2026-12）
+ *
+ * 原弹窗只有一个「去选团长」，而文案写的是「或自己申请成为团长」——**说了不给**。
+ * 补第二个出口时不能直接把 `cancelText` 改成「自己成为团长」：
+ * `showModal` 只有 confirm / cancel 两个按钮，而 `cancelText` 是**唯一的退出通道**
+ * （「我今天先不下单」也是个合法选项）。占掉它，弹窗就再没有"什么都不做"的出口了；
+ * 而且微信里 Android 返回键也映射成 cancel ⇒ 用户按返回会被直接跳去申请页 —— 那不是引导，是劫持。
+ * 故改用条目式弹层：两条出路 + 系统自带的「取消」（=稍后再说）。
+ * 同款处置先例见 `pages/mine/mine.vue`（设置弹窗「showModal 装不下条目 ⇒ 改 actionSheet」）。
+ *
+ * ## 主次靠顺序，不靠颜色
+ *
+ * 第 1 项是主路径（同事邀请进来的人，本楼已有他认识的团长）；第 2 项「自己成为团长」是兜底。
+ * 第 1 项的**字面随成因变**（见 `leaderPickLabel`）：文档里的「去选团长」只对从没选过的人成立。
+ *
+ * ⚠️ 申请入口复用 `goLeaderApply`（与首页 `card3` 同一个 `navigateTo('/pages/leader-apply/…')`），
+ *    不另造第三个跳法（跳法多一处，改路由名时必漏一处）。
  */
 function promptSelectLeader(action: unknown): void {
-  uni.showModal({
+  uni.showActionSheet({
+    // 微信只认 `alertText`（`title` 在小程序端被忽略）；非小程序端两者都生效、文案互补不重复
     title: '需要先选团长',
-    content: leaderRequiredText(action),
-    confirmText: '去选团长',
-    cancelText: '稍后再说',
-    success: (res) => {
-      if (res.confirm) goPickLeader();
+    alertText: leaderRequiredText(action),
+    itemList: [leaderPickLabel(action), '自己成为团长'],
+    success: ({ tapIndex }) => {
+      if (tapIndex === 0) goPickLeader();
+      else if (tapIndex === 1) goLeaderApply();
+    },
+    /**
+     * ⚠️ **取消必须静默** —— 这个 `fail` 里绝不许出现 toast / 任何提示。
+     *
+     * `showActionSheet` 被取消时走的不是 `success` 而是 `fail`
+     * （`errMsg = 'showActionSheet:fail cancel'`）：点「取消」和按微信返回键都算。
+     * 那是用户**明确的意思**，此时补一句「操作失败」等于骂人。
+     *
+     * 其它失败（弹层被别的弹层占住、调用时机不对等）同样不提示：两条出路仍在页内
+     * `leader-need` 卡上，弹层没弹出来时再补一句只会制造噪音 ⇒ 这里只留诊断日志，不接任何 UI。
+     */
+    fail: (err: unknown) => {
+      const errMsg = String((err as { errMsg?: string } | undefined)?.errMsg ?? '');
+      if (errMsg.includes('cancel')) return;
+      console.warn('[order-create] 选团长引导弹层未能打开（出路仍在页内引导卡上）', errMsg);
     },
   });
 }

@@ -214,6 +214,15 @@ export interface LeaderDetail {
   }>;
 }
 
+/**
+ * D20 转交目标不成立：传进来的 `transferFromLeaderId` **已停职** 或 **不属本楼**
+ *
+ * ⚠️ 不是 `20012`。`20012 BUILDING_LEADER_OCCUPIED`（「该楼已有团长」）随新口径**不再抛出**
+ *    —— 同楼有团长是合法状态，不是错误。端上若还把 20012 当「要转交」的信号，
+ *    就会对着一个本来就能提交的表单再弹一次确认。
+ */
+export const ERR_LEADER_TRANSFER_INVALID = 20013;
+
 export interface AppointLeaderPayload {
   userId: number;
   buildingId: number;
@@ -221,7 +230,17 @@ export interface AppointLeaderPayload {
   phone: string;
   floor?: string;
   level?: string;
-  /** 转交确认：目标楼现任在职团长 id（不传且楼已被占 → 20012） */
+  /**
+   * 可选：要**同时停职**的那位在职团长 id（顶替场景）
+   *
+   * 三种情形（契约已与后端定死）：
+   * 1. **不传** ⇒ 纯新增一位团长。同一栋楼**可以有多位团长**（各带自己的小团），
+   *    不触碰任何现役团长 —— 这是合法状态，不是「楼被占了」。
+   * 2. **传了** ⇒ 后端校验该 id **属本楼 + 在职**，停职他，再新增。
+   * 3. **传了个不属本楼 / 已停职的 id** ⇒ `20013`（`LEADER_STATUS_ILLEGAL`，
+   *    本轮新增的判据，见 `ERR_LEADER_TRANSFER_INVALID`）；id 根本不存在 ⇒ `10004`。
+   *    **这两个都不是 20012** —— 20012 的语义是「这栋楼被占了，你得确认」，而这栋楼现在不需要腾位置。
+   */
   transferFromLeaderId?: number;
   reason: string;
 }
@@ -292,7 +311,12 @@ export function fetchLeaderDetail(id: number): Promise<LeaderDetail> {
 
 // ------------------------------------------------------------------ D20 / D21 / D22
 
-/** D20 任命 / 转交团长 */
+/**
+ * D20 任命团长（可择一停职）
+ *
+ * ⚠️ 参数名 `transferFromLeaderId` 仍叫 transfer —— 后端契约不改：它说的是「我指定了**谁**被顶替」，
+ *    而**默认**是只新增（不传）。端上文案统一到「新增 / 可选停职」，与这个参数名不矛盾。
+ */
 export function appointLeader(payload: AppointLeaderPayload): Promise<AppointLeaderResult> {
   return http.post<AppointLeaderResult>('/admin/leaders', payload);
 }

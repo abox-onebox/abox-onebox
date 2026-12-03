@@ -14,7 +14,6 @@ import { BizException } from '../../common/exceptions/biz.exception';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { maskAccount } from '../../common/utils/crypto';
-import { leaderServesBuilding } from '../../common/utils/leader-scope';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { money, toYuan } from '../../common/utils/money';
 import { now, toBjIso } from '../../common/utils/time';
@@ -48,7 +47,9 @@ const BUILDING_OPEN = 1;
  *
  * 【身份模型·L10】团长是**叠加在 user 上的第二身份**，不单独签发 token：
  *   本模块写操作改的是 `ab_team_leader`，同时把 `ab_user.building_id` 同步为所服务办公楼
- *   （用户从此归属该楼），`team_leader_id` 指向**邀请人**（自荐则保持 null）。
+ *   （用户从此归属该楼），**`team_leader_id` 一律清空** —— 见 `apply()` 的 P1-4 注释：
+ *   「我跟随谁」与「本人是团长」是两个正交身份，申请团长不继承邀请人。
+ *   他要参同事的团，走首页「参团（可选）」→ `PUT /me/leader` 自己选。
  *
  * 【在职判据】`status = 1`（tinyint）—— 2026-09-15 裁定以实体为准，
  *   见 `@abox/shared-types` 的 `LeaderStatus`。
@@ -112,22 +113,51 @@ export class TeamLeaderService {
     }
     const at = now();
     /**
-     * ⚠️ 2026-11-29：跟随归属**只在邀请人与被推荐人同楼时**写入
+     * ⭐ **申请成为团长 ⇒ `ab_user.team_leader_id` 一律 `null`**（2026-12-03 · P1-4）
      *
-     * 申请团长时 `dto.buildingId` 是「我要服务哪栋楼」，与邀请人所在的楼是两件事。
-     * 此前无条件写 `teamLeaderId: inviterLeaderId`，于是一个 A 座团长推荐的人申请去
-     * D 座当团长，库里就会留下「楼在 D 座、跟随团长在 A 座」——正是我们在生产里
-     * 手工清掉的那批脏数据的成因。下游（`MealService` / `OrderService.resolveLeader`）
-     * 本来就会把跨楼绑定当无效，所以**这里写 null 不改变任何归属结果**，
-     * 只是不再往库里种一条永远无效的绑定。
+     * ## 改前的行为（以及它为什么是错的）
+     * 2026-11-29 之前无条件写 `teamLeaderId: inviterLeaderId`；2026-11-29 收窄成
+     * 「**只在邀请人与被推荐人同楼时**写、跨楼置 null」。于是同一个楼里「A 团长推荐 B
+     * 来当团长」这条最常见的路径，会把库里写成 `B.user.team_leader_id = A`：
+     *   · B 的自购单于是被归到 **A** 名下（`resolveLeader` 认 `user.teamLeaderId`）；
+     *   · B 在自己工作台**看不见自己那张单**（可见范围只认 `team_leader_id = 我`
+     *     或「NULL 且同楼且下单人是我」，见 `common/utils/order-scope.ts`）；
+     *   · 自购返点更无从谈起（钱记在 A 头上）。
+     * 三件事都不报错，用户只知道「我下的单没了」。
+     *
+     * ## 根因：两个正交身份被当成了同一个字段
+     * 「**我跟随谁**」（`ab_user.team_leader_id`，是一个团员的身份）与
+     * 「**本人是团长**」（`ab_team_leader` 里有没有一条在职档案）是两件不同的事。
+     * 申请成为团长回答的是「我要服务哪栋楼」，它**不回答**「我要参谁的团」。
+     * 把邀请人顺手写成跟随对象，等于用「谁推荐我」替代了「这单归谁」。
+     *
+     * ## ⛔ 这不是「禁止团长参团」
+     * 团长当然可以下别人的团：首页「参团（可选）」卡让他**主动选**一位本楼同事，
+     * 那条路径写的是他自己点的结果（`PUT /me/leader` → `bindLeader`，带
+     * `checkFollowTarget` 的 `self` / `cross_building` 校验）。
+     * 本处只切断「**系统自动继承**」—— 他要参谁的团必须是他自己选的，不能由邀请关系代劳。
+     * 因此申请完成后他想参团，重新选一次即可；在此之前的单按自购处理（落 NULL）。
+     *
+     * ## 推荐关系不受影响
+     * `inviterLeaderId` / `inviterUserId` 仍原样交给 `bindOnApply` 落
+     * `ab_leader_invite`（含 `isFormal` 晋级统计）—— 招募统计与「这单归谁」是两件事，
+     * 切开的只是后者。
+     *
+     * ## 连带复核（清空后仍读 `user.teamLeaderId` 的四处，逐一确认行为不变）
+     *   · `OrderService.resolveLeader`（下单归属）—— `null` ⇒ 无归属，交 ⑤·2 决定拦不拦；
+     *     本人是在职团长 ⇒ 放行并落 NULL（自购），与本次口径一致；
+     *   · `OrderService.create` ⑤·2 的文案分叉（`select_leader` / `leader_inactive`）
+     *     —— `null` 走「从没选过」那一支，团长本人不会看到这句话（他在职，直接放行）；
+     *   · `MealService.resolveLeader`（U1 首页「当前跟随的团长」）—— `null` ⇒ 不展示跟随对象，
+     *     与「刚成为团长、还没参团」这件事**如实一致**（旧行为显示的是邀请人，属于错认）；
+     *   · `pickContactLeader`（40004 代退/咨询联系人）—— 它按单查、归属优先，缺失时回落
+     *     本楼在职团长，**不读** `user.teamLeaderId`，不受影响。
+     *
+     * ⚠️ 代价（如实写下来）：**刚申请完的那一刻，他确实「谁也没跟」**。
+     *    要参团得自己再选一次（多一步），换来的是「自购单归自己、看得见、能拿返点」。
+     *    这是用户口径下的正确取舍：归属不能由邀请关系猜。
      */
-    let followLeaderId: number | null = inviterLeaderId;
-    if (inviterLeaderId) {
-      const inviter = await this.leaderRepo.findOne({ where: { id: Number(inviterLeaderId) } });
-      if (!inviter || !leaderServesBuilding(inviter.buildingId, dto.buildingId)) {
-        followLeaderId = null;
-      }
-    }
+    const followLeaderId: number | null = null;
     // ⭐ M5-13：见习费率同样走配置真源（原本是 `LEADER_LEVEL_META[TRAINEE].rate` 常量）——
     // 「建档」是费率快照的第一个写点，它读常量就意味着「运营改配置对新建档无效」。
     const traineeRate = (await this.bizConfig.commissionRate(LeaderLevel.TRAINEE)).toFixed(4);
@@ -175,8 +205,18 @@ export class TeamLeaderService {
         operatorAdminId: null,
       });
 
-      // 身份归属：办公楼（用户从此归属该楼）+ 邀请人（自荐 / USR 推荐为 null，
-      // 只有 LDR 团长推荐才跟随其团队——**且必须同楼**，跨楼写进去是永远无效的脏数据）
+      /**
+       * 身份归属：**办公楼** 换新，**跟随团长清空**
+       *
+       * ⚠️ `teamLeaderId: null` 是刻意写死的常量（`followLeaderId` 恒为 `null`），
+       *    不是「这次刚好没邀请人」。理由见上面 P1-4 那段：
+       *    「我跟随谁」与「本人是团长」是两个正交身份，申请团长不该顺手把前者写成邀请人。
+       *    写死一个常量而不是 `followLeaderId`，是为了让后来者**无法**再把它接回邀请关系
+       *    （接回去不需要改任何判据，只需把常量换成变量 —— 那种改动看起来像「恢复功能」）。
+       * ⚠️ 它同时会**清掉**用户此前自己选过的跟随团长 —— 这是有意为之：
+       *    他刚刚成为团长，此刻任何「被跟随」都会让自购单归别人、他自己看不见。
+       *    要参团请他自己再选一次（`PUT /me/leader`），那是他点的，不是系统猜的。
+       */
       await manager.getRepository(User).update(userId, {
         buildingId: dto.buildingId,
         teamLeaderId: followLeaderId,
