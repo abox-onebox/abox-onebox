@@ -89,12 +89,24 @@ export interface CutoffByDateResult {
 /** 自动确认兜底出参（`autoConfirmByDate` · 跑批与手动补跑共用同一形状） */
 export interface AutoConfirmByDateResult {
   date: string;
-  /** 本次推进为 `completed` 的订单数 */
+  /**
+   * 本次推进为 `completed` 的**归属单**数（走 `byLeader` 那条路径）。
+   *
+   * ⚠️ 不含孤儿单 —— 孤儿单的收口数看 `orphanConfirmed`（两段分支，两个计数）。
+   * `commissionFen` / `leaders` 则**两条路径都算**（钱只有一个真相）：
+   * 自购孤儿单一计佣，它的金额会进 `commissionFen`，但单数仍记在 `orphanConfirmed`。
+   */
   confirmedCount: number;
+  /** 与 `confirmedCount` 同口径的份数（归属单）—— 见上一条的 ⚠️ */
   confirmedQuantity: number;
-  /** 本次**计佣**金额（分）—— 两段式：将于次日 02:00 入账，**不是已到账** */
+  /**
+   * 本次**计佣**金额（分）—— 两段式：将于次日 02:00 入账，**不是已到账**。
+   *
+   * ⚠️ 两条路径合计：归属单 + **已解锁自购孤儿单**（2026-12-03 起后者也计佣）。
+   *    只算前者会让「兜底确认」少报一笔真金白银 —— 对账时对不上。
+   */
   commissionFen: number;
-  /** 按团长拆分（运营最关心「谁被确认了多少」） */
+  /** 按团长拆分（运营最关心「谁被确认了多少」）—— 同一团长两条路径的结果**已合并成一行** */
   leaders: Array<{
     leaderId: number;
     leaderName: string;
@@ -128,6 +140,11 @@ export interface AutoConfirmByDateResult {
    *
    * 履约**已经发生**（货送到了），状态必须收口；但 `team_leader_id` 为空时**没有佣金对象**，
    * 故**不猜团长**（不按楼栋反推），只计数并告警 —— 佣金归零比佣金错付安全。
+   *
+   * ⭐ 2026-12-03：其中「**下单人本人系在职团长**」的那部分（自购单）现在**会计佣**
+   * （自购返点解锁后）。计佣金额进 `commissionFen`，但本计数不区分两种情形 ——
+   * 想知道哪几单计了钱，看 `ab_operation_log` 里这些单的 `snapshot.reason`
+   * （「已收口并计佣」/「收口但不计佣」两种文案）。
    */
   orphanConfirmed: number;
   /**
@@ -1290,10 +1307,15 @@ export class OrderService {
    * 其中 `pending_pay` **不在** `CONFIRMABLE_FROM_STATUSES` 内（钱没付，不构成交付）
    * ⇒ 只计入快照、**不确认**。
    *
-   * ## ⭐ 无归属单照常收口（但不计佣）
+   * ## ⭐ 无归属单照常收口（钱另算）
    * `team_leader_id IS NULL`（用户未选团长）或团长档案已不存在 ⇒ 订单**照常**推进
    * `completed`（货送到了，事实必须照记），佣金交给 `accrueForOrders` 内部的
    * `isOrderAttributedTo` 归属守卫。本方法**不另写**归属判断 —— 第三份表述必然漂移。
+   *
+   * ⭐ 2026-12-03：孤儿单里「下单人本人系在职团长」的那部分（自购单）**要计佣**
+   * （自购返点解锁后）。本方法只做一件不属于归属判断的事 ——
+   * 「按下单人反查在职团长档案」（一次 `IN` 查询），判「该不该给钱」仍然全部交给
+   * `accrueForOrders`。**不要**在这里另写自购/解锁判据（理由见 ③ 的注释）。
    *
    * ## 幂等与并发
    * 逐单条件更新（`WHERE id = ? AND status IN (:...CONFIRMABLE_FROM_STATUSES)`），
@@ -1383,6 +1405,31 @@ export class OrderService {
     let confirmedCount = 0;
     let confirmedQuantity = 0;
     let commissionFen = 0;
+
+    /**
+     * 把一次「确认 + 计佣」的结论并入**按团长**的汇总行
+     *
+     * ⚠️ 必须**合并**而不是 push：同一个团长可能从两条路径各来一批
+     * （归属他的单走 `byLeader`，他本人的自购孤儿单走 ③）——
+     * 直接 push 会在 `leaders` 里出现两行同一团长，运营按行加总就对不上 `commissionFen`。
+     */
+    const mergeLeaderStat = (
+      leaderId: number,
+      leaderName: string,
+      count: number,
+      quantity: number,
+      fen: number,
+    ): void => {
+      if (!count) return;
+      const row = leaders.find((l) => Number(l.leaderId) === Number(leaderId));
+      if (row) {
+        row.count += count;
+        row.quantity += quantity;
+        row.commissionFen += fen;
+        return;
+      }
+      leaders.push({ leaderId, leaderName, count, quantity, commissionFen: fen });
+    };
 
     for (const [leaderId, orders] of byLeader) {
       const leader = await this.leaderRepo.findOne({ where: { id: leaderId } });
@@ -1480,13 +1527,13 @@ export class OrderService {
       for (const o of outcome.transitioned) confirmedIds.add(Number(o.id));
 
       if (outcome.transitioned.length) {
-        leaders.push({
+        mergeLeaderStat(
           leaderId,
-          leaderName: leader.realName ?? '',
-          count: outcome.transitioned.length,
-          quantity: outcome.acc.quantity,
-          commissionFen: outcome.acc.amountFen,
-        });
+          leader.realName ?? '',
+          outcome.transitioned.length,
+          outcome.acc.quantity,
+          outcome.acc.amountFen,
+        );
       }
 
       // ⭐ F-10 留痕：**只有真正收口了单却一分没计**才值得报（否则只是空跑）
@@ -1518,17 +1565,82 @@ export class OrderService {
       }
     }
 
-    // ---- ③ 无归属团长的单：**照常收口**，但不计佣 ---------------------------
+    // ---- ③ 无归属团长的单：**照常收口**；其中「本人是团长」的自购单还要计佣 ----
     /**
      * ⚠️ 改前这里对孤儿单**直接跳过确认**（`continue`）⇒ 若团长不点，订单永远不闭环。
      *    用户口径是「**能确认、但不给钱**」：
      *      · 收口 —— 货送到了，事实必须照记（否则每一轮跑批都会再跳过它，永远自愈不了）；
      *      · 钱   —— `team_leader_id` 为空就没有佣金对象，本方法**不在这里判归属**
-     *               （唯一实现是 `accrueForOrders` 内的 `isOrderAttributedTo`）；
-     *               这些单根本没有团长可传，故压根不进计佣分支 —— 与「守卫判它不归属」等价。
+     *               （唯一实现是 `accrueForOrders` 内的 `isOrderAttributedTo`）。
+     *
+     * ## ⭐⭐ 2026-12-03：自购返点上线后，这里**必须接上计佣**（否则「谁点谁有钱」）
+     *
+     * 孤儿单里有一类是**团长自购**（下单强制二选一，本人系在职团长时订单落 NULL）。
+     * 自购返点解锁后，这张单在**手动确认**（L9）路径上会计佣；若本方法不接，
+     * 就变成：
+     *   · 团长手动点确认 → **有返点**；
+     *   · 他不点、靠 14:00 兜底 → **没有返点**。
+     * 同一张单两条路径两种结论 —— 正是本项目头号顽疾「两个真相」。
+     * （自动确认与手动确认**必须同源**，这条纪律在本方法头已经写过一次。）
+     *
+     * ## 怎么判「这单的下单人是不是某位在职团长」
+     * 孤儿单的 `team_leader_id` 为空，故只能按下单人反查：
+     * `ab_team_leader WHERE user_id IN (...) AND status = ACTIVE`。
+     * **一次查询**取回后建 `Map<userId, leader>` —— 严禁在循环里逐单查（N+1）。
+     *
+     * ## ⚠️ 计佣必须走同一入口
+     * 逐单调 `accrueForOrders(leader, [o], 'FLEX_MANUAL', m)`，**不要**在这里另写一份
+     * 「是不是自购 / 解锁了没有」的判据 —— 那会马上变成第三份表述，且下一批改口径必漏。
+     * 交给它判的结果是诚实的：没解锁 ⇒ `selfSkipped`（零佣金）；解锁 ⇒ 计价。
+     *
+     * ## ⚠️ 哪些孤儿单**不**走计佣
+     * `team_leader_id` **非空但指向已删档案**的那些（上一段 `byLeader` 循环把它们推进
+     * `orphans`）：归属是存在的、只是对象消失了。兜底路径**不据此改判给下单人** ——
+     * 那等于「谁的档案被删了，钱就归下单的人」，一条没人验证过的规则。
+     * 它们维持原口径：只收口、不计佣，并在审计行里写明原因。
      */
     let orphanConfirmed = 0;
     if (orphans.length) {
+      /**
+       * 自购孤儿单的下单人 → 在职团长档案（**一次查询**）
+       *
+       * 只取 `team_leader_id IS NULL` 的那些单号对应的人：
+       * 归属指向已删档案的单不参与（见上「哪些孤儿单不走计佣」）。
+       */
+      const selfUserIds = [
+        ...new Set(
+          orphans
+            .filter((o) => o.teamLeaderId == null)
+            .map((o) => Number(o.userId))
+            .filter((id) => Number.isFinite(id) && id > 0),
+        ),
+      ];
+      const selfLeaders = selfUserIds.length
+        ? await this.leaderRepo.find({
+            where: { userId: In(selfUserIds), status: LeaderStatus.ACTIVE },
+          })
+        : [];
+      const selfLeaderOf = new Map(selfLeaders.map((l) => [Number(l.userId), l]));
+
+      /**
+       * F-10 收款资格（事务外批量判一次，与 `byLeader` 分支同一实现）
+       *
+       * 注销用户的佣金一旦计出（哪怕只是 `pending`）次日就会变成提不出来的钱；
+       * 本分支是新开的一条写钱路径，**必须**继承同一道闸门，不能因为「只是自购返点」
+       * 就绕过 —— 钱的性质与被拦的那笔完全一样。
+       */
+      const accruableLeaderIds = new Set<number>();
+      for (const [uid, l] of selfLeaderOf) {
+        if (await this.payee.canReceiveMoney(uid)) {
+          accruableLeaderIds.add(Number(l.id));
+        } else {
+          skippedReasons.push(
+            `团长 #${l.id}（用户 #${uid}）已注销，其自购孤儿单将收口但未计佣` +
+              `（佣金悬空，请人工核实这笔钱的归属）`,
+          );
+        }
+      }
+
       await this.dataSource.transaction(async (m: EntityManager) => {
         const logs: QueryDeepPartialEntity<OperationLog>[] = [];
         for (const o of orphans) {
@@ -1543,6 +1655,33 @@ export class OrderService {
 
           orphanConfirmed += 1;
           confirmedIds.add(Number(o.id));
+
+          /**
+           * 计佣（**只对 `team_leader_id IS NULL` 且下单人是在职团长的单**）
+           *
+           * ⚠️ 计佣结果以 `acc.count > 0` 为准，不以「有没有找到团长」为准：
+           *    找到了团长但**没解锁返点**时 `accrueForOrders` 会跳过（`selfSkipped`），
+           *    此时若照「找到团长」写「已计佣」，审计行就是假的。
+           */
+          const selfLeader =
+            o.teamLeaderId == null ? selfLeaderOf.get(Number(o.userId)) : undefined;
+          const acc =
+            selfLeader && accruableLeaderIds.has(Number(selfLeader.id))
+              ? await this.commission.accrueForOrders(selfLeader, [o], 'FLEX_MANUAL', m)
+              : null;
+          const credited = acc?.count ?? 0;
+
+          if (credited > 0 && selfLeader) {
+            commissionFen += acc!.amountFen;
+            mergeLeaderStat(
+              Number(selfLeader.id),
+              selfLeader.realName ?? '',
+              credited,
+              acc!.quantity,
+              acc!.amountFen,
+            );
+          }
+
           logs.push({
             adminUserId: operatorId ?? null,
             module: 'order',
@@ -1559,9 +1698,19 @@ export class OrderService {
               toStatus: OrderStatus.COMPLETED,
               source: 'system',
               trigger: 'auto_confirm_fallback',
+              /**
+               * ⚠️ 两种原因必须**写清楚是哪一种**（运维据此决定要不要动手）：
+               *   · 自购单 + 已计佣 → 正常业务，无需动作；
+               *   · 无归属 + 未计佣 → 归属缺失，要去查这单为什么没有团长。
+               * 只在 requestData 里给 `teamLeaderId: null` 是**看不出来的**：两种情形都是 null。
+               */
               reason:
-                `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${o.status}；` +
-                `无归属团长（team_leader_id 为空或团长档案不存在）⇒ 收口但不计佣`,
+                credited > 0
+                  ? `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${o.status}；` +
+                    `下单人本人系在职团长 ⇒ 判定为自购单，已收口并计佣` +
+                    `（source=self_unlocked，团长 #${Number(selfLeader!.id)}）`
+                  : `T 日 14:00 系统兜底收口（团长未确认交付）：确认前状态 ${o.status}；` +
+                    `无归属团长（team_leader_id 为空或团长档案不存在）⇒ 收口但不计佣`,
             },
           });
         }

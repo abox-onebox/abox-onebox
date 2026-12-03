@@ -16,6 +16,7 @@ import {
   isLeaderActive,
   isSelfLeader,
   leaderServesBuilding,
+  selfUnlockProbeWhere,
 } from '../../common/utils/leader-scope';
 import { displayCategory } from '../../common/utils/dish-category';
 import { splitStapleRow } from '../../common/utils/staple-row';
@@ -162,6 +163,37 @@ export class MealService {
     // 拆分实现收口到 `splitStapleRow`（纯函数 · 有单测）：判定只看 slot 5，不看 kind。
     const { items, rice, riceFrom } = splitStapleRow(rawItems);
 
+    /**
+     * ⭐ A7 · 本人作为团长是否**已解锁自购返点**（U1 的 `selfUnlocked`，2026-12-03）
+     *
+     * ## 为什么必须下发（否则团长会以为公司扣了他的钱）
+     * 解锁前后他本人自购单的结论完全不同：未解锁 ⇒ 不产生佣金；已解锁 ⇒ 计佣 X%，
+     * 但**不计入晋级进度**（`monthOrdersOf` 只数「服务他人」的份数）。端上要在自购说明卡
+     * 上讲清后者 —— 否则团长看到「钱到账了、月单没涨」，只会得出「系统算错了 /
+     * 有人动了我的账」。数据全对而用户读到两个矛盾结论，就是「两个真相」的体验版。
+     *
+     * ## 判据：**一个标记 + 一次只读探测**，不写库
+     *   · 标记有值（`self_unlocked_at` 非空）⇒ 已解锁，**不再探测**（省一次查询）；
+     *   · 标记为空 ⇒ 现算一次「名下有没有一笔他人下的、已过截单的单」。
+     *     探测条件走 `selfUnlockProbeWhere` —— **与计佣处同一个函数**（该函数头顶写了
+     *     「两处各写一遍一定会漏一处」的代价：计佣按新口径、首页按旧口径，谁也解释不清）。
+     *
+     * ## ⚠️ 为什么 GET 不顺手落标记（与「懒判落标记」不冲突）
+     * 写点只有一个：`CommissionService.ensureSelfUnlocked`（计佣时、同事务、命中才写）。
+     * 让首页 UPDATE 一行是「读接口写库」——GET 每次进首页都跑，一旦要写就得各自保证
+     * 幂等 / 事务 / 在职态，还多出一个能与计佣处漂移的写点。故这里**只读**：
+     * 结论仍然准确（现算），只是不把它固化下来。
+     *
+     * ## ⚠️ 只在「本人是**在职**团长」时探测
+     * 非团长（无档案）与停职者一律 `false` 且**不查订单**：停职者不享返点，
+     * 查了只是白跑一次查询。在职判据同样复用 `isLeaderActive`，不在此自写
+     * `status === ACTIVE`（否则会出现「首页说你能返点、计佣时又不算」）。
+     */
+    const selfUnlocked =
+      isLeaderActive(selfLeader?.status) &&
+      (selfLeader!.selfUnlockedAt != null ||
+        (await this.hasOtherMemberDeal(Number(selfLeader!.id), Number(selfLeader!.userId))));
+
     return {
       mealDate: targetDate,
       publishAt: toBjIso(publishAtOf(targetDate))!,
@@ -190,7 +222,29 @@ export class MealService {
        * 语义与 `OrderService.create()` 的 ⑤·2 自团长例外**同源**（都是 `isLeaderActive`）。
        */
       isActiveLeader: isLeaderActive(selfLeader?.status),
+      /**
+       * 自购返点解锁态 —— 判据与计佣处同源（`selfUnlockProbeWhere`），
+       * 含义与端上用法见 `HomeDailyResult.selfUnlocked` 的注释。
+       */
+      selfUnlocked,
     };
+  }
+
+  /**
+   * 「这位团长名下有没有一笔**他人成交**」的只读探测（U1 用）
+   *
+   * ⚠️ 条件**不在这里写**：`selfUnlockProbeWhere` 是唯一形状，与计佣处
+   * （`CommissionService.ensureSelfUnlocked`）共用。本方法只负责「只取 id」
+   * （`select: ['id']` —— 首页不关心是哪一单，只需要一个布尔）。
+   *
+   * ⚠️ **不写库**：`self_unlocked_at` 的唯一写点是计佣那处（见 `daily()` 内注释）。
+   */
+  private async hasOtherMemberDeal(leaderId: number, leaderUserId: number): Promise<boolean> {
+    const hit = await this.orderRepo.findOne({
+      where: selfUnlockProbeWhere(leaderId, leaderUserId),
+      select: ['id'],
+    });
+    return hit != null;
   }
 
   /**

@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { LeaderStatus } from '@abox/shared-types';
 
 import { CommissionService } from '../../src/modules/finance/commission.service';
 
@@ -28,6 +29,17 @@ const LEADER = {
   commissionRate: '0.10',
   level: 2,
   totalOrders: 0,
+  /**
+   * ⭐ 2026-12-03 补：**在职**（`status = 1`）
+   *
+   * `accrueForOrders` 新增「停职者不享自购返点」闸门（自购分支内的第一道）后，缺这个字段的
+   * fixture 会被判成「非在职」⇒ 自购单全批走 `inactiveSelfSkipped`（钱不记），
+   * 本文件测的就不再是自购判据。⚠️ 该闸门**只压自购**，他人单不受影响。
+   * 真实团长档案这一列是 `NOT NULL DEFAULT 1`，fixture 缺它本来就不真实。
+   */
+  status: LeaderStatus.ACTIVE,
+  /** 未解锁自购返点（默认口径）—— 见 `self-unlock-commission.spec.ts` 的解锁场景 */
+  selfUnlockedAt: null,
 } as never;
 
 /** 一单 ¥25.80 × 1 份 */

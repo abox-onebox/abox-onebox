@@ -201,6 +201,21 @@ export class LeaderPromotionService {
       .where('c.teamLeaderId = :id', { id: leaderId })
       // ⭐ 只数正常行；已被冲销的原行为 cancelled、冲销行为 reversal，两者都排除
       .andWhere("c.type = 'normal'")
+      /**
+       * ⭐ **只数「服务他人」的佣金行**（2026-12-03 新增 · 自购解锁返点）
+       *
+       * 团长解锁自购返点后，本人订单也会写 `ab_commission` 行
+       * （`source = 'self_unlocked'`）。若把它们算进「月单」，就打开了原本被
+       * 「自购不计佣」封死的那条刷级通道 —— **拉一个小号下几单解锁，
+       * 之后自己反复下单就能把 `month_orders` 刷到首席（12% 费率）**，
+       * 而这正是 `isSelfPurchase` 当初要挡的事（《缺陷与陷阱》同族：判据收口在一处，
+       * 统计口径在另一处漏开一个口子，钱就按错档发）。
+       *
+       * ⚠️ 写成**白名单** `source = 'normal'`，不是黑名单 `<> 'self_unlocked'`：
+       *    将来若再加第三种来源（如活动奖励佣），白名单自动把它排除在外，
+       *    黑名单会静默地把它算进月单 —— 一个「新来源默认算进晋级」的陷阱。
+       */
+      .andWhere("c.source = 'normal'")
       .andWhere('c.status IN (:...st)', { st: ['pending', 'settled'] })
       .andWhere('c.mealDate BETWEEN :from AND :to', { from, to })
       .getRawOne<{ qty: number | string }>();

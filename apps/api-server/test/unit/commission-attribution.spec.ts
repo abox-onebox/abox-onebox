@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { isOrderAttributedTo } from '../../src/common/utils/leader-scope';
 import { CommissionService } from '../../src/modules/finance/commission.service';
 import { LeaderOrderService } from '../../src/modules/order/leader-order.service';
-import { OrderStatus } from '@abox/shared-types';
+import { LeaderStatus, OrderStatus } from '@abox/shared-types';
 
 /**
  * 未归属本团长的订单不计佣（2026-12-03 用户口径：**严格不计佣**）—— **接入级**单测
@@ -34,6 +34,9 @@ const LEADER = {
   commissionRate: '0.10',
   level: 2,
   totalOrders: 0,
+  /** ⭐ 2026-12-03 补：在职 + 未解锁自购返点（见 `commission-self-purchase.spec.ts` 同处注释） */
+  status: LeaderStatus.ACTIVE,
+  selfUnlockedAt: null,
 } as never;
 
 /** 一单 ¥25.80 × 1 份 */

@@ -6,7 +6,87 @@
  * 故抽到这里，**只有这一份实现**，调用方一律引用。
  */
 
-import { LeaderStatus } from '@abox/shared-types';
+import { In, Not } from 'typeorm';
+import type { FindOptionsWhere } from 'typeorm';
+
+import { LeaderStatus, OrderStatus } from '@abox/shared-types';
+
+import type { Order } from '../../database/entities/order.entity';
+
+/**
+ * 「这笔**他人**订单足以解锁团长的自购返点」的状态集 —— 唯一实现（2026-12-03）
+ *
+ * ## 口径：**不含 `paid`** —— 要求「已过截单」
+ *
+ * 解锁是**永久**权益（`ab_team_leader.self_unlocked_at` 一旦写入永不回退），
+ * 而 `paid` 之后用户仍可**全额退款**。若「付费即解锁」，团长只要：
+ *   ① 用一个小号下 1 单 → 付款 → 解锁；
+ *   ② 小号申请退款 → 钱回来；
+ *   ③ 从此以后自己的所有订单永久拿 8~12% 返点。
+ * 成本 ≈ 0，收益永久 —— 这就是把「解锁」写成一个**可被退款击穿**的状态的后果。
+ *
+ * 故门槛定在 `cut_off`（T-1 24:00 截单）及之后：截单后订单不可退改/不可自助取消，
+ * 「这个人真的收到了他送的那份饭」才是事实。`cut_off` 之后的状态一路往后都算。
+ *
+ * 排除项及理由：
+ *   · `pending_pay` —— 钱没付，不构成成交；
+ *   · `paid`        —— 可全额退款 ⇒ 零成本解锁（见上）；
+ *   · `cancelled`   —— 单已取消，没有成交；
+ *   · `refunded` / `refunding` / `refund_applying` —— 钱退回去了，成交事实不成立。
+ *     （`refunding` 是保留态、订单永不进入，一并排除不影响判据。）
+ *
+ * ## ⚠️ 与 `CONFIRMABLE_FROM_STATUSES` **不是一回事，不要互相复用**
+ *
+ * | 常量 | 位置 | 回答的问题 | 含 `paid`？ |
+ * |------|------|-----------|------------|
+ * | `CONFIRMABLE_FROM_STATUSES` | `modules/order/leader-confirm-gate.ts` | ⚠️ **这一单能不能收口**（时间门槛：交付日已到） | **含** |
+ * | `SELF_UNLOCK_ORDER_STATUSES` | 本文件 | ⭐ **这个团长算不算服务过人**（权益门槛：不可退改） | **不含** |
+ *
+ * 两者差一个 `paid` 是**刻意**的：确认收货问的是「货送到了没」（`paid` 的单交付日
+ * 到了也照样要收口，否则不闭环），解锁问的是「这笔成交有没有被退回的可能」（`paid`
+ * 可全额退 ⇒ 不算数）。把它们合并成一个常量，就会要么「`paid` 的单不受理确认」
+ * （订单永久卡住，本项目栽过），要么「付费即解锁」（上面那个零成本刷返点）。
+ */
+export const SELF_UNLOCK_ORDER_STATUSES: OrderStatus[] = [
+  OrderStatus.CUT_OFF,
+  OrderStatus.COOKED,
+  OrderStatus.DELIVERING,
+  OrderStatus.DELIVERED,
+  OrderStatus.COMPLETED,
+];
+
+/**
+ * 「这个团长算不算服务过人」的**查询条件**——唯一形状，两个读取点共用（2026-12-03）
+ *
+ * ## 两个读取点，必须同一个 where
+ *   ① `CommissionService.ensureSelfUnlocked`（计佣时判、命中即**落标记**）；
+ *   ② `MealService.daily` 的 U1 `selfUnlocked`（首页只读探测、**不写库**）。
+ *
+ * 若两处各写一遍这三个条件，下次改口径（比如把 `cut_off` 挪到 `delivered`）就一定漏一处，
+ * 而漏的那处**不报错**：计佣按新口径、首页按旧口径 ⇒ 团长看到「已解锁」却没拿到返点
+ * （或反过来），谁也解释不清。本项目这种「同一判据两份表述」已经栽过多次。
+ *
+ * ## 三个条件各挡什么
+ *   · `teamLeaderId = 我` —— 必须有**归属到本人**的订单；
+ *   · `userId ≠ 本人` —— 必须是**他人**下的单（自购单的 `team_leader_id` 恒 NULL，
+ *     单靠上一条就足够；本条件是**双保险**，防脏数据里出现「自购单带着自己的 id」；
+ *   · `status IN (SELF_UNLOCK_ORDER_STATUSES)` —— 已过截单、不可退改（**不含 `paid`**，
+ *     理由见该常量头顶）。
+ *
+ * ⚠️ 返回的是**纯对象**（`import type` 引入 `Order`，编译后不留任何运行时依赖）——
+ *    调用方自己决定用 `findOne(...)` 还是 `findOne(..., { select: ['id'] })`，
+ *    本函数不关心你要不要取整行。
+ */
+export function selfUnlockProbeWhere(
+  leaderId: number | null | undefined,
+  leaderUserId: number | null | undefined,
+): FindOptionsWhere<Order> {
+  return {
+    teamLeaderId: Number(leaderId),
+    userId: Not(Number(leaderUserId)),
+    status: In(SELF_UNLOCK_ORDER_STATUSES),
+  };
+}
 
 /**
  * 「这个团长是否服务该用户所在的楼」——**一个团长的服务范围只有他自己那栋楼**
@@ -31,13 +111,20 @@ export function leaderServesBuilding(
 }
 
 /**
- * 「这单是不是团长自购」——**自购不计佣**
+ * 「这单是不是团长自购」—— **自购默认不计佣；解锁后计佣**（2026-12-03 口径变更）
  *
  * 不加这条会怎样：团长用自己账号下单，佣金照发给自己 ⇒ 等于永久 8~12% 折扣；
  * 更糟的是晋级按月单/金额算（`promotion.audit` 读 `ab_commission`），
  * 自购能把等级刷上去，费率再从 8% 升到 12%，越刷越划算。
  *
- * ⚠️ 只跳过「钱」，订单照常收口 —— 货已经送到，事实必须照记。
+ * ## ⚠️ 自 2026-12-03 起本函数只回答「**是不是自购**」，不再自带「不计佣」这个结论
+ * 用户口径：团长拉到 ≥1 笔他人成交后（`ab_team_leader.self_unlocked_at` 有值），
+ * 本人的订单**也计佣，且永久**。故「自购 ⇒ 零佣金」已不是完整口径。
+ * 判「这一单该不该给钱」的判据只剩**一处** —— `CommissionService.accrueForOrders`
+ * 里的三步守卫（在职 → 自购+解锁态 → 归属），**不要在别处再手写一遍**。
+ * 本函数仍是「自购」这件事的唯一表述，只是结论由调用方结合解锁态给出。
+ *
+ * ⚠️ 只影响「钱」，不影响订单收口 —— 货已经送到，事实必须照记。
  */
 export function isSelfPurchase(
   orderUserId: number | null | undefined,
@@ -60,6 +147,14 @@ export function isSelfPurchase(
  * 分不清这两件事，就会出现「手动确认发了佣金、自动确认（`auto-confirm.task` 把 NULL
  * 归入 `orphans`）不发」——**同一张单经不同路径得出两种钱的结论**，这是本项目
  * 头号顽疾「两个真相」。用户口径：**严格不计佣**，一分不产生。
+ *
+ * ## ⭐ 唯一的例外：**已解锁的自购单**（2026-12-03）
+ * 自购单必然落 `team_leader_id = NULL`（不能跟随自己），本函数对它恒 `false`。
+ * 但团长解锁自购返点后，本人订单要计佣 —— 故 `accrueForOrders` 的判定顺序是
+ * **先判自购、再判归属**，并对「已解锁的自购单」显式放行（它本来就不可能归属）。
+ * 本函数本身**不感知解锁态**：它的职责始终是「`team_leader_id` 是否指向这个人」，
+ * 不因解锁而改变 —— 否则「归属」这个词就有了两个含义。
+ * 新增调用点若要计佣，请走 `accrueForOrders`，不要在这里加解锁分支。
  *
  * ## ⚠️ 归属与可见范围自 2026-12-03 起是**同一件事**
  * 可见范围已收紧为「归属我的单 **或** `team_leader_id IS NULL` 且同楼 **且下单人就是我**」

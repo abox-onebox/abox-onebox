@@ -39,6 +39,8 @@ interface Row {
   status: number;
   realName: string;
   level: string;
+  /** A7：自购返点解锁时刻（空 = 未解锁） */
+  selfUnlockedAt?: Date | null;
 }
 
 /**
@@ -46,8 +48,16 @@ interface Row {
  * `assignmentRepo` / `setMealRepo` / `setMealItemRepo` / `itemRepo` / `supplierRepo` /
  * `buildingRepo` / `leaderRepo` / `orderRepo` / `userRepo` / `bizConfig` / `availability`。
  * `leaderLookup`（邀请码解析）走不到，占位。
+ *
+ * @param otherMemberDeal 该团长名下是否存在「他人下的、已过截单」的单
+ *        （`selfUnlockProbeWhere` 的只读探测结果）
  */
-function makeService(leaderRow: Row | null, userId = 2002, teamLeaderId: number | null = null) {
+function makeService(
+  leaderRow: Row | null,
+  userId = 2002,
+  teamLeaderId: number | null = null,
+  otherMemberDeal = false,
+) {
   const leaderRepo = {
     /** 新字段的实时查询：`where:{userId}` */
     findOne: jest.fn(async (opt: { where: Record<string, unknown> }) => {
@@ -61,6 +71,20 @@ function makeService(leaderRow: Row | null, userId = 2002, teamLeaderId: number 
     find: jest.fn(async () => []), // listBuildingLeaders：本文件不关心候选池
   };
 
+  /**
+   * `orderRepo` 两个用途：
+   *   · `find` —— U1 查「我这一天的未取消单」（本文件不关心，恒空）；
+   *   · `findOne` —— A7 的**只读探测**（`selfUnlockProbeWhere`）。真的按条件判：
+   *     探测传入的是 `{ teamLeaderId, userId: Not(我), status: In([...]) }`，
+   *     桩只看「有没有他人成交」这个结果（`otherMemberDeal`），并把调用记下来供断言。
+   */
+  const orderRepo = {
+    find: jest.fn(async () => []),
+    findOne: jest.fn(async (_opt: { where: Record<string, unknown>; select?: string[] }) =>
+      otherMemberDeal ? { id: 9001 } : null,
+    ),
+  };
+
   const svc = new MealService(
     { findOne: async () => ASSIGNMENT } as never, // assignmentRepo
     { findOne: async () => ({ id: 5, name: '今日精选', price: '25.80', kind: 'meal' }) } as never, // setMealRepo
@@ -69,14 +93,14 @@ function makeService(leaderRow: Row | null, userId = 2002, teamLeaderId: number 
     { find: async () => [] } as never, // supplierRepo
     { findOne: async () => BUILDING } as never, // buildingRepo
     leaderRepo as never, // leaderRepo
-    { find: async () => [] } as never, // orderRepo
+    orderRepo as never, // orderRepo
     { findOne: async () => ({ id: userId, buildingId: 4, teamLeaderId }) } as never, // userRepo
     { unitPriceFen: async () => 2580 } as never, // bizConfig
     {} as never, // leaderLookup（daily 走不到）
     { forBuilding: async () => ({ canOrder: true, reason: null, reasonText: null }) } as never, // availability
   );
 
-  return { svc, leaderRepo };
+  return { svc, leaderRepo, orderRepo };
 }
 
 const DAILY_ARGS: [number, string] = [2002, '2026-12-04'];
@@ -134,5 +158,104 @@ describe('U1 daily.isActiveLeader（本人是否在职团长）', () => {
     });
     const daily = await svc.daily(...DAILY_ARGS);
     expect(daily.isActiveLeader).toBe(true);
+  });
+});
+
+const ACTIVE_LEADER_ROW: Row = {
+  id: 6,
+  userId: 2002,
+  buildingId: 4,
+  status: LeaderStatus.ACTIVE,
+  realName: '大路',
+  level: 'gold',
+};
+
+/**
+ * U1 `daily.selfUnlocked` —— 「本人作为团长是否已解锁自购返点」（2026-12-03 · A7）
+ *
+ * ## 这个字段不存在的后果（不是理论，是体验层的「两个真相」）
+ * 自购返点上线后，团长会看到「我下了单、钱到账了，可月单进度没涨」
+ * （`monthOrdersOf` 只数服务他人的份数，自购不涨晋级）。没有这句解释，
+ * 他只会得出「系统算错了」或「有人动了我的账」——数据全对，读到两个矛盾结论。
+ *
+ * ## 三条判据（每条写错都有具体后果）
+ *   · 标记有值 ⇒ `true` 且**不再探测**（省一次查询，用例 ⑤）；
+ *   · 标记为空 ⇒ 现算一次（用例 ⑥，判据走 `selfUnlockProbeWhere`，与计佣同源）；
+ *   · 非团长 / 停职者 ⇒ `false` 且**不探测**（用例 ⑦⑧：停职者不享返点，查了白跑）；
+ *   · **GET 不落标记**（用例 ⑥ 断言没有写库动作）——写点只有计佣那一处。
+ */
+describe('U1 daily.selfUnlocked（自购返点解锁态 · 只读探测）', () => {
+  it('⑤ `self_unlocked_at` 有值 ⇒ true，且**不再探测**（省一次查询）', async () => {
+    const { svc, orderRepo } = makeService({
+      ...ACTIVE_LEADER_ROW,
+      selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z'),
+    });
+
+    const daily = await svc.daily(...DAILY_ARGS);
+
+    expect(daily.selfUnlocked).toBe(true);
+    expect(orderRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it('⑥ 标记为空但名下确有他人成交 ⇒ true（**现算**，且不写库）', async () => {
+    const { svc, orderRepo } = makeService(
+      { ...ACTIVE_LEADER_ROW, selfUnlockedAt: null },
+      2002,
+      null,
+      true, // 名下存在「他人下的、已过截单」的单
+    );
+
+    const daily = await svc.daily(...DAILY_ARGS);
+
+    expect(daily.selfUnlocked).toBe(true);
+    // 判据必须是**那一个**形状：归属我 + 下单人不是我 + 状态已过截单
+    expect(orderRepo.findOne).toHaveBeenCalledTimes(1);
+    const arg = orderRepo.findOne.mock.calls[0][0] as { where: Record<string, unknown> };
+    expect(Number(arg.where.teamLeaderId)).toBe(6);
+    expect((arg.where.userId as { _type?: string })._type).toBe('not');
+    expect((arg.where.status as { _type?: string })._type).toBe('in');
+    // ⭐ 只读：GET 绝不写库（写点只有计佣那处）
+    expect(orderRepo.findOne.mock.calls[0][0]).toMatchObject({ select: ['id'] });
+  });
+
+  it('⑦ 标记为空且名下无他人成交 ⇒ false', async () => {
+    const { svc } = makeService({ ...ACTIVE_LEADER_ROW, selfUnlockedAt: null });
+    const daily = await svc.daily(...DAILY_ARGS);
+    expect(daily.selfUnlocked).toBe(false);
+  });
+
+  it('⑧ 非团长 ⇒ false，且**不探测**（首页不能为每个普通用户多查一次订单）', async () => {
+    const { svc, orderRepo } = makeService(null);
+    const daily = await svc.daily(...DAILY_ARGS);
+    expect(daily.selfUnlocked).toBe(false);
+    expect(orderRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it('⑨ 停职团长 ⇒ false，且**不探测**（停职者不享返点，查了只是白跑）', async () => {
+    const { svc, orderRepo } = makeService(
+      { ...ACTIVE_LEADER_ROW, status: LeaderStatus.SUSPENDED, selfUnlockedAt: null },
+      2002,
+      null,
+      true, // 即使探测会命中，也不许走到探测
+    );
+
+    const daily = await svc.daily(...DAILY_ARGS);
+
+    expect(daily.selfUnlocked).toBe(false);
+    expect(orderRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it('⑩ 停职团长即使标记有值也 ⇒ false（返点随停职失效，口径与计佣一致）', async () => {
+    const { svc } = makeService({
+      ...ACTIVE_LEADER_ROW,
+      status: LeaderStatus.SUSPENDED,
+      selfUnlockedAt: new Date('2026-11-01T00:00:00.000Z'),
+    });
+
+    const daily = await svc.daily(...DAILY_ARGS);
+
+    // 与 `accrueForOrders` 的 ① 在职闸门同一结论：停职者的自购单不计佣，
+    // 首页若仍显示「会正常计佣金」，就是端上在撒一个计佣处不会兑现的承诺。
+    expect(daily.selfUnlocked).toBe(false);
   });
 });

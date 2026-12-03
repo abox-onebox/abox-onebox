@@ -18,6 +18,7 @@ import { QueueService } from '../../common/queue/queue.service';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { money, round2, toFen } from '../../common/utils/money';
 import { genRefundNo } from '../../common/utils/order-no';
+import { isOrderAttributedTo, isSelfPurchase } from '../../common/utils/leader-scope';
 import { isRefundWindowExpired } from '../../common/utils/refund-window';
 import { now, toBjIso } from '../../common/utils/time';
 import { TeamLeader } from '../../database/entities/leader.entity';
@@ -150,7 +151,7 @@ export class RefundService {
    *
    * 校验顺序（每条都有独立错误码，便于端上分支）：
    *   1. 订单存在                     → 30010
-   *   2. 订单属于本团长所辖楼栋        → 10003（跨楼越权防护）
+   *   2. 订单属于本团长（归属 **或** 自购）→ 10003（越权防护，2026-12-03 由「按楼」收紧）
    *   3. 状态已在退款流程中            → 40008（重复申请）
    *   4. 状态不允许退款（待支付/已取消）→ 30003
    *   5. 同订单已有未终结申请          → 40008
@@ -161,14 +162,41 @@ export class RefundService {
     const order = await this.orderRepo.findOne({ where: { orderNo } });
     if (!order) throw new BizException(ErrorCode.ORDER_NOT_FOUND);
 
-    // 2) 越权防护：只能对「本楼」订单发起代退
-    //    （订单已绑团长则须为本人；未绑团长的历史单按楼栋放行）
+    /**
+     * 2) 越权防护：只能对「**归属自己**」的订单发起代退
+     *
+     * ## ⭐ 2026-12-03 收口：判据由「按楼」改为「归属或自购」
+     *
+     * 改前是：
+     * ```ts
+     * order.teamLeaderId != null
+     *   ? Number(order.teamLeaderId) === Number(leader.id)
+     *   : Number(order.buildingId) === Number(leader.buildingId);   // ← 同楼即放行
+     * ```
+     * 「按楼放行」这条分支是**授权面比可见面宽**：
+     *   · 可见范围已于 2026-12-03 收紧为「归属我的单 **或** `team_leader_id IS NULL`
+     *     且同楼 **且下单人就是我**」（`common/utils/order-scope.ts`）——
+     *     别人的无归属单，他**看不见**；
+     *   · 而本处仍按楼放行 ⇒ 他**看不见那张单，却能对它发起退款申请**。
+     * 这是一个「不看也能动」的口子：只要知道单号，就能把别人的单推进退款流程
+     * （订单随即转 `refund_applying`，用户那边看到「退款申请中」）。
+     * 授权面不允许宽于可见面 —— 看不见的东西不该能操作。
+     *
+     * ## 判据（两条，都是 `common/utils/leader-scope.ts` 的唯一实现）
+     *   · `isOrderAttributedTo(order.teamLeaderId, leader.id)` —— 正常归属单；
+     *   · `isSelfPurchase(order.userId, leader.userId)` —— **自购单**。
+     *     自购单必然 `team_leader_id IS NULL`（自己不能跟随自己）⇒ 上面那条恒 false，
+     *     若不单独放行，团长**连自己的单都退不了**（而可见范围里他恰恰看得见自己的自购单）。
+     *
+     * ## 存量影响：零
+     * 生产 `team_leader_id IS NULL` 的孤儿单 **0 笔**（2026-12-03 盘查），
+     * 故收紧「按楼放行」不会挡住任何一单已经在走的历史流程。
+     */
     const belongsToLeader =
-      order.teamLeaderId != null
-        ? Number(order.teamLeaderId) === Number(leader.id)
-        : Number(order.buildingId) === Number(leader.buildingId);
+      isOrderAttributedTo(order.teamLeaderId, leader.id) ||
+      isSelfPurchase(order.userId, leader.userId);
     if (!belongsToLeader) {
-      throw new BizException(ErrorCode.FORBIDDEN, '只能对本楼订单发起代退申请');
+      throw new BizException(ErrorCode.FORBIDDEN, '只能对自己团内的订单发起代退申请');
     }
 
     // 3) 已在退款流程

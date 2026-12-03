@@ -12,7 +12,12 @@ import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { UserPayeeService } from '../../common/services/user-payee.service';
 import { QueueService } from '../../common/queue/queue.service';
 import { monthRangeOf, todayBj } from '../../common/utils/time';
-import { isOrderAttributedTo, isSelfPurchase } from '../../common/utils/leader-scope';
+import {
+  isLeaderActive,
+  isOrderAttributedTo,
+  isSelfPurchase,
+  selfUnlockProbeWhere,
+} from '../../common/utils/leader-scope';
 import { money, round2 } from '../../common/utils/money';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { Balance, BalanceLog, Commission } from '../../database/entities/finance.entity';
@@ -67,6 +72,49 @@ export interface CommissionCredit {
   remark?: string;
   /** 提现/发放渠道（取佣金行自己的 `payout_channel`；缺省 `FLEX_MANUAL` 灵活用工） */
   channel?: string;
+}
+
+/**
+ * `accrueForOrders` 的出参（计佣段的完整结论）
+ *
+ * ⚠️ **四个跳过/计入口径分开计数，不许合并**：它们的处置完全不同，
+ *    合并之后运维看到「跳过了 3 单」根本不知道该找谁。
+ */
+export interface AccrueForOrdersResult {
+  /** 本次**写出佣金行**的单数（含自购返点行） */
+  count: number;
+  /**
+   * 本次**写出佣金行的份数**（含自购返点份数）—— 钱的基数。
+   * ⚠️ 与 `total_orders`（事实）不同源，见方法内 ⑤ 的注释。
+   */
+  quantity: number;
+  /** 本次**计佣金额**（分，非到账） */
+  amountFen: number;
+  orderNos: string[];
+  /** 因「团长自购且未解锁返点」被跳过计佣的单数（钱不记，订单照常收口） */
+  selfSkipped: number;
+  /**
+   * 因「订单不归属本团长」被跳过计佣的单数 —— ⚠️ **只统计他人单**。
+   *
+   * **孤儿单**（`team_leader_id IS NULL`）与**跨团长脏数据**都落这里。
+   * 自购单走不到这里：它们在 `selfBuy` 分支里就判完了（归属判据对它们无意义）。
+   */
+  unattributedSkipped: number;
+  /**
+   * ⭐ 因「**停职团长的自购单**」被跳过计佣的单数（2026-12-03）
+   *
+   * ⚠️ 名字里的 `Self` 是重点：**它只数自购单**。停职团长的**他人单照常计佣**
+   * （归属在下单那一刻就定了，停职前接的单必须结算）——那些单不会进这里。
+   * 早先版本叫 `inactiveSkipped` 且表示「停职者的所有单」，那个口径是错的
+   * （会静默吞掉合法佣金），改名是为了让「它到底管什么」写在名字上。
+   *
+   * 与另外两个跳过原因**必须分开**：停职是「人已经不在岗」，要查人事流程；
+   * 自购是「规矩如此」，无需动作；未归属是「归属缺失」，要查这单为什么没有团长。
+   * 三种混在一起，运营只能看到一堆数字。
+   */
+  inactiveSelfSkipped: number;
+  /** ⭐ 本次**自购返点**计佣成功的单数（`ab_commission.source = 'self_unlocked'`） */
+  selfAccrued: number;
 }
 
 /** D35 出参：按团长拆分的入账明细（运营最关心「谁到账了多少」） */
@@ -461,98 +509,193 @@ export class CommissionService {
    *   · 费率 = 计佣时**等级快照**（`ab_commission.leader_level` + `rate`，C2）
    *   · 幂等 = `uk_commission_order_type`(orderId, type) 唯一索引 + 先查后写，
    *     重复确认 / 定时任务补跑不会重复计佣
-   *   · **两道跳过守卫（顺序有意义）**：
-   *     ① 自购（`isSelfPurchase`）→ `selfSkipped`；
-   *     ② 未归属本团长（`isOrderAttributedTo`）→ `unattributedSkipped`（2026-12-03）。
-   *     两者都**只跳钱、不跳收口**，且各自计数互不覆盖 —— 同时成立的脏行归①
-   *     （自购是更具体的原因，且这样不改变 ① 的既有口径）。
+   *   · **跳过判定分成两条互不相交的路**（2026-12-03 修正，顺序与结构都有意义）：
+   *
+   *     **自购单**（`isSelfPurchase`）——
+   *       ① **停职**（`isLeaderActive`）→ `inactiveSelfSkipped`；
+   *       ② **未解锁返点**（`self_unlocked_at` 为空）→ `selfSkipped`；
+   *
+   *     **他人单** ——
+   *       ③ **未归属本团长**（`isOrderAttributedTo`）→ `unattributedSkipped`。
+   *       ⚠️ 这条路**不看团长当前状态**：归属在下单那一刻就定了，停职前接的单照常结算。
+   *
+   *     ⛔ 千万不要把 ① 提到最前面做成「无条件 continue」：那会静默吞掉
+   *     「停职前接、停职后确认」的他人单佣金（货已经送到工位了），且只留一条 warn。
+   *     理由详见方法体循环外 `active` 的注释。
+   *
+   *     三条都**只跳钱、不跳收口**，计数互不覆盖，各写一条日志（处置完全不同）。
    *
    * ## ⭐ 「事实」与「钱」分开记（两段式的连带后果，务必理解）
    *   · `total_orders` / `last_order_at`（**事实**）→ 在**计佣**时累加（本节）；
    *   · `total_commission`（**钱**）→ 在**入账**时累加（`creditCommissions`）。
    *   若两段式后把「事实」也留到入账才记，`total_orders` 会晚一天且**补跑会重复加**
    *   （`touchOrderStats` 的补账语义就是「只改账不改事实」）。故事实归事实、钱归钱。
+   *
+   *   ⚠️ 且**事实只数「服务他人」的份数**（`servedQuantity`），自购返点份数不计入 ——
+   *   见方法内 ⑤ 的注释（`total_orders` 是「累计服务份数」，自购不是服务别人）。
    */
   async accrueForOrders(
     leader: TeamLeader,
     orders: Order[],
     channel = 'FLEX_MANUAL',
     manager?: EntityManager,
-  ): Promise<{
-    count: number;
-    quantity: number;
-    amountFen: number;
-    orderNos: string[];
-    /** 因「团长自购」被跳过计佣的单数（钱不记，订单照常收口） */
-    selfSkipped: number;
-    /**
-     * 因「订单不归属本团长」被跳过计佣的单数（**孤儿单**：`team_leader_id IS NULL`，
-     * 或脏数据指向了别的团长）。钱不记，订单照常收口 —— 见 `isOrderAttributedTo`。
-     */
-    unattributedSkipped: number;
-  }> {
+  ): Promise<AccrueForOrdersResult> {
     /** ⚠️ 入账代码**只有一处**（`creditCommissions`）—— 本方法不再调用它，勿在此另写。 */
     const run = async (m: EntityManager) => {
       const rate = Number(leader.commissionRate);
       const selfUserId = Number(leader.userId);
       const selfLeaderId = Number(leader.id);
       let count = 0;
+      /** 写出佣金行的**份数**（含自购返点）—— 钱的基数，用于出参 */
       let quantity = 0;
+      /** ⭐ 「服务他人」的份数 —— **事实（`total_orders`）只加这个**，见 ⑤ */
+      let servedQuantity = 0;
       let amountSum = 0;
       let selfSkipped = 0;
       let unattributedSkipped = 0;
+      let inactiveSelfSkipped = 0;
+      let selfAccrued = 0;
       const orderNos: string[] = [];
+
+      /**
+       * ⭐ **在职态**（2026-12-03）—— 但它**只压自购单**，绝不拦他人单
+       *
+       * ## ⛔ 为什么不能无条件拦（这条一旦写错就是静默吞钱）
+       * 归属在**下单那一刻**定，佣金在**确认交付时**产生，两件事隔了一天，停职可能插在中间：
+       *   · 11-30 用户下单，`team_leader_id = 团长 A`（此刻 A 在职，用户才选得到他）；
+       *   · 12-01 03:00 `expireTrainees()` 把 A 判停职（见习 30 天到期）；
+       *   · 12-01 14:00 兜底收口 → `accrueForOrders(A, [单])`。
+       * 若在此无条件 `continue`，A **一分钱拿不到** —— 可他 11-30 那单照常送到了工位，
+       * 甚至可能是 12-01 上午送的。货送了、钱没了，**没有任何报错**，只留一条 warn。
+       * 这正是本项目最不该出现的「静默算错」：公司多赚、团长少拿、日志里看不出来。
+       *
+       * ## 为什么在他人单上它**本来就防不住任何东西**
+       * 停职之后不可能再产生指向他的**新**归属单：
+       *   · 用户绑的团长停职 ⇒ 下单撞 `30026 LEADER_INACTIVE`（2026-12-03 硬拦）；
+       *   · 选团长候选池（`listBuildingLeaders`）只返回 `ACTIVE`。
+       * 也就是说「停职后不再产生新归属」这条不变量**已经由归属侧守住**了；
+       * 在计佣侧再拦一遍，拦掉的只会是「停职前接的、停职后才确认」的合法单。
+       *
+       * ## 那它唯一真正有用的地方 = 自购单
+       * 自购单必然落 `team_leader_id = NULL`（不能跟随自己）⇒ **不受归属侧保护**，
+       * 归属判据对它恒 false。一个停职的人用自己账号下单、给自己刷 8~12% 返点，
+       * 没有任何正当性 ⇒ 由本闸门拦住。这也正是它**只能**压自购的原因。
+       *
+       * ## 因此本批不需要「停职时刻」时间戳
+       * 判「该不该给钱」不需要知道停职发生在哪一刻：他人单看归属（下单时就定了），
+       * 自购单看**当下**的在职态。加时间戳只会变成第二份真相。
+       */
+      const active = isLeaderActive(leader.status);
+
+      /**
+       * 自购返点的解锁态（**懒判 + 落标记**，本批**只查一次**）
+       *
+       * ⚠️ 停职者**不**探测、**不**写标记：他**不享自购返点**（① 在自购分支里挡掉），故
+       *    「探测 + 落标记」对他没有任何可影响的结果 —— 白跑一次查询，还会往他的档案上
+       *    写一笔无意义的变更。他人单不依解锁态，与探测无关。
+       *    复职后的第一批自购单会重新走到这里（`self_unlocked_at` 仍为空），届时再判。
+       */
+      let selfUnlocked = leader.selfUnlockedAt != null;
+      if (!selfUnlocked && active && orders.some((o) => isSelfPurchase(o.userId, selfUserId))) {
+        selfUnlocked = await this.ensureSelfUnlocked(m, leader);
+      }
 
       for (const order of orders) {
         /**
-         * ⭐ 2026-11-29（用户口径）：**团长自购不计佣**
+         * ⭐ **先分两条路**：自购 / 他人单。
          *
-         * 不加这条会怎样：团长用自己账号下单，佣金照发给自己 ⇒ 等于永久
-         * 8~12% 折扣；更糟的是晋级按月单/金额算（`promotion.audit` 读 `ab_commission`），
-         * 自购能把等级刷上去，费率再从 8% 升到 12%，越刷越划算。
+         * ⛔ 这不是「三个 if 排成一列按优先权归因」，而是**两条互不相交的判据链**：
+         *   · 自购单 —— 判「这个人现在还能不能给自己刷返点」（① 在职 → ② 解锁）；
+         *   · 他人单 —— 判「这单钱归不归他」（③ 归属），**完全不看团长当前状态**。
          *
-         * 只跳过「钱」，订单本身照常收口 —— 货已经送到，事实必须照记。
+         * 写成「一列」的代价已经在注释里写过一次（见循环外 `active`）：
+         * 把在职闸门提到最前面，会静默吞掉「停职前接、停职后确认」的合法佣金。
+         * 分成两条路之后，这条错误在结构上就写不出来 —— 闸门里压根拿不到他人单。
          */
-        if (isSelfPurchase(order.userId, selfUserId)) {
-          selfSkipped += 1;
-          continue;
-        }
+        const selfBuy = isSelfPurchase(order.userId, selfUserId);
 
-        /**
-         * ⭐ 2026-12-03（用户口径）：**未归属本团长的订单不计佣** —— 严格一分不产生
-         *
-         * ## 这条堵的是什么
-         * 「未选团长」下的订单刻意落 `team_leader_id = NULL`（不猜归属）。2026-11-29 之前
-         * 工作台把「`team_leader_id IS NULL` 且同楼」的单一律划进本楼团长的可见范围
-         * ⇒ 他把这些单推进为 `completed` 后，本方法若照单全收就会发佣金；而自动兜底路径
-         * （`order.service.ts` 的 `auto-confirm`）把 NULL 归入 `orphans` 不计佣。
-         * **同一张单，手动确认发钱、自动确认不发** —— 典型「两个真相」。
-         *
-         * ## ⚠️ 2026-12-03 之后：可见范围已收紧，但守卫**必须留着**
-         * 可见范围改为「归属我的 **或** 同楼 NULL **且下单人就是我**」
-         * （唯一实现 `common/utils/order-scope.ts`）⇒ 别人的无归属单他看不见，
-         * 源头不再产生这类单。本守卫现在守的是**存量数据与绕过可见范围的入口**
-         * （历史孤儿单、后台指派、数据修复脚本、将来的补确认批处理）：
-         * 判据写在唯一入口，任何新增调用点自动继承，不需要各自记得判一遍。
-         *
-         * ## 为什么守卫写在这里、不写在 L9 调用点
-         * 调用点会变多（手动确认 / 自动兜底 / 将来补确认 / 数据修复脚本）。
-         * 每处各写一遍 `if` 就一定漏，漏的那处照样发钱且**没有任何报错**。
-         * 本方法是**所有计佣的唯一入口**，收口在此，新调用点自动继承。
-         *
-         * ## 判据
-         * `isOrderAttributedTo`（`common/utils/leader-scope.ts`，唯一实现）。
-         * 孤儿单 `teamLeaderId = null` ⇒ `Number(null) === 0` ≠ `leader.id` ⇒ 被挡
-         * （不靠这个巧合：函数内另有空值守卫）。
-         *
-         * ## 跳过只跳「钱」，不跳「事实」
-         * 订单在该单确认时已经推进为 `completed`（收口不受影响，货已送到事实照记）；
-         * `unattributedSkipped` 只进返回值与日志，**不写佣金行**、**不动 `total_orders`**
-         * —— 后者由下方 `count > 0` 把关，孤儿单 `count` 不增长，故事实也不会被刷。
-         */
-        if (!isOrderAttributedTo(order.teamLeaderId, selfLeaderId)) {
-          unattributedSkipped += 1;
-          continue;
+        if (selfBuy) {
+          /**
+           * ⭐ **① 在职闸门（只压自购）**（2026-12-03）
+           *
+           * 停职者用自己账号下单刷返点没有任何正当性 —— 这是本闸门**唯一**有用的位置，
+           * 因为自购单必然落 `team_leader_id = NULL`，**不受归属侧任何保护**。
+           *
+           * ⚠️ 他人单**不走这里**（见下方 `else`）：他的归属在下单那一刻就定了，
+           * 事后确认时照常结算才是对的。理由详见循环外 `active` 的注释。
+           *
+           * 只跳「钱」，订单照常收口（该单的确认推进由调用方负责，与本节无关）。
+           */
+          if (!active) {
+            inactiveSelfSkipped += 1;
+            continue;
+          }
+
+          /**
+           * ⭐ **② 解锁闸门**（2026-11-29 立 · 2026-12-03 加「解锁」例外）
+           *
+           * ## 为什么自购默认不计佣
+           * 团长用自己账号下单，佣金照发给自己 ⇒ 等于永久 8~12% 折扣；
+           * 更糟的是晋级按月单/金额算（`promotion.audit` 读 `ab_commission`），
+           * 自购能把等级刷上去，费率再从 8% 升到 12%，越刷越划算。
+           *
+           * ## ⭐ 例外（用户口径 2026-12-03）：**解锁后本人订单也计佣，且永久**
+           * 团长拉到 ≥1 笔**他人成交**（已过截单，`SELF_UNLOCK_ORDER_STATUSES`）后，
+           * `ab_team_leader.self_unlocked_at` 被写入，此后自购照常计佣
+           * （佣金行 `source = 'self_unlocked'`）。解锁是**一次性、永久**的 ——
+           * 不因为「这个月没拉到人」而回退（现算会得出按月语义，与口径矛盾）。
+           *
+           * ⚠️ 只跳过「钱」，订单本身照常收口 —— 货已经送到，事实必须照记。
+           */
+          if (!selfUnlocked) {
+            selfSkipped += 1;
+            continue;
+          }
+        } else {
+          /**
+           * ⭐ **③ 归属闸门（只对他人单）**（2026-12-03 用户口径）：
+           * **未归属本团长的订单不计佣**
+           *
+           * ## 这条堵的是什么
+           * 「未选团长」下的订单刻意落 `team_leader_id = NULL`（不猜归属）。2026-11-29 之前
+           * 工作台把「`team_leader_id IS NULL` 且同楼」的单一律划进本楼团长的可见范围
+           * ⇒ 他把这些单推进为 `completed` 后，本方法若照单全收就会发佣金；而自动兜底路径
+           * （`order.service.ts` 的 `auto-confirm`）把 NULL 归入 `orphans` 不计佣。
+           * **同一张单，手动确认发钱、自动确认不发** —— 典型「两个真相」。
+           *
+           * ## ⚠️ 2026-12-03 之后：可见范围已收紧，但守卫**必须留着**
+           * 可见范围改为「归属我的 **或** 同楼 NULL **且下单人就是我**」
+           * （唯一实现 `common/utils/order-scope.ts`）⇒ 别人的无归属单他看不见，
+           * 源头不再产生这类单。本守卫现在守的是**存量数据与绕过可见范围的入口**
+           * （历史孤儿单、后台指派、数据修复脚本、将来的补确认批处理）：
+           * 判据写在唯一入口，任何新增调用点自动继承，不需要各自记得判一遍。
+           *
+           * ## 为什么守卫写在这里、不写在 L9 调用点
+           * 调用点会变多（手动确认 / 自动兜底 / 将来补确认 / 数据修复脚本）。
+           * 每处各写一遍 `if` 就一定漏，漏的那处照样发钱且**没有任何报错**。
+           * 本方法是**所有计佣的唯一入口**，收口在此，新调用点自动继承。
+           *
+           * ## ⚠️ 本闸门**不看团长当前状态**（2026-12-03 修正 · 极易写错）
+           * 走不到这里的是自购单（它们在 `if (selfBuy)` 分支里已经判完）。
+           * 到了这里的每一张都是**他人**下的单，而他人单的归属在**下单那一刻**就写死在
+           * `ab_order.team_leader_id` 上；事后这位团长是否还在职，**不参与本判据**。
+           * 加一个 `isLeaderActive` 进来，就会吞掉「停职前接、停职后确认」的合法佣金
+           * （货已经送到工位了），且**只在日志里留一条 warn** —— 团长来对账时你拿不出证据。
+           *
+           * ## 判据
+           * `isOrderAttributedTo`（`common/utils/leader-scope.ts`，唯一实现）。
+           * 孤儿单 `teamLeaderId = null` ⇒ `Number(null) === 0` ≠ `leader.id` ⇒ 被挡
+           * （不靠这个巧合：函数内另有空值守卫）。
+           *
+           * ## 跳过只跳「钱」，不跳「事实」
+           * 订单在该单确认时已经推进为 `completed`（收口不受影响，货已送到事实照记）；
+           * `unattributedSkipped` 只进返回值与日志，**不写佣金行**、**不动 `total_orders`**
+           * —— 后者由下方 `servedQuantity > 0` 把关，孤儿单不计入，故事实也不会被刷。
+           */
+          if (!isOrderAttributedTo(order.teamLeaderId, selfLeaderId)) {
+            unattributedSkipped += 1;
+            continue;
+          }
         }
 
         const exist = await m.findOne(Commission, {
@@ -575,6 +718,15 @@ export class CommissionService {
             quantity: qty,
             amount: amount.toFixed(2),
             type: 'normal',
+            /**
+             * ⭐ 来源标记（**不参与任何查找条件**）
+             *
+             * `type='normal'` 保持不变 —— `reversal.service.ts` 靠
+             * `WHERE order_id = ? AND type='normal'` 找原行冲销，自购行同样是
+             * `normal`，所以**退款照样能冲销自购返点**（团长退了款还想留着返点，
+             * 那才是漏钱）。
+             */
+            source: selfBuy ? 'self_unlocked' : 'normal',
             status: 'pending', // ⭐ 两段式：计佣不入账，等 T+1 02:00 跑批
             settledAt: null,
             mealDate: order.mealDate,
@@ -587,25 +739,60 @@ export class CommissionService {
         quantity += qty;
         amountSum += amount;
         orderNos.push(order.orderNo);
+        /**
+         * ⭐ **⑤ 事实只数「服务他人」的份数**
+         *
+         * `total_orders` 的语义是「累计服务份数」（C2 晋级看它，工作台也展示它）。
+         * 自购返点虽然计钱，但不是「服务别人」—— 解锁之后团长给自己下单也能刷高它，
+         * 那就等于把 C2 的晋级门槛重新变成一个可自刷的数字（原本挡住这件事的正是
+         * 「自购不计佣 ⇒ 根本不进这里」）。
+         * 故事实口径按「是否自购」拆开算，而**钱**（`quantity` / `amountSum`）仍然合计 ——
+         * 两者本来就是两件事（见方法头「事实与钱分开记」）。
+         */
+        if (selfBuy) {
+          selfAccrued += 1;
+        } else {
+          servedQuantity += qty;
+        }
       }
 
       // 「事实」累加：订单已确认收货 —— 与钱无关，故不等入账。
-      // ⚠️ 只有在真写出新佣金行时才动（`count > 0`），否则重复确认会把单数刷上去。
-      if (count > 0) {
+      // ⚠️ 门槛是 `servedQuantity > 0`（而不是 `count > 0`）：
+      //    ① `count === 0` 时不许动 —— 否则重复确认会把单数刷上去；
+      //    ② 本批**只有自购返点**时（`count > 0` 但 `servedQuantity === 0`）同样不许动
+      //       —— `total_orders` 是「累计服务份数」，自购不是服务别人（见 ⑤ 的注释）。
+      //       若继续按 `count` 加，解锁后的团长给自己下 100 单就能把 C2 晋级刷到达标线。
+      if (servedQuantity > 0) {
         await m
           .createQueryBuilder()
           .update(TeamLeader)
           .set({
-            totalOrders: Number(leader.totalOrders) + quantity,
+            totalOrders: Number(leader.totalOrders) + servedQuantity,
             lastOrderAt: new Date(),
           })
           .where('id = :id', { id: leader.id })
           .execute();
       }
 
+      /**
+       * 三个「跳过」各一条日志 —— 合并成一条就等于让运维失去判断依据：
+       *   · 停职 → 人事流程（这个人不该再算钱）；
+       *   · 自购 → 规矩如此（解锁前不计佣，无需任何动作）；
+       *   · 未归属 → **归属缺失**，要查「这单为什么没有团长」
+       *     （选团长未选 / 换楼 / 团长档案被删）。
+       */
+      if (inactiveSelfSkipped > 0) {
+        this.logger.warn(
+          `团长#${leader.id}（用户#${selfUserId}）已非在职（status=${String(leader.status)}）：` +
+            `${inactiveSelfSkipped} 笔**自购单**不计佣金（停职者不享自购返点；` +
+            `其名下他人单照常结算，不受影响）`,
+        );
+      }
+
       if (selfSkipped > 0) {
         this.logger.log(
-          `团长#${leader.id}（用户#${selfUserId}）自购 ${selfSkipped} 单：已跳过计佣（按口径不计自购）`,
+          `团长#${leader.id}（用户#${selfUserId}）自购 ${selfSkipped} 单：已跳过计佣` +
+            `（自购需先由他人成交解锁返点，当前 self_unlocked_at 为空）`,
         );
       }
 
@@ -619,6 +806,13 @@ export class CommissionService {
         );
       }
 
+      if (selfAccrued > 0) {
+        this.logger.log(
+          `团长#${leader.id}（用户#${selfUserId}）自购返点已生效：${selfAccrued} 单计佣` +
+            `（source=self_unlocked；自购份数不计入 total_orders）`,
+        );
+      }
+
       return {
         count,
         quantity,
@@ -627,10 +821,70 @@ export class CommissionService {
         orderNos,
         selfSkipped,
         unattributedSkipped,
+        inactiveSelfSkipped,
+        selfAccrued,
       };
     };
 
     return manager ? run(manager) : this.dataSource.transaction(run);
+  }
+
+  /**
+   * ⭐ **懒判 + 落标记**：这个团长的自购返点解锁了没有（唯一写 `self_unlocked_at` 的地方）
+   *
+   * ## 判据（用户口径 2026-12-03）
+   * 存在**任一张**「`team_leader_id = 我` 且 `user_id ≠ 我` 且**状态已过截单**」的订单
+   * ⇒ 解锁。状态集是 `SELF_UNLOCK_ORDER_STATUSES`（**不含 `paid`** —— 付费即可全额退款，
+   * 那样等于零成本解锁一个永久权益；理由写在该常量头上）。
+   *
+   * ## 为什么是「懒判」而不是在支付回调里写
+   * 支付那一刻订单还是 `paid`（可全额退款），此时解锁是**错的**（见上）。
+   * 而 `cut_off` 由定时任务批量推进、不逐单通知任何人 ⇒ 没有天然的写点。
+   * 放在计佣入口做懒判，是唯一能保证「判断依据与写入时机一致」的位置：
+   * 只在**有人真的要拿返点**时才去问「他配不配」，且命中即落标记、此后不再查。
+   *
+   * ## 唯一写点
+   * 全仓**只有这里**写 `self_unlocked_at`。`MealService.daily`（U1）用同一个
+   * `selfUnlockProbeWhere` **只读探测**、不写库 —— 「读接口写库」是另一类坑
+   * （GET 每次进首页都跑，还要各自保证幂等/事务/在职态），故写点刻意只留一个。
+   *
+   * ## 「本批只查一次」由调用方保证
+   * `accrueForOrders` 在循环**之前**调本方法一次，并用局部 `selfUnlocked` 复用结果 ——
+   * 一批 50 张自购单不会产生 50 次查询。
+   *
+   * ## 幂等与并发
+   * 条件读取 + 无条件 `UPDATE ... SET self_unlocked_at = now()`：
+   * 并发下两处同时命中会写两次（值略有差异），但**语义相同**（有值即解锁），
+   * 故不加 CAS —— 这里争的不是钱，是一个布尔事实。
+   * 已经是解锁态时由调用方短路，不会走到这里重写时间戳。
+   *
+   * @returns 本次是否已解锁（命中后**必定**已落库 + 已回写内存 `leader.selfUnlockedAt`）
+   */
+  private async ensureSelfUnlocked(m: EntityManager, leader: TeamLeader): Promise<boolean> {
+    const selfUserId = Number(leader.userId);
+    /** ⚠️ 判据形状唯一：与 U1 的只读探测共用 `selfUnlockProbeWhere`，不许在此手写条件 */
+    const hit = await m.findOne(Order, { where: selfUnlockProbeWhere(leader.id, selfUserId) });
+    if (!hit) return false;
+
+    const now = new Date();
+    await m
+      .createQueryBuilder()
+      .update(TeamLeader)
+      .set({ selfUnlockedAt: now })
+      .where('id = :id', { id: leader.id })
+      .execute();
+    /**
+     * 回写内存实体：本次调用之后的所有判断都读它，且同一请求里再调一次
+     * `accrueForOrders` 也不会重新探测。写入值与刚落的库值同源（`now`）。
+     */
+    leader.selfUnlockedAt = now;
+
+    this.logger.log(
+      `团长#${leader.id}（用户#${selfUserId}）自购返点解锁：检出他人成交订单 ` +
+        `#${String(hit.id)}（${String(hit.orderNo)}，状态 ${String(hit.status)}）` +
+        `⇒ 本人订单自此计佣（永久，不回退）`,
+    );
+    return true;
   }
 
   /* ------------------------------------------------------------------ *

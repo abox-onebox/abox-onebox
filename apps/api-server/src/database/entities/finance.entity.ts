@@ -83,6 +83,36 @@ export class Commission {
   })
   type!: string;
 
+  /**
+   * 佣金**来源标记**（2026-12-03 · 自购解锁返点）
+   *
+   *   · `normal`        —— 服务他人（正常计佣）
+   *   · `self_unlocked` —— 团长已解锁自购返点后，本人订单的返点
+   *
+   * ⚠️ **与 `type` 分工，不可互换**：`type` 表达「这笔钱是正项还是退款冲销」，
+   *    它被 `reversal.service.ts` 当作**查找条件**用（`WHERE order_id = ? AND type='normal'`
+   *    找原行冲销）。把自购行改成 `type='self'` ⇒ 退款时找不到原行 ⇒ **漏冲销**
+   *    ⇒ 团长退款后白赚一笔佣金，且没有任何报错。
+   *    `source` 只做来源标记，**不参与任何查找条件**。
+   *
+   * ⚠️ 凡按来源统计的地方一律**用白名单**（`source = 'normal'`）而不是黑名单
+   *    （`<> 'self_unlocked'`）—— 将来加第三种来源时白名单无需改动，
+   *    黑名单会静默地把新来源算进去（`promotion.service.monthOrdersOf` 已如此写）。
+   *
+   * ⚠️ **冲销行不带来源**（`reversal.service.ts` 插入时不写 `source`，走 DB 默认
+   *    `'normal'`）⇒ 本列**无法区分「返点被冲销」与「正常佣金被冲销」**。
+   *    当前没有任何统计受影响（`monthOrdersOf`/待入账合计都靠 `type='normal'` 排除冲销行，
+   *    与 `source` 正交）。将来若要做「返点被冲销了多少」这类对账，
+   *    在 reversal 里写 `source: origin.source` —— **不要**改本列的语义来凑。
+   */
+  @Column({
+    type: 'varchar',
+    length: 16,
+    default: 'normal',
+    comment: 'normal服务他人/self_unlocked解锁后自购返点（不参与冲销查找）',
+  })
+  source!: string;
+
   @Column({
     type: 'varchar',
     length: 16,

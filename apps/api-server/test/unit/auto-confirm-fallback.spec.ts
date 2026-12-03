@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { OrderStatus } from '@abox/shared-types';
+import { LeaderStatus, OrderStatus } from '@abox/shared-types';
 
 import { CommissionService } from '../../src/modules/finance/commission.service';
 import { OrderService } from '../../src/modules/order/order.service';
@@ -44,6 +44,14 @@ const LEADER = {
   commissionRate: '0.10',
   level: 2,
   totalOrders: 0,
+  /**
+   * ⭐ 2026-12-03 补：在职 + 未解锁自购返点
+   *
+   * `accrueForOrders` 新增「停职不计佣」闸门后，缺 `status` 的 fixture 会被判成停职
+   * ⇒ 本文件全部「计佣」断言都会变成 0（而且**不会报错**，只是数字悄悄变 0）。
+   */
+  status: LeaderStatus.ACTIVE,
+  selfUnlockedAt: null,
 } as never;
 
 /** 交付日已到（真实今天是 2026-12-03 及以后；往期日期永远不会变成「未来」，测试不会随日期腐烂） */
@@ -183,6 +191,21 @@ function makeService(db: Db) {
     findOne: jest.fn(async (opt: { where: { id: number } }) =>
       Number(opt.where.id) === Number((LEADER as { id: number }).id) ? LEADER : null,
     ),
+    /**
+     * ⭐ 2026-12-03 补：`autoConfirmByDate` 的自购孤儿单分支要按 `userId IN (...)` 反查
+     * **在职**团长（一次查询，禁止 N+1）。
+     *
+     * ⚠️ 这个桩**真的按条件过滤**（不是恒返回空）：本文件的夹具里还没有
+     * 「寡儿单下单人 = 某在职团长」这种组合，故当下恒返回空数组 ——
+     * 但若有人补了这类夹具而忘了改桩，它会照条件返回，不会假装「没有团长」。
+     * 自购孤儿单的真实场景在 `self-unlock-commission.spec.ts` 里测。
+     */
+    find: jest.fn(async (opt: { where: { userId?: unknown; status?: unknown } }) => {
+      const ids = inValues(opt.where.userId)?.map(Number) ?? [];
+      return [LEADER as { userId: number; status: number }]
+        .filter((l) => ids.includes(Number(l.userId)))
+        .filter((l) => Number(l.status) === LeaderStatus.ACTIVE);
+    }),
   };
   const promotion = { audit: jest.fn(async () => null) };
   const payee = { canReceiveMoney: jest.fn(async () => true) };
