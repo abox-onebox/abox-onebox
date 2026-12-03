@@ -996,6 +996,42 @@ async function run() {
         `userId=${fId}`,
       );
 
+      /**
+       * ⭐ 2026-12-03 前置补丁：**先绑一位本楼在职团长，再下单**
+       *
+       * 起因：下单在 2026-12-03 起「强制二选一」（未绑团长且本人非在职团长 ⇒
+       * `30026 LEADER_REQUIRED`）。本段用的是**现造账号**（`dev:qa-cancel-*`），
+       * 它既没有默认团长、本人也不是团长 ⇒ 上一版这里直接 `POST /orders` 会撞 30026，
+       * 连带后面 5 条 U19 断言（闸门② / pendingOrders / 取消放闸 / 注销成功 / status=3）
+       * 全部连锁红 —— 而那些断言本身没问题，缺的只是「这个人凭什么是合法下单人」。
+       *
+       * 故**只补前置、不改任何断言语义**：绑团长写在 `ab_user.team_leader_id` 上，
+       * 与真机用户点「选择团长」走的是同一个端点（`PUT /me/leader`），
+       * 触发的是 `resolveLeader` 的**正常归属**分支，而不是绕过它。
+       *
+       * ⚠️ 团长 id 从库里查，不写死 `1`：种子团长编号在夹具演进中会变，
+       *    写死会让本段在「#1 不再服务 1 号楼」时以一个看不懂的错误失败。
+       */
+      const bLeader = cdb
+        .prepare(
+          'SELECT id FROM ab_team_leader WHERE building_id = 1 AND status = 1 ORDER BY id LIMIT 1',
+        )
+        .get();
+      assert(
+        Number.isInteger(Number(bLeader?.id)),
+        'U19 前置：1 号楼存在在职团长（否则下面那单必然撞 30026，测到的就不是 U19）',
+        `leaderId=${bLeader?.id}`,
+      );
+      const bound = await call('PUT', '/me/leader', {
+        token: fToken,
+        body: { leaderId: Number(bLeader?.id) },
+      });
+      assert(
+        bound.body?.code === 0,
+        'U19 前置：现造账号绑定本楼在职团长（`PUT /me/leader`，与端上同一路径）',
+        `code=${bound.body?.code} msg=${bound.body?.message}`,
+      );
+
       const co = await call('POST', '/orders', {
         token: fToken,
         idem: `e2e-cancel-order-${Date.now()}`,
