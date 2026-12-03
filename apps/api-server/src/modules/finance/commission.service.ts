@@ -12,7 +12,7 @@ import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { UserPayeeService } from '../../common/services/user-payee.service';
 import { QueueService } from '../../common/queue/queue.service';
 import { monthRangeOf, todayBj } from '../../common/utils/time';
-import { isSelfPurchase } from '../../common/utils/leader-scope';
+import { isOrderAttributedTo, isSelfPurchase } from '../../common/utils/leader-scope';
 import { money, round2 } from '../../common/utils/money';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { Balance, BalanceLog, Commission } from '../../database/entities/finance.entity';
@@ -461,6 +461,11 @@ export class CommissionService {
    *   · 费率 = 计佣时**等级快照**（`ab_commission.leader_level` + `rate`，C2）
    *   · 幂等 = `uk_commission_order_type`(orderId, type) 唯一索引 + 先查后写，
    *     重复确认 / 定时任务补跑不会重复计佣
+   *   · **两道跳过守卫（顺序有意义）**：
+   *     ① 自购（`isSelfPurchase`）→ `selfSkipped`；
+   *     ② 未归属本团长（`isOrderAttributedTo`）→ `unattributedSkipped`（2026-12-03）。
+   *     两者都**只跳钱、不跳收口**，且各自计数互不覆盖 —— 同时成立的脏行归①
+   *     （自购是更具体的原因，且这样不改变 ① 的既有口径）。
    *
    * ## ⭐ 「事实」与「钱」分开记（两段式的连带后果，务必理解）
    *   · `total_orders` / `last_order_at`（**事实**）→ 在**计佣**时累加（本节）；
@@ -480,15 +485,22 @@ export class CommissionService {
     orderNos: string[];
     /** 因「团长自购」被跳过计佣的单数（钱不记，订单照常收口） */
     selfSkipped: number;
+    /**
+     * 因「订单不归属本团长」被跳过计佣的单数（**孤儿单**：`team_leader_id IS NULL`，
+     * 或脏数据指向了别的团长）。钱不记，订单照常收口 —— 见 `isOrderAttributedTo`。
+     */
+    unattributedSkipped: number;
   }> {
     /** ⚠️ 入账代码**只有一处**（`creditCommissions`）—— 本方法不再调用它，勿在此另写。 */
     const run = async (m: EntityManager) => {
       const rate = Number(leader.commissionRate);
       const selfUserId = Number(leader.userId);
+      const selfLeaderId = Number(leader.id);
       let count = 0;
       let quantity = 0;
       let amountSum = 0;
       let selfSkipped = 0;
+      let unattributedSkipped = 0;
       const orderNos: string[] = [];
 
       for (const order of orders) {
@@ -503,6 +515,36 @@ export class CommissionService {
          */
         if (isSelfPurchase(order.userId, selfUserId)) {
           selfSkipped += 1;
+          continue;
+        }
+
+        /**
+         * ⭐ 2026-12-03（用户口径）：**未归属本团长的订单不计佣** —— 严格一分不产生
+         *
+         * ## 这条堵的是什么
+         * `applyScope`（L9）把「`team_leader_id IS NULL` 且同楼」的订单划进本团长可见范围，
+         * 因为他要负责送到工位。此前 `confirmPickup` 把这些单推进为 `completed` 后，
+         * 直接把**全部** transitioned 交给本方法 ⇒ 孤儿单照发佣金；而自动兜底路径
+         * （`order.service.ts` 的 `auto-confirm`）把 NULL 归入 `orphans` 不计佣。
+         * **同一张单，手动确认发钱、自动确认不发** —— 典型「两个真相」。
+         *
+         * ## 为什么守卫写在这里、不写在 L9 调用点
+         * 调用点会变多（手动确认 / 自动兜底 / 将来补确认 / 数据修复脚本）。
+         * 每处各写一遍 `if` 就一定漏，漏的那处照样发钱且**没有任何报错**。
+         * 本方法是**所有计佣的唯一入口**，收口在此，新调用点自动继承。
+         *
+         * ## 判据
+         * `isOrderAttributedTo`（`common/utils/leader-scope.ts`，唯一实现）。
+         * 孤儿单 `teamLeaderId = null` ⇒ `Number(null) === 0` ≠ `leader.id` ⇒ 被挡
+         * （不靠这个巧合：函数内另有空值守卫）。
+         *
+         * ## 跳过只跳「钱」，不跳「事实」
+         * 订单在该单确认时已经推进为 `completed`（收口不受影响，货已送到事实照记）；
+         * `unattributedSkipped` 只进返回值与日志，**不写佣金行**、**不动 `total_orders`**
+         * —— 后者由下方 `count > 0` 把关，孤儿单 `count` 不增长，故事实也不会被刷。
+         */
+        if (!isOrderAttributedTo(order.teamLeaderId, selfLeaderId)) {
+          unattributedSkipped += 1;
           continue;
         }
 
@@ -560,6 +602,16 @@ export class CommissionService {
         );
       }
 
+      if (unattributedSkipped > 0) {
+        // ⚠️ 与「自购」分开一条日志：两者的**处置完全不同**，运维看到时必须能区分 ——
+        //    自购是团长自己的事（无需处理）；孤儿单是**归属缺失**，需要运营去查
+        //    「这单为什么没有团长」（选团长未选 / 换楼 / 团长档案被删）。
+        this.logger.warn(
+          `团长#${leader.id} 经手 ${unattributedSkipped} 单不归属本人（孤儿单或跨团长脏数据）：` +
+            `已收口但不计佣（按口径未归属订单零佣金，请核查这些单的归属）`,
+        );
+      }
+
       return {
         count,
         quantity,
@@ -567,6 +619,7 @@ export class CommissionService {
         amountFen: Math.round(amountSum * 100),
         orderNos,
         selfSkipped,
+        unattributedSkipped,
       };
     };
 

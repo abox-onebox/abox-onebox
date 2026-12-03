@@ -48,6 +48,38 @@ export function isSelfPurchase(
 }
 
 /**
+ * 「这单的佣金归不归这个团长」——**未归属订单不计佣**（2026-12-03 用户口径）
+ *
+ * ## 为什么要有这条
+ * 「未选团长」下的订单**刻意落 `team_leader_id = NULL`**（归属不猜人）。
+ * 但履约是楼维度的：`LeaderOrderService.applyScope` 把
+ * 「`teamLeaderId IS NULL` 且同楼」的订单划进本楼团长的可见范围 —— 他要负责送到工位。
+ * 于是同一张孤儿单出现了**两个事实**：
+ *   · 他确实交付了（事实，照记）；
+ *   · 他没有归属（钱，不该给）。
+ * 分不清这两件事，就会出现「手动确认发了佣金、自动确认（`auto-confirm.task` 把 NULL
+ * 归入 `orphans`）不发」——**同一张单经不同路径得出两种钱的结论**，这是本项目
+ * 头号顽疾「两个真相」。用户口径：**严格不计佣**，一分不产生。
+ *
+ * ## 为什么判据放在这里而不是各调用点
+ * 调用点会变多（L9 手动确认 / 4.4 自动兜底 / 将来补确认），每处手写一遍 `if`
+ * 必然漂移。本函数是**唯一实现**，由 `accrueForOrders` 内部收口调用。
+ *
+ * @param orderTeamLeaderId 订单上的 `team_leader_id`；孤儿单为 `null`
+ * @param leaderId          团长档案 `ab_team_leader.id`（**不是** `ab_user.id`，两者是不同数）
+ *
+ * ⚠️ 两侧任一为空一律 `false`：`Number(null) === 0`、`Number(undefined) === NaN`，
+ *    不守卫会把「两个缺值的脏行」误判成「归属正确」而照发佣金（真实资金损失）。
+ */
+export function isOrderAttributedTo(
+  orderTeamLeaderId: number | null | undefined,
+  leaderId: number | null | undefined,
+): boolean {
+  if (!orderTeamLeaderId || !leaderId) return false;
+  return Number(orderTeamLeaderId) === Number(leaderId);
+}
+
+/**
  * 「这个团长就是用户本人吗」—— 候选列表过滤与跟随校验**共用同一条判据**
  *
  * 为什么单独抽出来：这两处此前各写一遍 `Number(a) === Number(b)`，只要有一处

@@ -36,6 +36,14 @@ function makeOrder(over: Record<string, unknown> = {}): never {
     id: 9001,
     orderNo: 'AB2026112900000001',
     userId: 2002,
+    /**
+     * ⭐ 2026-12-03 补：**归属本团长**（`LEADER.id = 6`）
+     *
+     * 此前 fixture 没有这个字段。`accrueForOrders` 新增「未归属不计佣」守卫后，
+     * 缺 `teamLeaderId` 的订单会被当成孤儿单跳过 —— 本文件测的是**自购**，
+     * 必须让归属这道守卫放行，否则测的就不是自购那条判据了。
+     */
+    teamLeaderId: 6,
     totalAmount: '25.80',
     quantity: 1,
     mealDate: '2026-11-30',
