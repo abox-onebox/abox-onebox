@@ -518,6 +518,26 @@ const GATES = {
    */
   'mp:no-bare-call': { cwd: '.', cmd: 'node scripts/check-mp-bare-call.mjs' },
   /**
+   * ⛔ 小程序「原生上传链路」的错误语义契约（2026-12-03 · 头像缺陷 `d0a7bb2` 的护栏）
+   *
+   * 缺陷本体：`api/user.ts` 的 `uploadAvatar` 用 `uni.uploadFile` 直发，**不走**统一请求层
+   * ⇒ 同时绕过「按 `{code,message,data}` 包装解包」与「`10002/401/20014` ⇒ `ApiError` + 清态」。
+   * 旧实现读顶层 `body.url` ⇒ 恒 undefined ⇒ **上传早已落库、端上永远报错**；
+   * 失败分支抛普通 `Error` ⇒ `run()` 的重登重试恒不触发，且登录态残留。
+   *
+   * ⚠️ 为什么三道现存门禁都看不见它（这正是它活下来的原因）：
+   *   · `mp:no-bare-call` 只看页面调用点是否被 `run()` 包裹，**不读 `api/*.ts` 实现体**；
+   *   · `mp:auth-state` 只模拟统一 `request()` 的 10002/401/20014，**不模拟 uploadFile 回调**；
+   *   · 全仓 `*.spec.ts` 对 `uploadAvatar|me/avatar` **零命中**，小程序侧压根没有 test 目录。
+   *
+   * 判据：把**真源码**用 esbuild 打进来 + 假 `uni.uploadFile`，逐个响应形态断言
+   * （201/200、包装体/非 JSON、10002/20014、401+HTML、域名未配置、网络错误）——
+   * 该 resolve 的 resolve、该 reject 的 reject、该清态的**恰好**清态、网络错误**不许**清态。
+   * 自带 **4 个必报变异**（改回 `body.url` / 删 `clearAuthStorage()` / 放宽 201 / 摘 20014），
+   * 各自必须让对应用例由绿转红；变异针未命中即 fail-loud（不许静默放行）。
+   */
+  'mp:upload-contract': { cwd: '.', cmd: 'node scripts/check-mp-upload-contract.mjs' },
+  /**
    * ⛔ 订单状态迁移的**边级对账**（P1-9 防复发 · 状态机 `canTransit()` 生产零调用）。
    *
    * 缺陷本体：迁移合法性没有单一真源 —— `ORDER_TRANSITIONS` 声明了一套合法边，但
@@ -810,6 +830,8 @@ const ALIASES = {
     'mp:auth-state',
     // P1-16：**静态侧**全仓无差别扫「未受保护的裸调」（mp:auth-state 只覆盖已登记页，本门保证无漏网）—— 毫秒级
     'mp:no-bare-call',
+    // 2026-12-03：原生上传链路的错误语义契约（不走统一请求层 ⇒ 解包与清态都得自己做）—— 约 1 秒
+    'mp:upload-contract',
     // P1-9：订单状态迁移边级对账（声明 vs 实际；声明表由反射取得，不抄）—— 纯静态、约 2 秒
     'order:edges',
     // 2026-10-08 复查 P1-5 + BE-05：装饰性乐观锁防复发（SET 里 `version: (x ?? 0) + 1` ⇒ 红）—— 纯静态、毫秒级
@@ -962,6 +984,8 @@ const REPORT_RE = {
   'mp:auth-state': [/^ {4}陈旧裁决: .*$/m, /^✅ 全部通过.*$/m],
   // mp:no-bare-call：自证汇总 + 覆盖面（调用点总数；0 样本时脚本自行 exit 2，不会静默）
   'mp:no-bare-call': [/^\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖面：\s*\d+ 个页面文件.*$/m],
+  // mp:upload-contract：自证汇总（必报变异）+ 覆盖面（用例数 / 源文件数）
+  'mp:upload-contract': [/^\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖面：\s*\d+ 个用例.*$/m],
   // share:cover：自证汇总 + 覆盖面（分享回调数；<2 时脚本自行 exit 2，不会静默）
   'share:cover': [/^\[自证\] 汇总 \d+\/\d+.*$/m, /^③ 覆盖面：\s*\d+ 个分享回调.*$/m],
   // leader:attribution：自证汇总 + 覆盖面（写入点数 / 判据定义唯一性）

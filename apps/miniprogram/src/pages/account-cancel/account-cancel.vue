@@ -253,6 +253,7 @@ function copyWechat(): void {
   uni.setClipboardData({
     data: wechatId.value,
     success: () => uni.showToast({ title: '客服微信号已复制', icon: 'none', duration: 2000 }),
+    fail: () => uni.showToast({ title: '复制失败，请手动长按微信号复制', icon: 'none' }),
   });
 }
 

@@ -260,6 +260,8 @@ function copyWechat(): void {
     success: () => {
       uni.showToast({ title: '微信号已复制，去微信添加', icon: 'none', duration: 2200 });
     },
+    // 复制失败是**看得见的失败**：不给提示，用户会以为复制成功了，去微信里粘贴出旧内容
+    fail: () => uni.showToast({ title: '复制失败，请手动长按微信号复制', icon: 'none' }),
   });
 }
 
@@ -267,7 +269,14 @@ function copyWechat(): void {
 function callPhone(): void {
   const phone = contact.value?.phone;
   if (!phone) return;
-  uni.makePhoneCall({ phoneNumber: phone });
+  uni.makePhoneCall({
+    phoneNumber: phone,
+    // 用户取消拨号也走 fail（errMsg 含 cancel），不能一律报错，否则「取消」被当成故障
+    fail: (err) => {
+      if (/cancel/i.test(err?.errMsg ?? '')) return;
+      uni.showToast({ title: '拨号未能调起，可手动长按号码复制', icon: 'none' });
+    },
+  });
 }
 
 onLoad((options?: Record<string, string>) => {

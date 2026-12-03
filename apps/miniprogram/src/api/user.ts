@@ -8,9 +8,9 @@
  * M5-20 补 **U19 账号注销**（`POST /me/cancel` · 提审硬条件）。
  */
 import { ENV } from '@/constants/env';
-import { getToken } from '@/utils/storage';
+import { clearAuthStorage, getToken } from '@/utils/storage';
 
-import { http, query } from './request';
+import { ApiError, CODE_ACCOUNT_CANCELED, CODE_UNAUTHORIZED, http, query } from './request';
 
 // ---------------------------------------------------------------------------
 // 用户头像（2026-11-18 · 微信 chooseAvatar 一键采用）
@@ -45,10 +45,62 @@ export function uploadAvatar(filePath: string): Promise<{ url: string }> {
       name: 'file',
       header: { Authorization: `Bearer ${getToken()}` },
       success: (res) => {
-        let body: { code?: number; message?: string; data?: { url?: string } | null } = {};
+        /**
+         * `parsed=false`：响应体不是 JSON（网关 / 反代的错误页是 HTML）。
+         * ⚠️ 这里**不能**直接 reject 早退 —— 401 是硬信号，即便体不是 JSON 也必须清态，
+         *    否则「网关替我挡了一发 401」就会留下一枚死 token。
+         */
+        let parsed = true;
+        let body: {
+          code?: number;
+          message?: string;
+          data?: { url?: string } | null;
+          requestId?: string;
+        } = {};
         try {
-          body = JSON.parse(res.data) as typeof body;
+          const raw: unknown = JSON.parse(res.data);
+          // `JSON.parse('null')` 是合法返回，下一步 `body.code` 会 TypeError ⇒ 必须收口
+          body = raw && typeof raw === 'object' ? (raw as typeof body) : {};
         } catch {
+          parsed = false;
+        }
+
+        /**
+         * ## ⛔ 2026-12-03 修掉「token 失效后不重登、也不清态」
+         *
+         * `uni.uploadFile` **不经过** `api/request.ts` 的统一解包，于是它同时也绕过了
+         * 那里两件必须做的事：
+         *   ① 把 `10002 / 401 / 20014` 转成 **`ApiError`** —— 否则
+         *      `use-request.ts` 的 `e instanceof ApiError && e.isUnauthorized` 恒假
+         *      ⇒ `run()` **不会重登重试**，用户只能看到一句「登录已过期」然后换不了头像；
+         *   ② `clearAuthStorage()` —— 否则本地登录态残留，后续每个请求都带着一枚死 token，
+         *      直到下一次普通 http 请求吃到 10002 才被清掉。
+         *
+         * **顺序要求**：这段必须在「成功判定」**之前** —— `10002` 的响应体里没有 `data.url`，
+         * 落到下面的通用失败分支只会得到一个普通 `Error`，语义就丢了。
+         *
+         * `20014`（已注销）与统一层同口径：**只清态、不重试**
+         * （`isUnauthorized` 为 false）。重试那条路会「登录 → 被 20014 拒 → 再登录」死循环。
+         */
+        if (
+          res.statusCode === 401 ||
+          body.code === CODE_UNAUTHORIZED ||
+          body.code === CODE_ACCOUNT_CANCELED
+        ) {
+          clearAuthStorage();
+          reject(
+            new ApiError(
+              body.code ?? -1,
+              body.message || '登录已失效',
+              body.data ?? null,
+              body.requestId ?? '',
+              res.statusCode,
+            ),
+          );
+          return;
+        }
+
+        if (!parsed) {
           reject(new Error('头像上传返回格式异常'));
           return;
         }

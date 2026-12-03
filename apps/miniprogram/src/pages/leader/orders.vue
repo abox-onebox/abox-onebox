@@ -435,7 +435,13 @@ async function doExport(): Promise<void> {
           filePath,
           fileName: res.fileName,
           fail: () => {
-            uni.setClipboardData({ data: csv });
+            // 分享被取消 / 失败 ⇒ 退回复制。复制本身也可能失败，两个方向都要给回执，
+            // 否则用户会以为「导出成功了」，而实际上什么都没拿到
+            uni.setClipboardData({
+              data: csv,
+              success: () => uni.showToast({ title: 'CSV 已复制到剪贴板', icon: 'none' }),
+              fail: () => uni.showToast({ title: '复制失败，请稍后重试导出', icon: 'none' }),
+            });
           },
         });
         return;
@@ -443,7 +449,11 @@ async function doExport(): Promise<void> {
     }
 
     // 兜底：复制 CSV 文本（端能力缺失时仍可用）
-    uni.setClipboardData({ data: csv });
+    uni.setClipboardData({
+      data: csv,
+      success: () => uni.showToast({ title: 'CSV 已复制到剪贴板', icon: 'none' }),
+      fail: () => uni.showToast({ title: '复制失败，请稍后重试导出', icon: 'none' }),
+    });
   } catch (e) {
     toastApiError(e, '导出失败');
   }

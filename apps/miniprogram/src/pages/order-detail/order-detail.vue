@@ -532,6 +532,7 @@ function copyOrderNo(): void {
   uni.setClipboardData({
     data: no,
     success: () => uni.showToast({ title: '订单号已复制', icon: 'none' }),
+    fail: () => uni.showToast({ title: '复制失败，请手动长按订单号复制', icon: 'none' }),
   });
 }
 
