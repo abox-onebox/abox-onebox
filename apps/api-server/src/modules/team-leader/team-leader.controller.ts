@@ -15,6 +15,8 @@ import { HEADER } from '@abox/shared-types';
 import { CurrentUser, JwtPayload } from '../../common/decorators/auth.decorator';
 import { CurrentLeader } from '../../common/decorators/leader.decorator';
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
+import { ErrorCode } from '../../common/constants/error-code';
+import { BizException } from '../../common/exceptions/biz.exception';
 import { LeaderGuard } from '../../common/guards/leader.guard';
 import { IdempotentInterceptor } from '../../common/interceptors/idempotent.interceptor';
 import { TeamLeader } from '../../database/entities/leader.entity';
@@ -128,10 +130,26 @@ export class TeamLeaderController {
   @ApiOperation({
     summary: 'L22 重新核算我的晋级进度（月单 + 介绍转正 → 落表并升级）',
   })
-  auditLevel(@CurrentLeader() leader: TeamLeader) {
+  async auditLevel(@CurrentLeader() leader: TeamLeader) {
     // ⚠️ `notify: false`：本次是团长**自己点**的，升级结果当场显示在他屏幕上，
     //    再推一条微信属于重复打扰（判据见 `LeaderPromotionService.audit` 的 opts 注释）。
-    return this.promotionService.audit(Number(leader.id), 0, { notify: false });
+    const result = await this.promotionService.audit(Number(leader.id), 0, { notify: false });
+    /**
+     * ⚠️ `null` 必须变成**报错**，不能原样回 `data: null`（2026-12-04）
+     *
+     * `audit()` 对停职者返回 `null`（停职者不参与晋级）。`LeaderGuard` 已经先查过一次
+     * 在职，故这里**正常走不到** —— 只有「守卫读完 → 审计再读」之间他被停职（后台停用 /
+     * 本人退出并发）才会命中。
+     *
+     * 为什么不能静默回 null：端上 `pages/leader/commission.vue::doAudit` 拿到结果后
+     * 会读 `res.formalFlipped`，`data: null` 会在空对象上炸成一个与该事无关的 JS 异常，
+     * 用户看到的是「点了没反应」。码取 `20003`（与守卫同一语义：团长身份已失效 ⇒
+     * 引导重新申请），文案补上「本次什么都没算」，避免被误读成系统故障。
+     */
+    if (!result) {
+      throw new BizException(ErrorCode.LEADER_DISQUALIFIED, '团长身份已失效，本次未做任何核算');
+    }
+    return result;
   }
 
   // ------------------------------------------------------ 退出（M2-2.8）

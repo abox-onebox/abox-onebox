@@ -4,6 +4,7 @@ import { EntityManager, In, Repository } from 'typeorm';
 
 import { LeaderLevel } from '@abox/shared-types';
 
+import { UserStatus } from '../../common/constants/user-status';
 import { isLeaderActive } from '../../common/utils/leader-scope';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { now } from '../../common/utils/time';
@@ -277,6 +278,37 @@ export class LeaderInviteService {
     }
 
     if (couponToUserId) {
+      /**
+       * ⚠️ **发券前必须复核收券人是否可用**（2026-12-04）
+       *
+       * ## 券是给「人」的，不是给「身份」的
+       * 上面 `inviterLeaderId` 分支**刻意不判该团长在不在职**：停职只是摘掉他的团长身份，
+       * 他仍是能登录、能下单、能消费券的**个人用户** —— 停职不该没收他过去挣的推荐奖励。
+       *
+       * ## 但「停职」与「账号不可用」是两件事，后者必须拦
+       * 上面两个分支拿到的 id 此前**一次都没查过 `ab_user`**：
+       *   · `inviterUserId` 分支 ⇒ 指向一个**已注销（status=3）/ 已拉黑（status=2）**的账号，
+       *     券落进一个再也登录不了的账号（注销流程已把个人信息匿名化，
+       *     这张券既到不了人手上，也没人会来对账）；
+       *   · CHIEF 分支 ⇒ `inviter.userId` 同理（团长档案在、用户已注销）。
+       * ⇒ 只认 `UserStatus.NORMAL` 一种可用态，其余一律不发 + 留痕。
+       *
+       * ## 为什么校验放在 `grant` 之前「一处」而不是两个分支各写一遍
+       * 两条分支的终点是同一个 `couponToUserId`。若各写一遍，下次加第三条返券规则
+       * 就会漏掉一份 —— 而漏掉不报错，只是「悄悄给幽灵账号发券」。
+       *
+       * ⚠️ 券发不出去**不影响转正结果**（照旧 `return true`）：转正这条事实已经落表，
+       *    返券是 best-effort（同下面的 grant 失败分支）。
+       */
+      const payee = await this.userRepo.findOne({ where: { id: Number(couponToUserId) } });
+      if (!payee || Number(payee.status) !== UserStatus.NORMAL) {
+        this.logger.warn(
+          `推荐返券未发放：userId=${couponToUserId} ` +
+            `status=${payee ? payee.status : 'NOT_FOUND'} ` +
+            `原因=${payee ? '收券人账号不可用（仅 NORMAL 可收券）' : '收券人不存在'}`,
+        );
+        return true;
+      }
       try {
         await this.couponService.grant({
           userId: couponToUserId,

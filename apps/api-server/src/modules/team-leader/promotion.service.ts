@@ -5,6 +5,7 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { LEADER_LEVEL_META, LeaderLevel, LeaderStatus } from '@abox/shared-types';
 
 import { BizConfigService } from '../../common/services/biz-config.service';
+import { isLeaderActive } from '../../common/utils/leader-scope';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import {
   addDays,
@@ -253,7 +254,38 @@ export class LeaderPromotionService {
     const leader = await this.leaderRepo.findOne({ where: { id: leaderId } });
     if (!leader) return null;
 
-    // 已停职者不再参与晋级（保留历史等级，复职时由 apply 重置为见习）
+    /**
+     * ⚠️ **停职者不进审计**（2026-12-04 修 · 此前只有注释、没有代码）
+     *
+     * 原注释写着「已停职者不再参与晋级（保留历史等级，复职时由 apply 重置为见习）」，
+     * 而下一行只判了**存在性** —— 口径与实现相差一整句。
+     *
+     * 四个调用方里，危险的只有**链式递归**：被邀请人转正 ⇒ `audit(inviterLeaderId, depth+1)`
+     * 不判在职 ⇒ 一位已停职的团长被晋级、`commission_rate` 从 8% 改写成 12%，
+     * 而**后台复职（D21 `RESTORE`）明确「等级与费率保持原值」** ⇒ 从此按 12% 计佣。
+     * （本人重新申请（L17）会把等级和费率一起重置为见习，那条路径不受伤 ——
+     *  但"复职只有一条路"是错的假设，代价全在后台那条路上。）
+     * 其余三个调用方本就安全：`auditAll()` 已按 `status: ACTIVE` 过滤，
+     * 确认交付那两个入口传的是**刚刚成交的本人**（不在职根本走不到计佣）。
+     *
+     * 判据走 `isLeaderActive`（`common/utils/leader-scope.ts` 唯一实现）——
+     * 不在这里手写 `status === ACTIVE`，那正是「同一判据两份表述」的老病根。
+     *
+     * 返回 `null` 的语义 = 「本次审计什么都没落表」，与「档案不存在」同一形状
+     * （`PromotionAuditResult` 没有「跳过」这种半成品状态可表达）。调用方处置：
+     * · `auditAll()` —— 统计的是 `promoted`，`null` 天然不计入，语义不变；
+     * · 链式递归 —— 邀请人停职 ⇒ 链条到此为止，正是我们要的；
+     * · L22 手动审计 —— 控制器把 `null` 转成 `20003`（不把 `data: null` 交给端上，
+     *   端上会去读 `formalFlipped` 而炸在空对象上）。
+     *
+     * ⚠️ 「指标不落表」是刻意的：停职期间的月单/转正数不该被写成他的成绩。
+     *    代价是有**已知残留**（复职后 `countFormal()` 会重算回来），
+     *    详见下面邀请人 +1 那段注释 —— 本批不修，但必须让人看见。
+     */
+    if (!isLeaderActive(leader.status)) {
+      this.logger.debug(`跳过审计：团长#${leaderId} 非在职（status=${leader.status}）`);
+      return null;
+    }
     const monthOrders = await this.monthOrdersOf(leaderId);
     const counted = await this.inviteService.countFormal(leaderId);
     const invitedFormalCount = Math.max(counted, Number(leader.invitedFormalCount));
@@ -308,13 +340,38 @@ export class LeaderPromotionService {
     const inviterLeaderId = invite?.inviterLeaderId;
     if (!inviterLeaderId) return result; // 自荐申请无邀请人
 
-    // 邀请人计数 +1（只增；重复审计不会重复加，因为 markFormal 只翻转一次）
+    /**
+     * 邀请人计数 +1（只增；重复审计不会重复加，因为 markFormal 只翻转一次）
+     *
+     * ## ⚠️ 邀请人不在职 ⇒ **不加**（2026-12-04）
+     * 与「停职后产生的不发」同向。不拦会怎样：一位已停职的团长靠别人转正**躺着涨级**，
+     * 复职时离更高一级只差这一条 —— 而这条是他在停职期间长出来的，等于停职不生效。
+     * ⚠️ 别指望下面的递归 `audit()` 兜住：它现在会自己拦停职者，但那是**这行 +1 之后**
+     *    才发生的事 —— 计数已经写进库了。故必须在写之前单独拦一次。
+     *
+     * ## ⚠️ 已知残留：`countFormal()` 会把停职期间转正的人**重算回来**（本批不修）
+     *
+     * 上面算 `invitedFormalCount` 用的是 `Math.max(countFormal(leaderId), leader.invitedFormalCount)`，
+     * 而 `invite.service.ts::countFormal()` 只数 `ab_leader_invite.is_formal = 1` 的条数 ——
+     * 它**不认停职区间**，只认「谁邀请的 + 是否已转正」。
+     * ⇒ 停职期间转正的人，**复职后第一次审计就会被重新计进 `invitedFormalCount`**。
+     *    本条守卫挡住的只是「停职当下那一笔 +1」，挡不住「复职后的重算」。
+     *
+     * 要彻底按停职区间切分，得改 `countFormal` 的统计口径（拿 `ab_leader_invite.formal_at`
+     * 比对这位团长的停职区间，只数区间外的）—— 那是**独立一批**，本批不做。
+     * 看到这里的人请勿以为已经修干净：**残留仍然存在，只是被写明了**。
+     */
     const inviter = await this.leaderRepo.findOne({ where: { id: Number(inviterLeaderId) } });
-    if (inviter) {
+    if (inviter && isLeaderActive(inviter.status)) {
       await this.leaderRepo.save({
         ...inviter,
         invitedFormalCount: Number(inviter.invitedFormalCount) + 1,
       });
+    } else {
+      this.logger.warn(
+        `邀请人计数未 +1：inviterLeaderId=${inviterLeaderId} invitee=用户#${leader.userId} ` +
+          `原因=${inviter ? `邀请人非在职(status=${inviter.status})` : '邀请人档案不存在'}`,
+      );
     }
 
     if (depth + 1 < MAX_CHAIN_DEPTH) {

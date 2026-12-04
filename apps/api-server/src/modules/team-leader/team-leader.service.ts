@@ -461,7 +461,19 @@ export class TeamLeaderService {
       );
     }
 
-    const now = new Date();
+    /**
+     * 业务时刻 —— **取自注入时钟 `now()`，不是裸 `new Date()`**（2026-12-04 修）
+     *
+     * `ab_leader_status_log.changed_at` 是佣金判据（`isLeaderActiveAt`）的区间边界，
+     * 判定侧问的是 `now()`。写入侧若走裸 `new Date()`，两者在**时钟注入态**
+     * （e2e 用 `ABOX_SHIFT_MS` 平移时间轴）下不同源：判定按平移后的「今天」，
+     * 留痕写的是真实「今天」⇒ 区间边界差一整段，e2e 假绿/假红，生产 `SHIFT_MS=0` 时
+     * 又看不出任何异常 —— 典型的「只在测试环境错」的时钟裂口。
+     *
+     * ⚠️ 变量名不叫 `now`：本文件已从 `common/utils/time` 引入同名函数，
+     *    `const now = now()` 会撞名 / 递归自调用。
+     */
+    const changedAt = now();
     const result = await this.dataSource.transaction(async (manager) => {
       /**
        * ⚠️ 条件写（`id + status=在职`）+ `affected` 守卫：
@@ -502,11 +514,11 @@ export class TeamLeaderService {
         leaderId: Number(leader.id),
         fromStatus: leader.status,
         toStatus: LeaderStatus.SUSPENDED,
-        changedAt: now,
+        changedAt,
         reason: dto.reason ? `L20 本人退出：${dto.reason}` : 'L20 本人退出团长身份',
         operatorAdminId: null,
       });
-      return { quitAt: now };
+      return { quitAt: changedAt };
     });
 
     this.logger.log(

@@ -20,7 +20,7 @@ import { maskPhone } from '../../common/utils/crypto';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { toFen } from '../../common/utils/money';
 import { normalizePage, paginate, PageResult } from '../../common/utils/response';
-import { addDays, bjDateTime, monthRangeOf, toBjIso, todayBj } from '../../common/utils/time';
+import { addDays, bjDateTime, monthRangeOf, now, toBjIso, todayBj } from '../../common/utils/time';
 import { Building, BuildingGroup } from '../../database/entities/building.entity';
 import { Balance, Commission } from '../../database/entities/finance.entity';
 import { LeaderInvite, TeamLeader } from '../../database/entities/leader.entity';
@@ -497,7 +497,21 @@ export class LeaderAdminService {
       : null;
 
     const level = (dto.level as LeaderLevel | undefined) ?? LeaderLevel.TRAINEE;
-    const now = new Date();
+    /**
+     * 本次任命的业务时刻 —— **取自注入时钟 `now()`，不是裸 `new Date()`**（2026-12-04 修）
+     *
+     * 这个值要喂给**两处** `ab_leader_status_log.changed_at`（转交停职 548 行附近、
+     * 任命/复职 597 行附近）—— 那是佣金判据（`isLeaderActiveAt`）的区间边界，
+     * 而判定侧问的是 `now()`。写入侧走裸 `new Date()` 就与判定**不同源**：
+     * 时钟注入态（e2e 的 `ABOX_SHIFT_MS`）下边界会整体错一段 ⇒ 用例假绿/假红，
+     * 而 `SHIFT_MS=0` 的生产又完全看不出，属于「只在测试里错」的裂口。
+     *
+     * ⚠️ 同一笔事务里**不允许存在第二个时刻**（那正是要修的形态），故 `levelUpdatedAt`
+     *    与 `agreedAt` 也用这个值 —— 它们只做展示、不参与任何判定，
+     *    跟随同一个值只是顺带，生产环境（`SHIFT_MS=0`）与原先逐字等价。
+     * ⚠️ 变量名不叫 `now`：本文件从 `common/utils/time` 引入同名函数，会撞名。
+     */
+    const changedAt = now();
 
     const saved = await this.dataSource.transaction(async (manager) => {
       // 1) 显式转交 → 被点名的那一位停职（保留全部历史档案）
@@ -545,7 +559,7 @@ export class LeaderAdminService {
           leaderId: Number(transferTarget.id),
           fromStatus: transferTarget.status,
           toStatus: LeaderStatus.SUSPENDED,
-          changedAt: now,
+          changedAt,
           reason: `D20 转交：楼#${dto.buildingId} 改由用户#${dto.userId} 接任`,
           operatorAdminId,
         });
@@ -564,9 +578,9 @@ export class LeaderAdminService {
         floor: dto.floor ?? null,
         level,
         commissionRate: appointedRate,
-        levelUpdatedAt: now,
+        levelUpdatedAt: changedAt,
         status: LeaderStatus.ACTIVE,
-        agreedAt: now,
+        agreedAt: changedAt,
         // ⭐ 不能写死：这里是 `agree_version` 的第三个写点。历史上三处各写一份字面量
         //    且互相打架（v1.0 / v1.1），同一位团长的留痕几分钟内走过 v1.0 → v1.1。
         //    统一引用 shared-types 的常量，升版只改一处。
@@ -594,7 +608,7 @@ export class LeaderAdminService {
         leaderId: Number(row.id),
         fromStatus: existing ? existing.status : null,
         toStatus: LeaderStatus.ACTIVE,
-        changedAt: now,
+        changedAt,
         reason: existing
           ? `D20 复职任命（原状态 ${existing.status} → 在职）`
           : 'D20 新任命建档（提交即生效）',
@@ -805,8 +819,14 @@ export class LeaderAdminService {
       if (leader.status === LeaderStatus.SUSPENDED) {
         throw new BizException(ErrorCode.LEADER_STATUS_ILLEGAL, '该团长已处于停职状态');
       }
-      /** 停职生效的业务时刻 —— 状态写、`ab_user` 解绑、状态留痕**共用同一个值** */
-      const at = new Date();
+      /**
+       * 停职生效的业务时刻 —— 状态写、`ab_user` 解绑、状态留痕**共用同一个值**
+       *
+       * ⚠️ 取注入时钟 `now()`（2026-12-04）：这一列是佣金判据 `isLeaderActiveAt` 的
+       * 区间边界，判定侧用 `now()`。写入用裸 `new Date()` 在时钟注入态下会与判定错一段
+       * （e2e 假绿/假红，生产 `SHIFT_MS=0` 看不出来）。
+       */
+      const at = now();
       await this.dataSource.transaction(async (manager) => {
         /**
          * ⚠️ 条件写（`id + status=变更前状态`）+ `affected` 守卫，理由同 D20 转交：
@@ -861,8 +881,11 @@ export class LeaderAdminService {
        *    判据随后会把这位团长一直当成停职（区间边界缺失 ⇒ 少发，且事后查不出来）。
        * ⚠️ 这里不需要 `affected` 守卫：`save()` 是真写（不是条件 `UPDATE`），
        *    且上面 `if (leader.status === ACTIVE) throw` 已判死「没变化」的情形。
+       *
+       * ⚠️ 业务时刻取注入时钟 `now()`（2026-12-04）：复职也是一条**区间边界**
+       *    （`isLeaderActiveAt` 据此判「此刻起在不在职」），写入侧必须与判定侧同源。
        */
-      const at = new Date();
+      const at = now();
       await this.dataSource.transaction(async (manager) => {
         leader.status = LeaderStatus.ACTIVE;
         await manager.getRepository(TeamLeader).save(leader);

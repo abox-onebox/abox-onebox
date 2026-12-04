@@ -896,8 +896,30 @@ export class OrderService {
   /**
    * 「这单的代退 / 咨询该找哪位团长」——详情与截单取消共用（同一单两处必须同一个人）
    *
-   * 判据本身在 `pickContactLeader`（纯函数 + 单测），本处只负责取候选行：
+   * 判据本身在 `pickContactLeader`（纯函数 + 单测），本处只负责**按什么顺序取谁**：
    * 有楼就取本楼全部团长（少而稳），无楼（历史脏数据）才退化成按单取那一条。
+   *
+   * ## ⭐ 三步顺序：归属 → 本人 → 本楼回落（2026-12-04 补第二步）
+   *
+   * 缺了第二步会怎样（用户能看见的错）：自购单的 `team_leader_id` **恒 NULL**
+   * （自购不计佣、也不写归属），于是直接回落 `pickContactLeader` ⇒ 取本楼 **id 最小**的
+   * 在职团长。团长自己下单时，如果他不是本楼 id 最小的那一位，订单详情就会显示
+   * 「联系团长：**别人的**手机号」，`cancel()` 的 40004「请联系团长协助」也把他引向别人。
+   * 权限本身没有错（代退已带 `teamLeaderId == null` 条件），错的是**展示与引导**。
+   *
+   * ## ⚠️ 顺序不能反：「本人」不能排在「归属」前面
+   *
+   * **团长可以参别人的团**（他自己的 `ab_user.team_leader_id` 指向另一位团长），
+   * 这时他是**买方**，单上带着归属团长的 `team_leader_id` —— 联系人必须是归属团长。
+   * 若把「本人」优先，这一类订单的联系人会变成买家自己（一位团长），
+   * 而真正该被联系的那位团长在屏幕上消失。故：
+   *   ① 归属有值 + 在职 + 服务本楼 ⇒ 用它（**本批不变**）
+   *   ② 否则按下单人反查本人团长档案（`uk_team_leader_user` 唯一 ⇒ 至多一条），
+   *      在职 + 服务本楼 ⇒ 用本人（自购单走这条）
+   *   ③ 否则回落 `pickContactLeader`（本楼 id 最小的在职团长，同批前口径）
+   *
+   * ⚠️ 返回值形状不变：`detail()` 用它出 `leaderName` / `leaderPhone`，
+   *    `cancel()` 用它出 40004 的 `leaderContact`。改成别的形状会同时弄坏这两处。
    */
   private async resolveContactLeader(order: Order): Promise<TeamLeader | null> {
     const rows = order.buildingId
@@ -905,7 +927,33 @@ export class OrderService {
       : order.teamLeaderId
         ? await this.leaderRepo.find({ where: { id: Number(order.teamLeaderId) } })
         : [];
-    return pickContactLeader(rows, order.teamLeaderId, order.buildingId);
+
+    // ① 归属优先：把候选收窄到「就是 order.team_leader_id 那一位」再交给判据，
+    //    这样拿到的 `attributed` 一定是**真的归属**，而不是 pickContactLeader 的回落结果
+    //    （两者形状相同、含义不同 —— 混用就会让 ② 永不生效）。
+    const attributed = order.teamLeaderId
+      ? pickContactLeader(
+          rows.filter((r) => Number(r.id) === Number(order.teamLeaderId)),
+          null,
+          order.buildingId,
+        )
+      : null;
+    if (attributed) return attributed;
+
+    // ② 本人：`uk_team_leader_user` 唯一 ⇒ 至多一条，用 findOne 不必 findAll
+    if (order.userId) {
+      const self = await this.leaderRepo.findOne({ where: { userId: Number(order.userId) } });
+      if (
+        self &&
+        isLeaderActive(self.status) &&
+        leaderServesBuilding(self.buildingId, order.buildingId)
+      ) {
+        return self;
+      }
+    }
+
+    // ③ 回落：本楼在职团长（同一单每次给同一个人）
+    return pickContactLeader(rows, null, order.buildingId);
   }
 
   // ==========================================================================
