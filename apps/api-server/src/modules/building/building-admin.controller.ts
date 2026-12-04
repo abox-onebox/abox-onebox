@@ -129,7 +129,8 @@ export class BuildingAdminController {
   @ApiOperation({
     summary: 'D13 附属 · 办公楼详情（档案 + 楼群 + 团长 + 集散映射 + 近期套餐）',
     description:
-      '团长为**只读**：改团长走 D20/D21（楼栋编辑不提供 leaderId，避免绕过 20012 撞车闸门）。',
+      '团长为**只读**：改团长走 D20/D21（楼栋编辑不提供 leaderId —— 否则会开出第二条改团长的路径，' +
+      '只改楼上的引用、不动 `ab_team_leader.building_id`，两处立刻不一致）。',
   })
   detail(@Param() p: BuildingIdParamDto) {
     return this.buildingQuery.buildingDetail(p.id);
@@ -166,7 +167,7 @@ export class BuildingAdminController {
       '部分更新，只改传了的字段；`buildingGroupId: null` = **移出楼群**。' +
       '空变更 → 10001（不写库、不写日志）。' +
       '⚠️ **刻意不收 `leaderId`**（《接口规范》原文写「含 leaderId 关联」，本批次按 M3-5 单入口纪律修订）：' +
-      '改团长只有 D20/D21 一个入口，且带撞车闸门 —— 传 `leaderId` 会被 `forbidNonWhitelisted` 拒（10001）。',
+      '改团长只有 D20/D21 一个入口 —— 传 `leaderId` 会被 `forbidNonWhitelisted` 拒（10001）。',
   })
   update(@Param() p: BuildingIdParamDto, @Body() dto: UpdateBuildingDto) {
     return this.buildingAdmin.updateBuilding(p.id, dto);

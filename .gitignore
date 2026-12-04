@@ -80,7 +80,10 @@ _tmp_*
 _tmp/
 _verify*.log
 _*_report.log
-_commitmsg.txt
+#    ⚠️ 提交信息草稿是 `_commitmsg*.txt` 的**多个变体**（_commitmsg_leader.txt /
+#       _commitmsg_inviter.txt …）：只挡 `_commitmsg.txt` 一个名字，`git add -A` 就会
+#       把 4 份草稿一起提交（实测差点发生）。
+_commitmsg*.txt
 
 # 编辑器 / 系统
 .DS_Store

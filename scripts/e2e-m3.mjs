@@ -27,7 +27,8 @@
  *   · D5 `POST /admin/meal/assignments/copy` —— 不覆盖（skipped）；一律 pending；已截单跳过
  *   · D6 `/admin/meal/templates`           —— usedCount = 未取消分配数
  *   · D7 `POST /admin/meal/templates`      —— 成本 = 供价求和；supplierId 由菜品反查；重复菜 10001
- *   · D7 `一饭四菜`（M5-15 收紧）            —— 必须恰好覆盖档位 1/2/3/4 各一道；含 slot 5（主食）→ 10001；
+ *   · D7 `三菜 + 主食`（2026-11-26 口径）     —— 必须恰好覆盖档位 1/2/3 各一道，且**必含** slot 5（主食）；
+ *                                            多出 slot 4（附品）或缺 slot 5 → 10001；
  *                                            校验优先级：重复菜 → 菜品不存在/下架 → 构成
  *   · D7b `PUT /admin/meal/templates/:id`（M5-15 新增）—— 未排期可改全部；已排期改构成/售价 → 30019
  *                                            （回带 usedCount / assignmentDates）；名称与 status 不受限
@@ -65,9 +66,13 @@
  *                                              **C3 申请即生效 → pendingAuditCount 恒为 0**，且**不返回微信号**）/
  *                                              `filter-options`（路由顺序）/ 详情（裂变链上下行 + 佣金 + 双键日志）
  *   · D20 `POST /admin/leaders`            —— 任命默认**见习 8%** · 非注册用户 20011 · 撞号 20004 ·
- *                                              目标楼被占 20012（附 occupiedBy）· 显式确认后转交
- *                                              （现任**停职而非删除**，历史佣金/推荐关系不抹）
- *   · D21 `PUT  /admin/leaders/:id`        —— 改等级**同步写费率**（等级是标签、费率才是钱）· 换楼撞车 20012 ·
+ *                                              **默认＝新增（2026-12-03 起）**：同楼可多位团长，
+ *                                              不传 `transferFromLeaderId` 时**不触碰任何现役团长**
+ *                                              （不写状态、不写留痕）· 传了则校验「存在 ∧ 在本楼 ∧ ACTIVE」，
+ *                                              不合格报 **20013**（`20012` 已停止抛出）·
+ *                                              点名转交：现任**停职而非删除**，历史佣金/推荐关系不抹
+ *   · D21 `PUT  /admin/leaders/:id`        —— 改等级**同步写费率**（等级是标签、费率才是钱）·
+ *                                              **换楼不再看目标楼有没有人**（多团长合法，同样不再抛 20012）·
  *                                              空变更 10001 · **刻意不吃 status**（停用只有 D22 一个入口）
  *   · D22 `POST /admin/leaders/:id/audit`  —— 例外停用（**同时清 `ab_user.team_leader_id`**）/
  *                                              恢复在职（**不重置等级**）/ 协议补签 / 备注 · 目标态重复操作 20013
@@ -86,7 +91,8 @@
  *                                             出参 `warnings` 逐条说明「还差什么才能开团」
  *   · D15 `PUT  /admin/buildings/:id`      —— 部分更新 · `buildingGroupId: null` = **移出楼群** ·
  *                                             空变更 10001 · **刻意不收 `leaderId`**（→ 10001）：
- *                                             改团长只有 D20/D21 一个入口，避免绕过 20012 撞车闸门
+ *                                             改团长只有 D20/D21 一个入口（否则任命的转交留痕、
+ *                                             换楼时的 `ab_user.building_id` 同步都会被绕开）
  *   · D16 `GET  /admin/building-groups`    —— 楼群列表（成员楼 / 主备集散 / 覆盖状态 / 当日次日套餐）
  *   · D17 `POST /admin/building-groups`    —— 新建（重名 60004 · 成员含不存在楼 60001）
  *   · D18 `PUT  /admin/building-groups/:id`—— **成员楼整体替换**（传 `[]` 即清空）·
@@ -140,8 +146,12 @@
  *    等价证据，避免每天 00:00–14:00 出现一条与被测行为无关的假红。
  *    ⚠️ §15/§16 窗口外的失败**是刻意保留的信号**（提示「本次运行未覆盖这两组」），
  *    与 D4 的假红性质不同，不要一并改掉。
- * ⚠️ **一个用户同一出餐日只能下一单**（U6 → 30004）：§15 用 1001/1002/1005，
- *    §16 用 1003/1004/1040，改夹具时别撞车。
+ * ⚠️ **种子用户不再被 §16 占用**（2026-12-04）：§15 仍用 1001/1002/1006，
+ *    §16 改用**自己现造**的 `dev:qa-m3-r{1,2,3}`（登录即注册 + 挂 1 号楼 + 绑本楼在职
+ *    团长）—— 因为「拿种子用户当某位团长的团员」在「团长只服务本楼」口径下不成立
+ *    （详见 §16 的注释）。改夹具时别撞车。
+ * ⚠️ 上一版这里写的「一个用户同一出餐日只能下一单（U6 → 30004）」已经过期：
+ *    该判定 2026-10-03 就从 `order.service.ts` 移除了（一人一日可多单）。
  *
  * 用法：node scripts/e2e-m3.mjs
  * 端口：默认 3103（`E2E_PORT` 可覆盖）。gate.mjs 的 `verify` 串跑时三脚本各占一端口。
@@ -1622,9 +1632,22 @@ async function main() {
   const tpls = await call('GET', '/admin/meal/templates?page=1&pageSize=50', { token: adminToken });
   const tpl1 = (tpls.body?.data?.list ?? []).find((t) => t.id === 1);
   assert(tpls.body?.code === 0 && !!tpl1, 'D6 模板库可查询', `total=${tpls.body?.data?.total}`);
+  /**
+   * ⚠️ 这条断言检的是**旧数据兼容性**，不是新模型的形状 —— 故意保留原样。
+   *
+   * 种子模板 1（红烧肉套餐）的明细是 2026-11-26 之前的**旧四档** `[1,2,3,4]`
+   * （主荤/半荤/素菜/汤，无主食），所以它确实是 4 项、每项都有档位文案。
+   * 「一饭四菜」这个词描述的**就是这份数据**（旧口径），因此**不改名**：
+   * 改成「三菜 + 主食」反而会是假话（这份数据里没有主食）。
+   *
+   * 它守的是：读路径对**存量**旧构成仍能正常出明细 + 档位文案（后台模板库要能
+   * 把历史模板列出来，哪怕它不符合新口径）。新口径的构造校验由 D7 那串用例守。
+   * ⛔ 若将来有人把种子模板 1 改成「三菜 + 主食」，`itemCount` 会变 5、本行立刻红 ——
+   *    那时该改的是这条断言与其注释，而不是反过来把种子改回去。
+   */
   assert(
     tpl1?.itemCount === 4 && (tpl1?.items ?? []).length === 4 && !!tpl1?.items?.[0]?.slotLabel,
-    'D6 模板带菜品明细与档位文案（一饭四菜）',
+    'D6 模板带菜品明细与档位文案（一饭四菜 · 种子模板 1 是旧四档，此处验的是旧数据可读）',
     `itemCount=${tpl1?.itemCount} items=${JSON.stringify(tpl1?.items?.map((i) => i.slotLabel))}`,
   );
   assert(
@@ -1644,8 +1667,11 @@ async function main() {
   );
 
   // ---------------------------------------------------------- D7 存为模板
-  // ⚠️ M5-15：「一饭四菜」由**建议**变成**强制**（此前接口没有下界，2 项也能存）。
-  //    故本用例的入参从「2 项」改为「四个档位各一道」（红烧肉/半荤/时蔬/汤）。
+  // ⚠️ 2026-11-26 起构成是「**三菜 + 主食**」（不是旧口径的「一饭四菜」）：
+  //    必选档位 `REQUIRED_SLOTS=[1,2,3]`（主件/辅品/素品）各一道，
+  //    外加**必填**的 slot 5（随附 = 主食，饭类缺它首页主食行整行不渲染）。
+  //    slot 4（附品）已从必选里拿掉，**不再是被允许的档位**（见 `meal-template.ts` 的 `extra`）。
+  //    故本用例入参 = 红烧肉 / 卤蛋 / 清炒时蔬 / 米饭（种子 item 13，`category='staple'`）。
   const newTpl = await call('POST', '/admin/meal/templates', {
     token: adminToken,
     body: {
@@ -1655,23 +1681,23 @@ async function main() {
         { itemId: 1, slot: 1 },
         { itemId: 6, slot: 2 },
         { itemId: 4, slot: 3 },
-        { itemId: 7, slot: 4 },
+        { itemId: 13, slot: 5 },
       ],
     },
   });
   assert(
     newTpl.body?.code === 0 && !!newTpl.body?.data?.id,
-    'D7 存为模板成功（一饭四菜）',
+    'D7 存为模板成功（三菜 + 主食）',
     `id=${newTpl.body?.data?.id} code=${newTpl.body?.code} msg=${newTpl.body?.message}`,
   );
   assert(
-    newTpl.body?.data?.costPriceFen === 1400,
-    'D7 成本 = 各菜品**供价求和**（红烧肉 7.50 + 半荤 1.50 + 清炒时蔬 3.00 + 汤 2.00 = 14.00）',
+    newTpl.body?.data?.costPriceFen === 1300,
+    'D7 成本 = 各菜品**供价求和**（红烧肉 7.50 + 卤蛋 1.50 + 清炒时蔬 3.00 + 米饭 1.00 = 13.00）',
     `costPriceFen=${newTpl.body?.data?.costPriceFen}`,
   );
   assert(
     JSON.stringify((newTpl.body?.data?.items ?? []).map((i) => i.supplierId)) ===
-      JSON.stringify([1, 3, 2, 4]),
+      JSON.stringify([1, 3, 2, 10]),
     'D7 supplierId 由菜品**反查**（不由前端提交），且档位顺序与入参一致',
     `suppliers=${JSON.stringify(newTpl.body?.data?.items?.map((i) => i.supplierId))}`,
   );
@@ -1681,17 +1707,19 @@ async function main() {
     `priceFen=${newTpl.body?.data?.priceFen}`,
   );
 
-  // ---- 一饭四菜：缺档位 / 多出主食档 都要被拦 ----
+  // ---- 三菜 + 主食：缺档位 / 多出附品档 / 缺主食 都要被拦 ----
   const missingSlot = await call('POST', '/admin/meal/templates', {
     token: adminToken,
     body: { name: `E2E 缺档 ${stamp}`, items: [{ itemId: 1, slot: 1 }] },
   });
   assert(
-    missingSlot.body?.code === 10001 && /一饭四菜|缺少档位/.test(String(missingSlot.body?.message)),
-    'D7 「一饭四菜」强制：只给 1 道 → 10001 且说明缺哪个档位',
+    missingSlot.body?.code === 10001 && /三菜|缺少档位/.test(String(missingSlot.body?.message)),
+    'D7 三菜 + 主食强制：只给 1 道 → 10001 且说明缺哪个档位',
     `code=${missingSlot.body?.code} msg=${missingSlot.body?.message}`,
   );
 
+  // ① 多出**附品**档（slot 4）：2026-11-26 起必选由 [1,2,3,4] 收为 [1,2,3]，
+  //    slot 4 不再是合法档位 —— 传了要被「多了不允许的档位 附品」拦掉。
   const extraSlot = await call('POST', '/admin/meal/templates', {
     token: adminToken,
     body: {
@@ -1700,15 +1728,35 @@ async function main() {
         { itemId: 1, slot: 1 },
         { itemId: 6, slot: 2 },
         { itemId: 4, slot: 3 },
-        { itemId: 7, slot: 4 },
-        { itemId: 5, slot: 5 },
+        { itemId: 13, slot: 5 },
+        { itemId: 5, slot: 4 },
       ],
     },
   });
   assert(
-    extraSlot.body?.code === 10001 && /主食/.test(String(extraSlot.body?.message)),
-    'D7 「一饭四菜」强制：把米饭也建成一道菜 → 10001（主食由集散中心统一供，不建菜品项）',
+    extraSlot.body?.code === 10001 && /附品/.test(String(extraSlot.body?.message)),
+    'D7 三菜 + 主食强制：多出附品档（slot 4 已废止）→ 10001，文案点名「附品」',
     `code=${extraSlot.body?.code} msg=${extraSlot.body?.message}`,
+  );
+
+  // ② 缺**主食**档（slot 5）：饭类必填随附档 —— 三菜齐了但没挂米饭，「一饭」不成立。
+  //    ⚠️ 这条与上面那条是**两个方向**：旧口径把 slot 5 当「禁止」，新口径把它当「必填」，
+  //    只留一条断言就会漏掉「必填」这一半。
+  const missingStaple = await call('POST', '/admin/meal/templates', {
+    token: adminToken,
+    body: {
+      name: `E2E 缺主食 ${stamp}`,
+      items: [
+        { itemId: 1, slot: 1 },
+        { itemId: 6, slot: 2 },
+        { itemId: 4, slot: 3 },
+      ],
+    },
+  });
+  assert(
+    missingStaple.body?.code === 10001 && /主食/.test(String(missingStaple.body?.message)),
+    'D7 三菜 + 主食强制：三菜齐但缺随附档（没挂米饭）→ 10001，文案点名「主食」',
+    `code=${missingStaple.body?.code} msg=${missingStaple.body?.message}`,
   );
 
   const dupDish = await call('POST', '/admin/meal/templates', {
@@ -1744,14 +1792,38 @@ async function main() {
     `message=${JSON.stringify(offShelfDish.body?.message)}`,
   );
 
+  /**
+   * ⚠️ 另存的**源模板**必须是「合法构成」（三菜 + 主食）—— 因为 `resolvePlanAndDishes`
+   *    对 `sourceSetMealId` 这一支走的是**同一份**构成校验（新建 / 编辑 / 另存三处同源，
+   *    见该方法的注释：「两个调用点必须走同一份实现」）。
+   *
+   * ## 拿种子模板当源会 10001，根因是一个**独立的种子数据缺陷**
+   *
+   * 种子模板 1–7 的明细**全是旧四档** `slots=[1,2,3,4]`（主荤/半荤/素菜/**汤**），
+   * #4（清真牛肉）连 slot2 都没有、只有 `[1,3,4]` —— 而**一件 `staple` 都没有**。
+   * 而 2026-11-26 起 slot5 是**饭类必填**（`SET_MEAL_COMPOSITION.requiredSlots=[1,2,3]`
+   * + `stapleRequiredFor=['meal']`，真源 `packages/shared-utils/src/biz.ts`）：
+   *   · slot4 已**不在允许档位内** ⇒ 判「多了不允许的档位」；
+   *   · 缺 slot5 ⇒ 判「缺少随附档位（随附）」。
+   * `resolvePlanAndDishes` 对 `sourceSetMealId` 走同一份校验 ⇒ **没有任何种子模板能当
+   * 合法源**（1–7 全不合法；8/9 是 `fmcg` 不走这条）。故本用例改拿刚建好的 `newTpl`
+   * （红烧肉/卤蛋/清炒时蔬/米饭 = 三菜 + 主食）当源。
+   *
+   * ⛔ **这不是「夹具偷懒」**：根因在种子，而**修种子模板属独立一批**。本批不动它 ——
+   *    `e2e-m3` 有 14+ 处读 `ab_set_meal`，其中若干条**直接读明细并写死旧四档的条数/菜号**
+   *    （典型：D6「模板带菜品明细」断言 `itemCount === 4`、D49 的 `m1 = 1,6,4,7` 注释、
+   *    以及按 `set_meal_id` 取 `item_id` 的份数推导），贸然给模板 1 补一条 slot5
+   *    会造出新的红 —— 那些是**另一批**要一起改的断言，不该混进本次改动。
+   *    换句话说：种子缺陷照实留在种子里、由本注释指认，比「顺手补一格让本段变绿」诚实。
+   */
   const cloneTpl = await call('POST', '/admin/meal/templates', {
     token: adminToken,
-    body: { name: `E2E 另存 ${stamp}`, sourceSetMealId: 1 },
+    body: { name: `E2E 另存 ${stamp}`, sourceSetMealId: newTpl.body?.data?.id },
   });
   assert(
     cloneTpl.body?.code === 0 && cloneTpl.body?.data?.itemCount === 4,
     'D7 用 sourceSetMealId 另存（复制其菜品明细）',
-    `itemCount=${cloneTpl.body?.data?.itemCount}`,
+    `itemCount=${cloneTpl.body?.data?.itemCount} code=${cloneTpl.body?.code} msg=${cloneTpl.body?.message}`,
   );
 
   // ---------------------------------------------------------- D7b 编辑模板（M5-15 新增）
@@ -1767,7 +1839,7 @@ async function main() {
         { itemId: 2, slot: 1 },
         { itemId: 6, slot: 2 },
         { itemId: 4, slot: 3 },
-        { itemId: 7, slot: 4 },
+        { itemId: 13, slot: 5 },
       ],
     },
   });
@@ -1781,10 +1853,10 @@ async function main() {
   );
   assert(
     edited.body?.data?.itemCount === 4 &&
-      edited.body?.data?.costPriceFen === 1500 &&
+      edited.body?.data?.costPriceFen === 1400 &&
       JSON.stringify((edited.body?.data?.items ?? []).map((i) => i.itemId)) ===
-        JSON.stringify([2, 6, 4, 7]),
-    'D7b items 是**整组替换**（不是增量）：4 项、成本按新菜重算（8.50+1.50+3.00+2.00=15.00）',
+        JSON.stringify([2, 6, 4, 13]),
+    'D7b items 是**整组替换**（不是增量）：4 项、成本按新菜重算（东坡肉 8.50 + 卤蛋 1.50 + 清炒时蔬 3.00 + 米饭 1.00 = 14.00）',
     `itemCount=${edited.body?.data?.itemCount} cost=${edited.body?.data?.costPriceFen} items=${JSON.stringify(edited.body?.data?.items?.map((i) => i.itemId))}`,
   );
 
@@ -1946,7 +2018,12 @@ async function main() {
    *    窗口外先给出**一条可读的失败**，而不是让二十条断言连锁红成一片。
    */
   const u2 = await userLogin('dev:1002'); // 王芳 · 楼 4（国贸组）· 归属团长 1
-  const u5 = await userLogin('dev:1005'); // 陈强 · 楼 2（国贸组）· 无默认团长 → 必须凭邀请码
+  // ⚠️ 凭邀请码下单的必须是**团长所辖的团员**，故取楼 1 的团员周敏（种子 user 1006）。
+  //    早先用 dev:1005（陈强 · 楼 2）会撞 2026-11-29 的「团长只服务本楼」：
+  //    `resolveLeader` 的 `leaderCode` 分支在 `leaderServesBuilding` 为假时**明确报错**
+  //    `LEADER_NOT_FOUND(30007)`（「显式点了不服务本楼的团长 ⇒ 不静默改归属」）。
+  //    那条报错是对的，错的是夹具 —— 换了同楼用户，「凭码下单」这条路径才真正被走到。
+  const u6 = await userLogin('dev:1006'); // 周敏 · 楼 1（国贸组）· 归属团长 1
   const winCheck = await call('GET', `/home/daily?mealDate=${dPlus1}`, { token: u2.token });
   const orderWindowOpen = winCheck.body?.data?.canOrder === true;
 
@@ -1959,7 +2036,7 @@ async function main() {
   } else {
     // ---------------------------------------------------------- 夹具：三张订单
     // A 王芳 2 份 · 待支付 → 改单 / 异常 Tab / 导出 / 详情 / 已截单闸门
-    // B 陈强 2 份 · 已支付 →（直写）今日已送达 → L9 计佣 → D11 强制退款 + 反向冲销
+    // B 周敏 2 份 · 已支付 →（直写）今日已送达 → L9 计佣 → D11 强制退款 + 反向冲销
     // C 李明 1 份 · 下单后取消 → 证明「已取消不算异常」
     const K = (s) => `e2e-m3-ord-${stamp}-${s}`;
 
@@ -1976,14 +2053,14 @@ async function main() {
     );
 
     const ordB = await call('POST', '/orders', {
-      token: u5.token,
+      token: u6.token,
       idem: K('b'),
       body: { mealDate: dPlus1, quantity: 2, leaderCode: 'LDR0001' },
     });
     const noB = ordB.body?.data?.orderNo;
     assert(
       ordB.body?.code === 0 && !!noB,
-      'D11 夹具 · 陈强凭邀请码 LDR0001 下单（归属团长 1）',
+      'D11 夹具 · 周敏凭邀请码 LDR0001 下单（归属团长 1）',
       `orderNo=${noB} code=${ordB.body?.code}`,
     );
 
@@ -2788,7 +2865,7 @@ async function main() {
       `message=${JSON.stringify(rfAgain.body?.message)}`,
     );
 
-    const uBOrder = await call('GET', `/orders/${noB}`, { token: u5.token });
+    const uBOrder = await call('GET', `/orders/${noB}`, { token: u6.token });
     assert(
       uBOrder.body?.data?.status === 'refunded' && !!uBOrder.body?.data?.statusText,
       'D11 退款落地后**用户侧立即可见**（订单转 refunded，文案由服务端下发）',
@@ -2885,11 +2962,42 @@ async function main() {
    *   · 驳回 → 订单回到**申请前**的状态（靠 `ab_refund.order_status_before`，不靠猜）
    *
    * ⚠️ 与 §15 同一时段前提：造订单只能走 U6，需在北京时间 14:00–23:00 之间运行。
-   * ⚠️ **一个用户同一出餐日只能下一单**（U6 → 30004），且 U6 的重复判定**只排除
-   *    `cancelled`**。§15 已占用 1002（王芳 · 后被回拨到昨日）/ 1005（陈强 · 已退款），
-   *    故本组另取：张磊 1003（楼5 · 楼群2）/ 赵静 1004（楼6 · 楼群3）/
-   *    李明 1001（楼1 · 楼群1，§15 的 ordC 已取消故可再下单）。
-   *    三者都归属团长 1（李明），由李明代退。
+   *
+   * ## ⛔ 本节此前那句夹具说明是**事实错误**（自 2026-11-29 起就错了）
+   *
+   * 旧注释写：「张磊 1003（楼5）/ 赵静 1004（楼6）/ 李明 1001（楼1），**三者都归属
+   * 团长 1（李明），由李明代退**」，于是直接用 `dev:1001` 的 token 发起代退申请。
+   *
+   * **实测这三张单的 `ab_order.team_leader_id` 全是 NULL** ⇒ `applyByLeader` 的
+   * 「归属 或 自购」判据一条都不成立 ⇒ 三条代退申请**必然被拒**。错的是夹具，不是被测代码：
+   *   · 1003 / 1004 —— 种子里写的那两行 `teamLeaderId: 1` 本身就是**跨楼绑定**。
+   *     `resolveLeader` 的 `own` 分支最后一步是 `leaderServesBuilding(own.buildingId,
+   *     user.buildingId)`：张磊在楼 5、赵静在楼 6、李明在楼 1 ⇒ **跨楼 ⇒ 视为未绑定
+   *     ⇒ 落 NULL**（2026-11-29「团长只服务本楼」的口径 —— 代码是对的，种子那两行是错的）；
+   *   · 1001 李明 —— 他本人就是在职团长 ⇒ 自己不能跟随自己 ⇒ 自购单 ⇒ `team_leader_id`
+   *     同样落 NULL ⇒ 代退仍被拒（**与 R1/R2 那两个跨楼的种子夹具是同一个坑**）。
+   * 也就是说：在「团长只服务本楼 + 一人只能跟一位团长」的口径下，「拿种子用户当某位
+   * 团长的团员」**根本不成立** —— 这不是编号取错了，是那条路子本身不存在。
+   *
+   * ## 现做法：**动态造 3 名楼 1 的团员**（不往种子里加测试账号）
+   *
+   * 种子只保留真实业务角色（1006 周敏 = 「演示数据里该有一个团员」）。测试需要的临时
+   * 用户由测试自己造，形状照 `e2e-m1` 的 U19 段（`dev:qa-cancel-*`）：
+   *   ① `dev:qa-m3-r{1,2,3}` 登录即注册（新用户还没有楼）；
+   *   ② `writeDb` 把楼挂到 1 号（不挂楼的话下单会先在「无楼」那一步失败，测到的就不是退款）；
+   *   ③ `PUT /me/leader` 绑**本楼在职团长**（与真机点「选择团长」同一端点，走
+   *      `resolveLeader` 的**正常归属**分支，而不是绕过它）。
+   *
+   * ⚠️ 团长 id **从库里查**，不写死 `1`（种子团长编号会随夹具演进变化）；代退申请用的
+   *    token 也由该团长的 `user_id` 登录得到 —— 否则「#1 不再服务 1 号楼」时本组会以
+   *    一个看不懂的错误失败。
+   * ⚠️ 下面两条前置断言（团长 id 是整数 / 绑定返回 `code === 0`）**不是装饰**：绑不上
+   *    团长时下单会撞 `30026`，而 `30026` 报出来的样子和「退款审批有问题」完全不同，
+   *    会把人带到错误方向。
+   * ⚠️ R2 的余额（¥20.00）仍由脚本 `writeDb` 预置：本地没有充值接口，而余额抵扣必须
+   *    在下单那一刻**真的发生**，否则「退款拆两路」无从验起。
+   * ⚠️ 旧注释另有一句「一个用户同一出餐日只能下一单（U6 → 30004）」也是过期的：那条
+   *    判定已于 2026-10-03 从 `order.service.ts` 移除（一人一日可多单）。本组不依赖它。
    */
   if (!orderWindowOpen) {
     fail(
@@ -2898,21 +3006,79 @@ async function main() {
     );
   } else {
     const K16 = (s) => `e2e-m3-rf-${stamp}-${s}`;
-    const ldr1 = u.token; // 李明 = 团长 1（代退申请必须由归属团长发起）
-    const u3 = await userLogin('dev:1003'); // 张磊 · 楼 5（楼群 2 · 已开团）
-    const u4 = await userLogin('dev:1004'); // 赵静 · 楼 6（楼群 3 · 已开团）
+
+    // ---------------------------------------------------------- 前置：本楼团长
+    // 团长 id 从库里查（不写死 1）：种子团长编号会随夹具演进变化，
+    // 写死会在「#1 不再服务 1 号楼」时以一个看不懂的错误失败。
+    const bLeaderRow = readDb(
+      'SELECT id, user_id FROM ab_team_leader WHERE building_id = 1 AND status = 1 ORDER BY id LIMIT 1',
+    );
+    const bLeaderId = Number(bLeaderRow?.id);
+    assert(
+      Number.isInteger(bLeaderId) && bLeaderId > 0,
+      '§16 前置①：1 号楼存在在职团长（id 从 `ab_team_leader` 查得、必须是整数，不写死 1）',
+      `leaderId=${bLeaderRow?.id} userId=${bLeaderRow?.user_id}`,
+    );
+
+    // 代退申请必须由**订单归属的那位团长本人**发起（`LeaderGuard` + `isOrderAttributedTo`），
+    // 故 token 从团长的 `user_id` 登录取得 —— 不假定「团长 1 = 李明」。
+    const ldr1 = (await userLogin(`dev:${bLeaderRow?.user_id}`)).token;
+    assert(
+      typeof ldr1 === 'string' && ldr1 !== '',
+      '§16 前置①b：归属团长本人可登录（代退 token 由团长 `user_id` 换来，不硬编码 1001）',
+      `leaderUserId=${bLeaderRow?.user_id} hasToken=${!!ldr1}`,
+    );
+
+    /**
+     * 现造一名「楼 1 团员」：登录即注册 → 挂楼（并给一个可定位的昵称）→ 绑本楼在职团长。
+     *
+     * 返回值与种子用户同形（`{ token, userId, nickname }`），故下文只换 token 的来源，
+     * 断言语义一处不动。
+     * ⚠️ 用户名**固定不带时间戳**：重跑复用同一账号，不会每跑一轮就在库里攒三个用户。
+     * ⚠️ 昵称也在这里落：登录注册的默认昵称恒为「微信用户」，三个现造账号**重名**，
+     *    而 D40 那条「关键词可按昵称命中」必须能唯一定位到 R1 —— 故给夹具预置一个
+     *    可定位的昵称（与余额同一性质：预置**输入**，不碰被测接口负责写的任何字段）。
+     */
+    const mkMember16 = async (label, code) => {
+      const r = await userLogin(code);
+      const nickname = `e2e-m3-团员${label}`;
+      const hung = writeDb('UPDATE ab_user SET building_id = 1, nickname = ? WHERE id = ?', [
+        nickname,
+        r.userId,
+      ]);
+      const bound = await call('PUT', '/me/leader', {
+        token: r.token,
+        body: { leaderId: bLeaderId },
+      });
+      assert(
+        Number.isInteger(Number(r.userId)) && hung === 1,
+        `§16 前置②${label}：现造团员 \`${code}\` 并挂到 1 号楼（不挂楼会先在「无楼」那一步失败，就测不到退款了）`,
+        `userId=${r.userId} 更新行数=${hung}`,
+      );
+      assert(
+        bound.body?.code === 0,
+        `§16 前置③${label}：绑定本楼在职团长 leaderId=${bLeaderId}（\`PUT /me/leader\`，与端上「选择团长」同一端点）`,
+        `code=${bound.body?.code} msg=${bound.body?.message}`,
+      );
+      return { token: r.token, userId: r.userId, nickname };
+    };
+
+    // R1 = D41 审批通过（未计佣 → 无佣金冲销）· R2 = 余额抵扣拆两路 · R3 = 驳回后重申请
+    const r1 = await mkMember16('R1', 'dev:qa-m3-r1');
+    const r2 = await mkMember16('R2', 'dev:qa-m3-r2');
+    const r3 = await mkMember16('R3', 'dev:qa-m3-r3');
 
     // ======================================================== 夹具 1 · R1
-    // 张磊 1 份 · 微信全额 · 用于 D41 审批通过（未计佣 → 无佣金冲销）
+    // R1 1 份 · 微信全额 · 用于 D41 审批通过（未计佣 → 无佣金冲销）
     const oR1 = await call('POST', '/orders', {
-      token: u3.token,
+      token: r1.token,
       idem: K16('r1'),
       body: { mealDate: dPlus1, quantity: 1 },
     });
     const noR1 = oR1.body?.data?.orderNo;
     const paidR1 = await call('POST', '/pay/mock/paid', { body: { orderNo: noR1 } });
     const rowR1 = await waitDb(
-      'SELECT status, total_amount, pay_amount, balance_used FROM ab_order WHERE order_no = ?',
+      'SELECT status, total_amount, pay_amount, balance_used, team_leader_id FROM ab_order WHERE order_no = ?',
       [noR1],
       (r) => r.status === 'paid',
     );
@@ -2921,8 +3087,15 @@ async function main() {
         paidR1.body?.code === 0 &&
         rowR1?.status === 'paid' &&
         Number(rowR1?.pay_amount) === 25.8,
-      '§16 夹具 R1 · 张磊 1 份已支付（微信实付 ¥25.80 · 等异步回调落地）',
+      '§16 夹具 R1 · 现造团员 R1 的 1 份已支付（微信实付 ¥25.80 · 等异步回调落地）',
       `orderNo=${noR1} status=${rowR1?.status} pay=${rowR1?.pay_amount}`,
+    );
+    // 前置的闭环：绑了团长 ⇒ 单子归属他。若不成立，下面第一条代退必然 10003，
+    // 而 10003 的文案说的是「只能对自己团内的订单发起」—— 会把人指去查权限代码。
+    assert(
+      Number(rowR1?.team_leader_id) === bLeaderId,
+      '§16 前置④R1：这张单归属 = 绑定的那位团长（`team_leader_id` 落值，代退才有「自己团内」可言）',
+      `order.team_leader_id=${rowR1?.team_leader_id} 期望=${bLeaderId}`,
     );
 
     const apR1 = await call('POST', `/orders/${noR1}/refund-apply`, {
@@ -2936,7 +3109,7 @@ async function main() {
     assert(
       apR1.body?.code === 0 && rfR1?.status === 'applying' && Number(rfR1?.amount) === 25.8,
       'C6 第一段（回归）：代退申请只登记，退款单金额 = 用户实际付出去的钱',
-      `refundNo=${rfR1?.refund_no} status=${rfR1?.status} amount=${rfR1?.amount}`,
+      `applyCode=${apR1.body?.code} refundNo=${rfR1?.refund_no} status=${rfR1?.status} amount=${rfR1?.amount}`,
     );
     assert(
       rfR1?.order_status_before === 'paid',
@@ -2945,23 +3118,26 @@ async function main() {
     );
 
     // ======================================================== 夹具 2 · R2
-    // 赵静 1 份 · **余额抵扣 ¥5.00** · 用于验证「退款拆两路」
+    // R2 1 份 · **余额抵扣 ¥5.00** · 用于验证「退款拆两路」
     // 余额账户由佣金入账 / 后台充值产生（本地无充值接口），故用 SQL 预置**输入**；
     // 退款接口负责写的字段（余额变动、流水）一律不碰。
-    const cqBal = readDb('SELECT id FROM ab_balance WHERE user_id = 1004');
+    const cqBal = readDb('SELECT id FROM ab_balance WHERE user_id = ?', [r2.userId]);
     if (cqBal) {
-      writeDb(
-        "UPDATE ab_balance SET balance = '20.00', version = version + 1 WHERE user_id = 1004",
-      );
+      writeDb("UPDATE ab_balance SET balance = '20.00', version = version + 1 WHERE user_id = ?", [
+        r2.userId,
+      ]);
     } else {
       writeDb(
-        "INSERT INTO ab_balance (user_id, balance, frozen, total_in, total_out, version, created_at, updated_at) VALUES (1004, '20.00', '0.00', '20.00', '0.00', 1, datetime('now'), datetime('now'))",
+        "INSERT INTO ab_balance (user_id, balance, frozen, total_in, total_out, version, created_at, updated_at) VALUES (?, '20.00', '0.00', '20.00', '0.00', 1, datetime('now'), datetime('now'))",
+        [r2.userId],
       );
     }
-    const balBeforeR2 = readDb('SELECT balance, frozen FROM ab_balance WHERE user_id = 1004');
+    const balBeforeR2 = readDb('SELECT balance, frozen FROM ab_balance WHERE user_id = ?', [
+      r2.userId,
+    ]);
 
     const oR2 = await call('POST', '/orders', {
-      token: u4.token,
+      token: r2.token,
       idem: K16('r2'),
       body: { mealDate: dPlus1, quantity: 1, useBalanceFen: 500 },
     });
@@ -2983,7 +3159,7 @@ async function main() {
         Number(rowR2?.total_amount) === 25.8 &&
         Number(rowR2?.pay_amount) === 20.8 &&
         Number(rowR2?.balance_used) === 5,
-      '§16 夹具 R2 · 赵静用余额抵扣 ¥5.00 下单（总额 ¥25.80 = 微信 ¥20.80 + 余额 ¥5.00）',
+      '§16 夹具 R2 · 用余额抵扣 ¥5.00 下单（总额 ¥25.80 = 微信 ¥20.80 + 余额 ¥5.00）',
       `orderNo=${noR2} status=${rowR2?.status} total=${rowR2?.total_amount} pay=${rowR2?.pay_amount} balance=${rowR2?.balance_used}`,
     );
 
@@ -2998,16 +3174,17 @@ async function main() {
     assert(
       apR2.body?.code === 0 && Number(rfR2?.amount) === 25.8,
       '退款单金额 = `total_amount − discount_amount`（**不是** pay_amount —— 只退微信那段会让用户少了抵扣）',
-      `amount=${rfR2?.amount}`,
+      `applyCode=${apR2.body?.code} amount=${rfR2?.amount}`,
     );
 
     // ======================================================== 夹具 3 · R3
-    // 李明 1 份 · 用于 D42 驳回 → 回原状态 → 重新申请
-    // （李明在 §15 的 ordC 已取消，U6 的重复判定只排除 cancelled，故可再下单）
+    // R3 1 份 · 用于 D42 驳回 → 回原状态 → 重新申请
+    // ⚠️ 归属由 `PUT /me/leader` 写进 `ab_user.team_leader_id` 定下，故**不再传 `leaderCode`**：
+    //    硬编码邀请码既绑死「#1 还在服务 1 号楼」，也和上面「团长 id 从库里查」自相矛盾。
     const oR3 = await call('POST', '/orders', {
-      token: u.token,
+      token: r3.token,
       idem: K16('r3'),
-      body: { mealDate: dPlus1, quantity: 1, leaderCode: 'LDR0001' },
+      body: { mealDate: dPlus1, quantity: 1 },
     });
     const noR3 = oR3.body?.data?.orderNo;
     const paidR3 = await call('POST', '/pay/mock/paid', { body: { orderNo: noR3 } });
@@ -3030,8 +3207,8 @@ async function main() {
         rowR3Paid?.status === 'paid' &&
         apR3.body?.code === 0 &&
         rfR3?.status === 'applying',
-      '§16 夹具 R3 · 李明已支付订单进入代退申请',
-      `orderNo=${noR3} status=${rowR3Paid?.status} refundNo=${rfR3?.refund_no}`,
+      '§16 夹具 R3 · 现造团员 R3 的已支付订单进入代退申请',
+      `orderNo=${noR3} status=${rowR3Paid?.status} refundNo=${rfR3?.refund_no} applyCode=${apR3.body?.code}`,
     );
 
     // ======================================================== A · D40 列表
@@ -3084,15 +3261,16 @@ async function main() {
       'D40 关键词可按**订单号**命中（运营往往是拿着订单号来查退款的）',
       `total=${kw40.body?.data?.total}`,
     );
+    // 昵称取 R1 自己的（夹具预置的可定位昵称），不写死「张磊」—— R1 已不是种子用户
     const kwNick = await call(
       'GET',
-      `/admin/finance/refunds?tab=all&keyword=${encodeURIComponent('张磊')}&pageSize=50`,
+      `/admin/finance/refunds?tab=all&keyword=${encodeURIComponent(r1.nickname)}&pageSize=50`,
       { token: adminToken },
     );
     assert(
       kwNick.body?.code === 0 && (kwNick.body?.data?.list ?? []).some((r) => r.orderNo === noR1),
       'D40 关键词可按**用户昵称**命中（子查询 ab_user，不靠端上先查用户）',
-      `total=${kwNick.body?.data?.total}`,
+      `keyword=${r1.nickname} total=${kwNick.body?.data?.total}`,
     );
 
     const rawPhones40 = JSON.stringify(pendList).match(/1[3-9]\d{9}/g) ?? [];
@@ -3255,7 +3433,9 @@ async function main() {
       `wx=${ap2?.wxRefundedFen} balance=${ap2?.balanceRefundedFen} 合计=${ap2?.refundedFen}`,
     );
 
-    const balAfterR2 = readDb('SELECT balance, frozen FROM ab_balance WHERE user_id = 1004');
+    const balAfterR2 = readDb('SELECT balance, frozen FROM ab_balance WHERE user_id = ?', [
+      r2.userId,
+    ]);
     assert(
       Number(balAfterR2?.balance) === Number(balBeforeR2?.balance),
       'D41 余额回到下单前（下单冻结 → 支付消费 → 退款退回可用余额，三段闭环）',
@@ -3588,13 +3768,15 @@ async function main() {
     '§17 前置：存在至少 2 栋「在用且无在职团长」的办公楼（D20 任命与 D21 换楼的靶子）',
     `A=${emptyA}(${emptyBuildings[0]?.name}) B=${emptyB}(${emptyBuildings[1]?.name})`,
   );
-  // 另取一栋**已有在职团长**的楼（断言 20012 用；动态取，避免依赖种子团长仍是在职）
-  const occupied = readDb(
-    `SELECT building_id AS bid, id AS lid, real_name AS name FROM ab_team_leader
-      WHERE status = 1 AND deleted_at IS NULL AND building_id NOT IN (?, ?)
-      ORDER BY id LIMIT 1`,
-    [emptyA, emptyB],
-  );
+  /**
+   * ⚠️ 原来这里还取过一栋「已有在职团长」的种子楼，专门给 `20012 BUILDING_LEADER_OCCUPIED`
+   *    那条断言用。**2026-12-03 起 20012 不再抛出**（用户口径：「一栋楼可以有多位团长」），
+   *    于是「已有多位团长的楼」不再是异常场景、而是一个**必须能用**的正常状态 ——
+   *    本组改为**自造**：`x` / `w` 先后被任命到 `emptyA`（纯新增，两位并存），
+   *    需要「换到有人的楼」时把 `w` 从 `emptyA` 挪到 `emptyB`（此时 `y` 已在 `emptyB`）。
+   *    自造而不是借种子，理由与本节开头一致：种子团长在串跑时可能已被 m1/m2 改动，
+   *    拿它当靶子必然「单跑绿、串跑红」。
+   */
 
   // ======================================================== A · D19 名录
   const rosterAll = await call('GET', '/admin/leaders?pageSize=100', { token: lAdmin });
@@ -3842,14 +4024,34 @@ async function main() {
   const lxU = await userLogin(`dev:${tag}_x`);
   const lyU = await userLogin(`dev:${tag}_y`);
   const lzU = await userLogin(`dev:${tag}_z`);
+  /**
+   * ⭐ 第 4 位夹具用户 —— 「**纯新增不占位**」这条不变量必须有一位**还没被任命过**的人来演：
+   *   · `y` 要留给「转交」（他被任命 = 继任者），任命过之后再加就撞 20007；
+   *   · `z` 要留到 H 段的越权断言（`lzStillFree === null`）当「没建档」的对照。
+   * 故「目标楼已有在职团长、不传 `transferFromLeaderId` ⇒ 任命成功」只能用新人。
+   */
+  const lwU = await userLogin(`dev:${tag}_w`);
   assert(
-    !!lxU.userId && !!lyU.userId && !!lzU.userId && lxU.userId !== lyU.userId,
-    '§17 夹具：3 名新注册用户（`dev:` 前缀 → 稳定 openid，反复跑得到同一账号）',
-    `x=${lxU.userId} y=${lyU.userId} z=${lzU.userId}`,
+    !!lxU.userId &&
+      !!lyU.userId &&
+      !!lzU.userId &&
+      !!lwU.userId &&
+      lxU.userId !== lyU.userId &&
+      new Set([lxU.userId, lyU.userId, lzU.userId, lwU.userId]).size === 4,
+    '§17 夹具：4 名新注册用户（`dev:` 前缀 → 稳定 openid，反复跑得到同一账号）',
+    `x=${lxU.userId} y=${lyU.userId} z=${lzU.userId} w=${lwU.userId}`,
   );
   const phoneX = `139${stamp}`;
   const phoneY = `138${stamp}`;
   const phoneZ = `137${stamp}`;
+  const phoneW = `135${stamp}`;
+  /** 某团长的状态留痕行数（`ab_leader_status_log` 是佣金判据的时间轴，多写一行就是假事实） */
+  const statusLogCount = (leaderId) =>
+    Number(
+      readDb('SELECT COUNT(*) AS c FROM ab_leader_status_log WHERE team_leader_id = ?', [
+        leaderId,
+      ])?.c ?? -1,
+    );
 
   const apX = await call('POST', '/admin/leaders', {
     token: lAdmin,
@@ -3882,6 +4084,34 @@ async function main() {
     Number(lxLeaderRow?.building_id) === emptyA && Number(lxUserRow?.building_id) === emptyA,
     'D20 落库**两边同步**：ab_team_leader.building_id 与 ab_user.building_id（后者决定下单归属团长）',
     `leader=${lxLeaderRow?.building_id} user=${lxUserRow?.building_id} target=${emptyA}`,
+  );
+  /**
+   * 基线：`x` 此刻的状态留痕**恰好 1 行**（首次建档 `NULL → 1`）。
+   * 后面两条断言都以它为准 —— 不写死数字，是因为重跑时这一位可能是**复用停职档案复职**
+   * （那时基线是 2 行，`from_status=2`）；写死会让「重跑不重新 seed」直接红。
+   */
+  const lxLogBefore = statusLogCount(lxLeaderId);
+  assert(
+    lxLogBefore >= 1,
+    '§17 前置：新任命团长的状态留痕已落库（`ab_leader_status_log` 是佣金判据的唯一时间轴来源）',
+    `x 的留痕行数=${lxLogBefore}`,
+  );
+  /**
+   * 「别栋楼的在职团长」靶子 —— 用于断言「传别栋楼的 id 不许停人」。
+   * 动态取而不是写死 id：写死 `#2` 在串跑时可能已被 m1/m2 停职。
+   * `emptyA` 按定义就是「无在职团长」的楼，故这里取到的一定是**别栋楼**。
+   */
+  const otherBuildingLeader = readDb(
+    `SELECT id, building_id FROM ab_team_leader
+      WHERE status = 1 AND deleted_at IS NULL AND building_id <> ?
+      ORDER BY id LIMIT 1`,
+    [emptyA],
+  );
+  const otherBuildingLeaderId = Number(otherBuildingLeader?.id ?? 0);
+  assert(
+    otherBuildingLeaderId > 0 && Number(otherBuildingLeader?.building_id) !== emptyA,
+    '§17 前置：存在至少 1 位**别栋楼的在职团长**（D20「传别栋楼 id → 20013 且不停人」的靶子）',
+    `id=${otherBuildingLeaderId} building=${Number(otherBuildingLeader?.building_id)} 本次 target=${emptyA}`,
   );
 
   const apAgain = await call('POST', '/admin/leaders', {
@@ -3953,28 +4183,50 @@ async function main() {
     `message=${JSON.stringify(apClosed.body?.message)}`,
   );
 
-  const apOccupy = await call('POST', '/admin/leaders', {
+  /**
+   * ==========================================================================
+   * ⭐⭐ **D20 语义变更（2026-12-03 · P0-2）：默认 = 新增，不再是「占位转交」**
+   *
+   * 改前的整套用例建立在旧口径「一栋楼只能有一位在职团长」上：任命到有人的楼先期待
+   * `20012 BUILDING_LEADER_OCCUPIED`，再带上 `transferFromLeaderId` 重试。
+   * 该口径已被用户明确废止（「一栋楼多个团长，每人带自己的熟人小团」），
+   * `leader-admin.service.ts::appoint()` 的头注写着新语义，`error-code.ts` 里
+   * `20012` 也标注了「保留号位、**不再抛出**」。
+   *
+   * 故本段**不是把断言删掉**，而是把它们改造成钉住新语义的**更强**不变量：
+   *   ① 目标楼已有在职团长 + **不传** `transferFromLeaderId` ⇒ **任命成功**，
+   *      且原团长 `status` 仍 ACTIVE、`ab_leader_status_log` **不新增行**
+   *      （新增不占位：不许在任何人的状态轴上留痕 —— 那是佣金判据的时间轴）；
+   *   ② 传了 `transferFromLeaderId` 但它不合格（不存在 / 别栋楼 / 已停职）⇒
+   *      `20013 LEADER_STATUS_ILLEGAL`，**且必须断言不是 20012**：
+   *      老端上仍会按 20012 弹「楼被占了，要确认吗」的确认框，
+   *      跑批若又抛回 20012 就是**契约回退**（端上会去停一位管理员根本没点名的人）；
+   *   ③ 传**正确**的 `transferFromLeaderId` ⇒ 成功，且原团长停职**恰好留 1 行痕**。
+   * ==========================================================================
+   */
+  const apAdd = await call('POST', '/admin/leaders', {
     token: lAdmin,
     body: {
-      userId: lyU.userId,
+      userId: lwU.userId,
       buildingId: emptyA,
-      realName: `${tag} · 乙`,
-      phone: phoneY,
-      reason: '试图顶替（e2e）',
+      realName: `${tag} · 丁`,
+      phone: phoneW,
+      reason: '同楼第二位团长（e2e）',
     },
   });
+  const lxAfterAdd = readDb('SELECT status FROM ab_team_leader WHERE id = ?', [lxLeaderId]);
+  const lxLogAfterAdd = statusLogCount(lxLeaderId);
   assert(
-    apOccupy.body?.code === 20012 &&
-      Number(apOccupy.body?.data?.occupiedBy?.leaderId) === lxLeaderId,
-    'D20 目标楼已有在职团长且未确认 → 20012 并回带 occupiedBy（先让端上弹出「现任是谁」）',
-    `code=${apOccupy.body?.code} occupiedBy=${JSON.stringify(apOccupy.body?.data?.occupiedBy)}`,
+    apAdd.body?.code === 0 &&
+      Number(apAdd.body?.data?.leader?.userId) === lwU.userId &&
+      apAdd.body?.data?.transferredFrom === null,
+    '⭐⭐ D20 目标楼**已有在职团长**且未传 `transferFromLeaderId` ⇒ **任命成功**（2026-12-03 起「一栋楼多个团长」是合法模型；改前这里恒 20012，第 2 位团长在后台**根本无法落地**）。`transferredFrom=null` 是结构证据：**没有停职任何人**',
+    `code=${apAdd.body?.code} leader=${apAdd.body?.data?.leader?.userId} transferredFrom=${JSON.stringify(apAdd.body?.data?.transferredFrom)}`,
   );
   assert(
-    typeof apOccupy.body?.message === 'string' &&
-      apOccupy.body.message !== '' &&
-      apOccupy.body.message !== '业务异常',
-    '错误码 20012 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）',
-    `message=${JSON.stringify(apOccupy.body?.message)}`,
+    Number(lxAfterAdd?.status) === 1 && lxLogAfterAdd === lxLogBefore,
+    '⭐⭐ D20 **新增不占位**：纯新增任命后，楼里原有在职团长 `status` 仍为 ACTIVE(1)，`ab_leader_status_log` **一行都没多** —— 多写一行 `1 → 1` 的假留痕会把他的佣金时间轴切错一格（判据是 `isLeaderActiveAt`，见 `common/utils/leader-status-log.ts`）',
+    `原团长 status=${lxAfterAdd?.status} 留痕=${lxLogAfterAdd}（任命前=${lxLogBefore}）`,
   );
 
   const apStale = await call('POST', '/admin/leaders', {
@@ -3985,20 +4237,52 @@ async function main() {
       realName: `${tag} · 乙`,
       phone: phoneY,
       transferFromLeaderId: 999999,
-      reason: '传错现任 id（e2e）',
+      reason: '传不存在的现任 id（e2e）',
     },
   });
   assert(
-    apStale.body?.code === 20012,
-    'D20 转交确认传**旧值 / 错值** → 仍 20012（防「看到的是 A、确认时已变成 B」）',
-    `code=${apStale.body?.code}`,
+    apStale.body?.code === 20013 && apStale.body?.code !== 20012,
+    '⭐⭐ D20 转交确认传**不存在的 id** → `20013`（**且明确不是 20012**）—— 20012 的语义是「这栋楼被占了、得先确认」，而新语义下这栋楼**根本不需要腾位置**；传错 id 与「楼被占」不是同一件事，运维排查入口也不同。老端上若还能收到 20012，就会去停一位管理员根本没说的人',
+    `code=${apStale.body?.code}（期望 20013，禁止 20012）`,
   );
   assert(
     typeof apStale.body?.message === 'string' &&
       apStale.body.message !== '' &&
       apStale.body.message !== '业务异常',
-    '错误码 20012 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）',
+    '错误码 20013 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）',
     `message=${JSON.stringify(apStale.body?.message)}`,
+  );
+
+  const apStaleCross = await call('POST', '/admin/leaders', {
+    token: lAdmin,
+    body: {
+      userId: lyU.userId,
+      buildingId: emptyA,
+      realName: `${tag} · 乙`,
+      phone: phoneY,
+      transferFromLeaderId: otherBuildingLeaderId,
+      reason: '传别栋楼的团长 id（e2e）',
+    },
+  });
+  const otherLeaderAfter = readDb('SELECT status FROM ab_team_leader WHERE id = ?', [
+    otherBuildingLeaderId,
+  ]);
+  assert(
+    apStaleCross.body?.code === 20013 && apStaleCross.body?.code !== 20012,
+    '⭐⭐ D20 转交确认传**别栋楼的在职团长** → `20013`（**不是 20012**）。这条挡的是「一次误填就停掉别栋楼的团长」—— 而他名下的单还在跑',
+    `code=${apStaleCross.body?.code} 别栋楼团长=#${otherBuildingLeaderId}`,
+  );
+  assert(
+    typeof apStaleCross.body?.message === 'string' &&
+      apStaleCross.body.message !== '' &&
+      apStaleCross.body.message !== '业务异常',
+    '错误码 20013 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）',
+    `message=${JSON.stringify(apStaleCross.body?.message)}`,
+  );
+  assert(
+    Number(otherLeaderAfter?.status) === 1,
+    '⭐ D20 转交校验**在事务之前**拒（一笔都不许写）：别栋楼那位团长 `status` 仍是 ACTIVE(1) —— 校验若放在停职之后，「拒绝」也会留下一个真的停职副作用',
+    `status=${otherLeaderAfter?.status}`,
   );
 
   const apTransfer = await call('POST', '/admin/leaders', {
@@ -4016,16 +4300,51 @@ async function main() {
     apTransfer.body?.code === 0 &&
       Number(apTransfer.body?.data?.transferredFrom?.leaderId) === lxLeaderId &&
       Number(apTransfer.body?.data?.leader?.userId) === lyU.userId,
-    'D20 显式确认后转交成功（回带 transferredFrom，写清「从谁手上接的」）',
+    'D20 显式点名转交（传**正确**的 `transferFromLeaderId`）⇒ 成功并回带 `transferredFrom`，写清「从谁手上接的」—— 停职某人**只该是「我明确点名要停他」**，新语义下没有任何「按楼自动挑一个」的分支',
     `code=${apTransfer.body?.code} from=${apTransfer.body?.data?.transferredFrom?.leaderId}`,
   );
   const lxAfter = readDb('SELECT status, total_commission FROM ab_team_leader WHERE id = ?', [
     lxLeaderId,
   ]);
+  const lxLogAfterTransfer = statusLogCount(lxLeaderId);
   assert(
     Number(lxAfter?.status) === 2 && lxAfter?.total_commission !== undefined,
     'D20 转交落库：原团长 status=2（**停职而非删除** —— 历史佣金 / 推荐关系仍在他名下，换人不抹账）',
     `status=${lxAfter?.status} totalCommission=${lxAfter?.total_commission}`,
+  );
+  assert(
+    lxLogAfterTransfer === lxLogBefore + 1,
+    '⭐⭐ D20 转交**恰好新增 1 行**状态留痕（`1 → 2`）—— 不是「至少一行」而是**恰好一行**：`2 → 2` 这类假留痕会让佣金区间边界错一格（判据 `isLeaderActiveAt` 把最后一行的 `to_status` 当成那一刻的状态），而错一格就是多发/少发一笔佣金',
+    `转交前=${lxLogBefore} 转交后=${lxLogAfterTransfer}`,
+  );
+
+  /**
+   * ⭐ 第三种「不合格的 `transferFromLeaderId`」：**已停职**的团长。
+   * 这一步只能放在转交之后（此刻 `x` 刚被停职），且必须用一位**还没被任命过**的人来发起
+   * —— 故用 `z`（他本节只接「应当失败」的调用，不会留下 `ab_team_leader` 行，
+   * 后面 H 段的越权断言 `lzStillFree === null` 仍然成立）。
+   */
+  const apStaleSuspended = await call('POST', '/admin/leaders', {
+    token: lAdmin,
+    body: {
+      userId: lzU.userId,
+      buildingId: emptyA,
+      realName: `${tag} · 丙`,
+      phone: phoneZ,
+      transferFromLeaderId: lxLeaderId,
+      reason: '传已停职的团长 id（e2e）',
+    },
+  });
+  const lzAfterStale = readDb('SELECT id FROM ab_team_leader WHERE user_id = ?', [lzU.userId]);
+  assert(
+    apStaleSuspended.body?.code === 20013 && apStaleSuspended.body?.code !== 20012,
+    '⭐⭐ D20 转交确认传**已停职**的团长 → `20013`（**不是 20012**）—— 已停职的人再停一次会多写一行 `2 → 2` 的假留痕，而留痕正是佣金判据的时间轴',
+    `code=${apStaleSuspended.body?.code} 传的是已停职的 #${lxLeaderId}`,
+  );
+  assert(
+    lzAfterStale === null,
+    '⭐ D20 转交被拒时**不建档**：`z` 名下没有团长档案（校验在事务之前，一笔都不写）',
+    `z 的档案=${lzAfterStale ? `已存在 #${lzAfterStale.id}（异常）` : '无'}`,
   );
 
   const apPhone = await call('POST', '/admin/leaders', {
@@ -4102,25 +4421,41 @@ async function main() {
     `code=${upBuilding.body?.code} building=${upBuilding.body?.data?.leader?.buildingId}`,
   );
 
-  const upOccupied = occupied
-    ? await call('PUT', `/admin/leaders/${lyLeaderId}`, {
-        token: lAdmin,
-        body: { buildingId: Number(occupied.bid), reason: '撞楼（e2e）' },
-      })
-    : { body: { code: 20012, data: { occupiedBy: { leaderId: Number(occupied?.lid) } } } };
+  /**
+   * ⭐⭐ **D21 换楼不再看「目标楼有没有人」（2026-12-03 · P0-2）**
+   *
+   * 改前换楼会 `findOne({ buildingId, status: ACTIVE })`，命中就报 `20012`，理由是
+   * 「一栋楼不能有两个在职团长」。该闸门已被**显式删除**（`leader-admin.service.ts`
+   * 750–764 行注释：「这不是漏了校验，别加回来」）—— 用户口径是一栋楼**可以**多位团长。
+   *
+   * 故这里从「期待 20012」改成钉住**新语义下的成功 + 副作用隔离**：
+   *   · 把 `w` 从 `emptyA` 挪到 `emptyB`（此时 `y` 已在 `emptyB` 在职）⇒ **成功**；
+   *   · **目标楼原有在职团长（`y`）的 `status` 与状态留痕均不受影响** ——
+   *     换楼是「我调进来」，不是「我把他停掉」，不该在别人的状态轴上留痕。
+   *
+   * ⚠️ 靶子用 `w` 而不是 `y` 本人：`y` 是 D21/D22 后续所有断言（含 I 段的
+   *    「详情反映最终状态 = 空楼 B + 金牌」）的主语，动他会把一节断言串成多米诺。
+   */
+  const lwLeaderRow = readDb('SELECT id FROM ab_team_leader WHERE user_id = ?', [lwU.userId]);
+  const lwLeaderId = Number(lwLeaderRow?.id ?? 0);
+  const lyLogBeforeMoveIn = statusLogCount(lyLeaderId);
+  const upOccupied = await call('PUT', `/admin/leaders/${lwLeaderId}`, {
+    token: lAdmin,
+    body: { buildingId: emptyB, reason: '调入已有多位团长的楼（e2e）' },
+  });
+  const lyAfterMoveIn = readDb('SELECT status FROM ab_team_leader WHERE id = ?', [lyLeaderId]);
+  const lyLogAfterMoveIn = statusLogCount(lyLeaderId);
   assert(
-    !!occupied &&
-      upOccupied.body?.code === 20012 &&
-      Number(upOccupied.body?.data?.occupiedBy?.leaderId) === Number(occupied?.lid),
-    'D21 换到已有在职团长的楼 → 20012（与 D20 同一闸门同一错误码，提示改走转交）',
-    `code=${upOccupied.body?.code} target=${occupied?.bid}(${occupied?.name}) occupiedBy=${upOccupied.body?.data?.occupiedBy?.leaderId}`,
+    lwLeaderId > 0 &&
+      upOccupied.body?.code === 0 &&
+      Number(upOccupied.body?.data?.leader?.buildingId) === emptyB,
+    '⭐⭐ D21 换到**已有在职团长**的楼 ⇒ **成功**（2026-12-03 起多团长合法；改前这里恒 20012「楼被占了」，导致楼里有人时任何团长都调不进来、后台无法落地多团长）',
+    `code=${upOccupied.body?.code} w=#${lwLeaderId} → 楼 ${upOccupied.body?.data?.leader?.buildingId}（目标 ${emptyB}，y 已在职）`,
   );
   assert(
-    typeof upOccupied.body?.message === 'string' &&
-      upOccupied.body.message !== '' &&
-      upOccupied.body.message !== '业务异常',
-    '错误码 20012 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）',
-    `message=${JSON.stringify(upOccupied.body?.message)}`,
+    Number(lyAfterMoveIn?.status) === 1 && lyLogAfterMoveIn === lyLogBeforeMoveIn,
+    '⭐⭐ D21 换楼**不触碰**目标楼原有在职团长：`status` 仍 ACTIVE(1)，`ab_leader_status_log` **一行都没多** —— 换楼是「我调进来」，不是「我把他停掉」；在他状态轴上多写一行，佣金判据就会把区间切错',
+    `y status=${lyAfterMoveIn?.status} 留痕=${lyLogAfterMoveIn}（换楼前=${lyLogBeforeMoveIn}）`,
   );
 
   const upNoop = await call('PUT', `/admin/leaders/${lyLeaderId}`, {
@@ -5738,7 +6073,7 @@ async function main() {
     });
     assert(
       bLeaderField.body?.code === 10001,
-      'D15 **刻意不收 leaderId** → 10001（改团长只有 D20/D21 一个入口，避免绕过 20012 撞车闸门）',
+      'D15 **刻意不收 leaderId** → 10001（改团长只有 D20/D21 一个入口：任命的转交要写状态留痕、换楼要同步 `ab_user.building_id`，从办公楼端点改会把这些副作用全绕掉）',
       `code=${bLeaderField.body?.code}`,
     );
     assert(
@@ -8587,14 +8922,42 @@ async function main() {
     );
 
     // ---------------------------------------------------------- D. ⭐ 启用闸门 fail-closed
-    const enableNoId = await call('PUT', `${TPL}/${snap.merchant_cook.id}`, {
+    /**
+     * ⚠️⚠️ **靶子为什么从 `merchant_cook` 换成 `leader_apply`**（2026-11-25 / 2026-12-03 口径）
+     *
+     * 本段验的是「**缺微信订阅消息模板 ID 就不许启用**」这条闸门。
+     * 而 `merchant_cook` 在 `message-template.specs.ts` 里是
+     * `channels: ['wechat_subscribe']` + `wiring: 'pending'`，其 `pendingReason` 明写
+     * 「**这条不是「等模板下来就能开」**」—— 供应商不是本小程序的用户身份、没有 openid，
+     * 订阅消息通道**结构上不可达**。于是 `missingForEnable()` 的第一条
+     * （`wiring === 'pending' && channels.includes('wechat_subscribe')` ⇒ 直接判不可启用）
+     * 会**永久**把它挡死：
+     *   · 「补齐模板 ID 后即可启用」**恒红**（填了 ID 仍被 `wiring=pending` 挡）；
+     *   · 「启用中清空模板 ID → 10001」跟着红（它其实从未启用成功）；
+     *   · 更糟的是「缺模板 ID 时启用 → 10001」变成**假绿** —— 它靠的是 `wiring=pending`
+     *     那条拒绝，根本没验到「缺 ID」这一条。一个结构上不可能启用的场景，
+     *     拿来验「启用闸门」等于验了个空。
+     *
+     * 换成 `wiring: 'live'` 且含 `wechat_subscribe` 渠道的场景：`leader_apply`
+     * （`team-leader.service.ts` 有真实投递点 · 种子 `enabled: 0` / `wechatTemplateId: null`）。
+     * 它在 `missingForEnable()` 里只剩「缺模板 ID」这一条会拦 ⇒ 下面的断言这才**真的**
+     * 在验「缺模板 ID」，而不是在验「没有投递点」。
+     */
+    const gateTpl = snap.leader_apply;
+    assert(
+      !!gateTpl?.id && gateTpl.enabled === 0 && gateTpl.wechatTemplateId === null,
+      '§24 前置：启用闸门的靶子取 `leader_apply`（`wiring=live` + 订阅消息渠道 + 种子未启用/无模板 ID）—— 靶子若换回 `wiring=pending` 的场景（如 `merchant_cook`），本段全部断言退化成**验「没有投递点」**、而不是验「缺模板 ID」',
+      `id=${gateTpl?.id} enabled=${gateTpl?.enabled} tplId=${gateTpl?.wechatTemplateId ?? 'NULL'}`,
+    );
+
+    const enableNoId = await call('PUT', `${TPL}/${gateTpl.id}`, {
       token: adminToken,
       body: { enabled: 1 },
     });
     assert(
       enableNoId.body?.code === 10001,
-      '⭐⭐ **启用闸门 fail-closed**：缺微信模板 ID 时启用 → 10001 —— 放行的后果是页面显示「已启用」而投递必然失败，用户那边永远静默收不到，且**没有任何地方显示异常**',
-      `code=${enableNoId.body?.code}`,
+      '⭐⭐ **启用闸门 fail-closed**：缺微信模板 ID 时启用 → 10001 —— 放行的后果是页面显示「已启用」而投递必然失败，用户那边永远静默收不到，且**没有任何地方显示异常**。⚠️ 这里必须真的在验「缺模板 ID」：靶子是 `wiring=live` 的场景，故 10001 **只可能**来自缺 ID（`wiring=pending` 那条拒绝对它不成立）',
+      `code=${enableNoId.body?.code} scene=leader_apply wiring=live`,
     );
     assert(
       typeof enableNoId.body?.message === 'string' &&
@@ -8604,32 +8967,42 @@ async function main() {
       `message=${JSON.stringify(enableNoId.body?.message)}`,
     );
     assert(
-      JSON.stringify(enableNoId.body?.data ?? {}).includes('微信订阅消息模板 ID'),
-      '⭐ 拒绝理由点名**缺哪个字段**（不是一个笼统的「参数错误」）—— 运营据此直接知道去填什么',
-      `data=${JSON.stringify(enableNoId.body?.data ?? {}).slice(0, 120)}`,
+      JSON.stringify(enableNoId.body?.data ?? {}).includes('微信订阅消息模板 ID') &&
+        !JSON.stringify(enableNoId.body?.data ?? {}).includes('尚无代码投递点'),
+      '⭐ 拒绝理由点名**缺哪个字段**（不是一个笼统的「参数错误」）—— 运营据此直接知道去填什么。⚠️ 同时断言拒绝理由里**没有**「尚无代码投递点」：那说明靶子退回了 `wiring=pending` 的场景，这条 10001 就不再是「缺 ID」的证据',
+      `data=${JSON.stringify(enableNoId.body?.data ?? {}).slice(0, 160)}`,
     );
 
-    const fillIdFirst = await call('PUT', `${TPL}/${snap.merchant_cook.id}`, {
+    const fillIdFirst = await call('PUT', `${TPL}/${gateTpl.id}`, {
       token: adminToken,
-      body: { wechatTemplateId: 'E2E_DEMO_COOK_TPL' },
+      body: { wechatTemplateId: 'E2E_DEMO_LEADER_APPLY_TPL' },
     });
-    const thenEnable = await call('PUT', `${TPL}/${snap.merchant_cook.id}`, {
+    const thenEnable = await call('PUT', `${TPL}/${gateTpl.id}`, {
       token: adminToken,
       body: { enabled: 1 },
     });
     assert(
       fillIdFirst.body?.code === 0 && thenEnable.body?.code === 0,
-      'D60 补齐必要条件后即可启用（**看的是最终状态**，不是「先启用再说」）—— 门禁不该变成死锁',
+      'D60 补齐必要条件后即可启用（**看的是最终状态**，不是「先启用再说」）—— 门禁不该变成死锁：对 `wiring=live` 的场景，填上模板 ID 后就必须能开',
       `fill=${fillIdFirst.body?.code} enable=${thenEnable.body?.code}`,
     );
+    const enabledRow24 = readDb(
+      'SELECT enabled, wechat_template_id FROM ab_message_template WHERE scene = ?',
+      ['leader_apply'],
+    );
+    assert(
+      Number(enabledRow24?.enabled) === 1 && enabledRow24?.wechat_template_id === 'E2E_DEMO_LEADER_APPLY_TPL',
+      'D60 启用**落库**（不是只回一句 code=0 就算）—— `enabled=1` 与模板 ID 都要真的写进去，否则「启用成功」只是出参幻觉',
+      `enabled=${enabledRow24?.enabled} tplId=${enabledRow24?.wechat_template_id}`,
+    );
 
-    const tearDownWhileOn = await call('PUT', `${TPL}/${snap.merchant_cook.id}`, {
+    const tearDownWhileOn = await call('PUT', `${TPL}/${gateTpl.id}`, {
       token: adminToken,
       body: { wechatTemplateId: null },
     });
     assert(
       tearDownWhileOn.body?.code === 10001,
-      '⭐⭐ **不能「先启用、再单独拆掉条件」**：已启用状态下清空模板 ID → 10001 —— 否则可以绕过闸门，得到一个「启用但发不出」的场景',
+      '⭐⭐ **不能「先启用、再单独拆掉条件」**：已启用状态下清空模板 ID → 10001 —— 否则可以绕过闸门，得到一个「启用但发不出」的场景（闸门按**改动后的最终状态**判，不只看本次提交的字段）',
       `code=${tearDownWhileOn.body?.code}`,
     );
     assert(
@@ -8639,17 +9012,17 @@ async function main() {
       '错误码 10001 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）',
       `message=${JSON.stringify(tearDownWhileOn.body?.message)}`,
     );
-    const restoreCook = await call('PUT', `${TPL}/${snap.merchant_cook.id}`, {
+    const restoreApply = await call('PUT', `${TPL}/${gateTpl.id}`, {
       token: adminToken,
       body: { enabled: 0, wechatTemplateId: null },
     });
     assert(
-      restoreCook.body?.code === 0,
+      restoreApply.body?.code === 0,
       'D60 关闭后即可清空模板 ID（顺序反过来就合法）—— 闸门约束的是**最终状态**，不是操作次序',
-      `code=${restoreCook.body?.code}`,
+      `code=${restoreApply.body?.code}`,
     );
 
-    const emptyPatch = await call('PUT', `${TPL}/${snap.merchant_cook.id}`, {
+    const emptyPatch = await call('PUT', `${TPL}/${gateTpl.id}`, {
       token: adminToken,
       body: {},
     });
@@ -11419,6 +11792,34 @@ async function main() {
       const lid29 = Number(
         readDb('SELECT id FROM ab_team_leader WHERE user_id = ?', [uid29])?.id ?? 0,
       );
+      /**
+       * ⭐ **专用买手**（与 §35 的 `buyCode35` 同款手法）—— **这一行不能省**。
+       *
+       * 本节 16 条断言全部依赖「佣金真的产生了」（`ab_commission` 有 6 行、
+       * 份数 7、金额 ¥16.24、余额 ¥16.24、流水 6 条…）。
+       * 而计佣的**第一条闸门**是自购闸门：
+       *   `commission.service.ts::accrueForOrders` ① 在职 + ② 解锁 ——
+       *   ② 判据是 `isSelfPurchase(order.userId, leader.userId)`（`common/utils/leader-scope.ts`），
+       *   即「**下单人 == 计佣团长本人**」。
+       *
+       * 夹具若让 `ab_order.user_id = uid29`（团长自己的用户 id），每张单都会被判成**自购单**，
+       * 而 `ab_team_leader.self_unlocked_at` 为空（本节没有任何「他人成交」）⇒
+       * `selfSkipped += 1; continue` ⇒ **佣金一行都不产生**，本节 16 条断言集体转红
+       * （实测汇总行：`确认 6 单（0 份 / 1 个团长）计佣 ¥0.00`）。
+       *
+       * ⚠️ 别用 `uid29`「省一个用户」：那不是省事，是把本节要验的东西（他人单计佣）
+       *    悄悄换成另一件事（自购单被跳过），变成一组**永远验不到钱**的断言。
+       */
+      const buy29Code = `${PREFIX29}b`;
+      const buy29Openid = `mock_openid_${buy29Code}`;
+      writeDb(
+        'INSERT INTO ab_user (openid, nickname, gender, status, version, created_at, updated_at) VALUES (?, ?, 0, 1, 0, ?, ?)',
+        [buy29Openid, `${PREFIX29}结算买手`, AT29, AT29],
+      );
+      const buy29Uid = Number(
+        readDb('SELECT id FROM ab_user WHERE openid = ?', [buy29Openid])?.id ?? 0,
+      );
+      writeDb('UPDATE ab_user SET building_id = ? WHERE id = ?', [B29, buy29Uid]);
       const l29 = await userLogin(`dev:${L29CODE}`);
 
       const INS_O29 =
@@ -11428,7 +11829,9 @@ async function main() {
         const total = qty * 25.8;
         writeDb(INS_O29, [
           no,
-          uid29,
+          // ⚠️ **买手 uid，不是 `uid29`** —— 写成团长自己的 id 会使每张单被判成自购单，
+          //    未解锁时全被 `selfSkipped` 拦掉、佣金一行不产生（见上面 buy29 那段）。
+          buy29Uid,
           leaderId,
           B29,
           G29,
@@ -11629,13 +12032,20 @@ async function main() {
         readDb('SELECT COUNT(*) AS c FROM ab_commission WHERE team_leader_id = ?', [lid29])?.c ??
           -1,
       );
+      const stillAbn29 = (c29b?.notDelivered?.orderNos ?? []).filter((n) =>
+        String(n).startsWith(PREFIX29),
+      );
       assert(
         conf29b.body?.code === 0 &&
           c29b?.confirmedCount === 0 &&
-          c29b?.notDelivered?.count === 4 &&
+          c29b?.abnormalConfirmed === 0 &&
+          stillAbn29.length === 0 &&
           cmCount29 === 6,
-        '⭐ §29 4.4 **幂等**：重跑 `confirmedCount=0`（已确认的不再动）、异常快照不变（仍是确认前那 4 单）、佣金行**仍为 6 条** —— 逐单条件更新 + `uk_commission_order_type` 双层保险',
-        `confirmed=${c29b?.confirmedCount} 异常=${c29b?.notDelivered?.count} 佣金行=${cmCount29}`,
+        '⭐ §29 4.4 **幂等**：重跑 `confirmedCount=0`（已确认的不再动）、**本节任何单都不再进「履约异常」名单**、佣金行**仍为 6 条**（逐单条件更新 + `uk_commission_order_type` 双层保险）。' +
+          '⚠️ 2026-12-03 口径变更后这里**不能再写「异常快照仍是那 4 单」**：`notDelivered` 取的是 `meal_date=当日 ∧ status ∈ NOT_DELIVERED_STATUSES` 的单，' +
+          '而 `paid`/`cut_off`/`cooked`/`delivering` 那四单在**第一次跑批**时已被同一个判据收口成 `completed`、不再属于异常集合 —— ' +
+          '旧断言建立在「只有 `delivered` 可确认」的旧口径上，已随该口径一起废止（异常快照本身仍在第一次跑批的断言里逐项钉死）',
+        `confirmed=${c29b?.confirmedCount} 异常=${c29b?.notDelivered?.count} 本节仍在异常名单=${stillAbn29.join(',') || '无'} 佣金行=${cmCount29}`,
       );
 
       // -------------------------------------------------------- E. 4.5 佣金入账（第二段）
@@ -11909,6 +12319,9 @@ async function main() {
       writeDb('DELETE FROM ab_order WHERE order_no LIKE ?', [`${PREFIX29}%`]);
       writeDb('DELETE FROM ab_team_leader WHERE user_id = ?', [uid29]);
       writeDb('DELETE FROM ab_user WHERE openid = ?', [L29OPENID]);
+      // ⚠️ 买手也要一起清（与团长同一个道理：`ab_user` 行留着，`§29 前置` 的
+      //    「专用账号」假设就会在第二次重跑时变成「复用上一轮的脏账号」）
+      writeDb('DELETE FROM ab_user WHERE openid = ?', [buy29Openid]);
 
       const left29 = {
         o: Number(
@@ -11925,8 +12338,16 @@ async function main() {
         l: Number(
           readDb('SELECT COUNT(*) AS c FROM ab_team_leader WHERE user_id = ?', [uid29])?.c ?? -1,
         ),
+        /**
+         * ⚠️ 计数口径**必须覆盖两个夹具账号**（团长 `L29OPENID` + 买手 `buy29Openid`）。
+         *    只查团长那个 openid 的话，买手漏删也照样报 0 —— 「还原校验」自己变成假绿，
+         *    而下一次重跑会在 `INSERT ab_user` 上撞唯一键，表现成「偶发红」。
+         */
         u: Number(
-          readDb('SELECT COUNT(*) AS c FROM ab_user WHERE openid = ?', [L29OPENID])?.c ?? -1,
+          readDb('SELECT COUNT(*) AS c FROM ab_user WHERE openid IN (?, ?)', [
+            L29OPENID,
+            buy29Openid,
+          ])?.c ?? -1,
         ),
         r: Number(
           readDb('SELECT COUNT(*) AS c FROM ab_refund WHERE order_no LIKE ?', [`${PREFIX29}%`])
@@ -14358,8 +14779,12 @@ async function main() {
   //   ② **专用团长**（同楼 · 正式 9%）—— §29 同款理由：借既有团长会让
   //      「余额正好 +¥4.64」退化成「至少 +¥4.64」，一条硬断言变成抛硬币；
   //   ③ **楼群按「当日没有会被截单/履约牵连的订单」挑选**（见 `base35` 的 SQL）。
-  //      ⚠️ 隔离日在这里**不可用**：U6 只能给「明日」下单（`isOrderable`），
-  //      故出餐日**只能是 TMR**；隔离只能落在「用户 / 团长 / 楼群」上。
+  //      ⚠️ 隔离日对**上游链路**不可用：U6 只能给「明日」下单（`isOrderable`），
+  //      故 U6→T9 的出餐日**只能是 TMR**；隔离只能落在「用户 / 团长 / 楼群」上。
+  //      ⭐ 但 **4.4 自动确认那一步（T11）必须回到「今天及以前」**（2026-12-03 口径：
+  //      `canLeaderConfirm` 要求 `mealDate <= today`，封「提前拿佣金」），
+  //      故 T11 之前对**本单**做一次「时间锚前移」（`meal_date` → 隔离过去日 `D35X`），
+  //      详见 H 段那段注释 —— 那是**改日期**，不是**推状态**，上游链路一个字没动。
   //
   // ## 本节钉死的八条不变量
   //   ① ⭐ **T7**：出餐确认 →（事务内）该加工场所下 `cut_off` 订单 → `cooked`
@@ -14768,13 +15193,41 @@ async function main() {
         );
 
         // ------------------------------------------------ H. 下游可达性 + 佣金
+        /**
+         * ⚠️⚠️ **夹具「时间锚前移」—— 只改这一张单的 `meal_date`，不是状态推进**
+         *
+         * `canLeaderConfirm`（`order/leader-confirm-gate.ts`）自 **2026-12-03** 起要求
+         * `CONFIRMABLE_FROM_STATUSES.includes(status) && mealDate <= today`
+         * ——「提前拿佣金」的风险靠这一条封住（`autoConfirmByDate` 的方法头同款说明）。
+         * 而 U6 下单**只能给明日**（`isOrderable`）⇒「明日出餐」与「只认今天及以前」
+         * **结构上不能同时成立**：`auto-confirm/run { date: TMR35 }` 恒返回 `confirmed=0`
+         * （实测日志 `自动确认 date=<明日> 确认 0 单`）。
+         *
+         * ⛔ **不要**为了让本节变绿去放宽 `canLeaderConfirm` —— 那是用户口径，
+         *    它封的正是本节要验的那条兜底链的前提。
+         *
+         * 解法：**整条履约链路（U6 下单 / T3 支付 / T4 截单 / T5 配送单生成 / T7 出餐 /
+         * T8 发车 / T9 送达）全部跑在 `TMR35` 的真实日期上**（这条链路的真实性是本节
+         * 的全部意义，一个字都不要动），到这里把**这一张单**的 `meal_date` 前移到一个
+         * **隔离的过去日**，让 4.4 可达。
+         *
+         * ⭐ 为什么用**隔离过去日**而不是 `bjToday()`：
+         *   `autoConfirmByDate(date)` 是按 `meal_date` **全表扫**的。用「今天」会把别的章节
+         *   今天下的单一并扫成 `completed` 并计佣 ⇒「本单被判为异常 / 佣金恰好 ¥4.64」
+         *   这类断言退化成「通常成立」，还会污染 §36–§40 与 §34 的观察面。
+         *   用隔离日（`today − 211`，避开 §18–§32 已占用的
+         *   1/10/60/90/130/190/200/205/208/209/210/212→218/365）则**只扫到本单**。
+         */
+        const D35X = addDaysStr(bjToday(), -211);
+        writeDb('UPDATE ab_order SET meal_date = ? WHERE id = ?', [D35X, oid35]);
+
         const conf35 = await call('POST', `${SCH35}/auto-confirm/run`, {
           token: adminToken,
-          body: { date: TMR35 },
+          body: { date: D35X },
         });
         const c35 = conf35.body?.data?.result;
         const row35done = readDb(
-          'SELECT status, completed_at FROM ab_order WHERE order_no = ?',
+          'SELECT status, completed_at, meal_date FROM ab_order WHERE order_no = ?',
           [no35],
         );
         assert(
@@ -14782,8 +15235,10 @@ async function main() {
             (c35?.confirmedCount ?? 0) >= 1 &&
             row35done?.status === 'completed',
           '⭐⭐ §35 **下游这才可达**（T11 · 4.4）：自动确认兜底把本单 `delivered → completed`。' +
-            '在此之前 `delivered` 零写入点 ⇒ 这条兜底**每天扫到 0 单**，而它看起来像「今天没单」',
-          `code=${conf35.body?.code} confirmed=${c35?.confirmedCount} order=${row35done?.status}`,
+            '在此之前 `delivered` 零写入点 ⇒ 这条兜底**每天扫到 0 单**，而它看起来像「今天没单」。' +
+            '⚠️ 兜底只认 `mealDate <= 今天`（2026-12-03 口径，封「提前拿佣金」）—— 本节前面整条链路跑在明日，' +
+            '故此处把**本单** `meal_date` 前移到隔离过去日（见上方注释），否则这条断言恒红且原因在**判据结构**里、不在代码里',
+          `code=${conf35.body?.code} date=${D35X} confirmed=${c35?.confirmedCount} order=${row35done?.status}`,
         );
         assert(
           !(c35?.notDelivered?.orderNos ?? []).includes(no35),
@@ -14810,7 +15265,10 @@ async function main() {
 
         const settle35 = await call('POST', `${SCH35}/commission-settle/run`, {
           token: adminToken,
-          body: { date: TMR35 },
+          // ⚠️ `settlePending(date)` 是按 `ab_commission.meal_date` 过滤的
+          //    （`commission.service.ts` 的 `if (date) where.mealDate = date`），
+          //    而本单的 `meal_date` 已前移到 `D35X` ⇒ 这里必须跟着改，否则扫不到、`settled=0`。
+          body: { date: D35X },
         });
         const s35 = settle35.body?.data?.result;
         const cm35b = readDb('SELECT status, settled_at FROM ab_commission WHERE order_no = ?', [

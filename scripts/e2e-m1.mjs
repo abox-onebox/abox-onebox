@@ -19,7 +19,7 @@
  * 端口：默认 3101（`E2E_PORT` 可覆盖）—— 与 e2e-m2 分开，避免 `gate.mjs verify`
  *       串跑时两个脚本抢同一个端口（详见 scripts/lib/e2e-server.mjs 顶部说明）。
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import {
   BASE,
@@ -67,6 +67,25 @@ const call = makeCall(BASE);
  *   正确做法是排除 `requestId` / `timestamp` 两个字段（见下方 M5-0 处）。
  */
 const LEAK_MARKER_RE = /password|secret|passwd|127\.0\.0\.1|localhost|3306|6379|sqlite|\.env/i;
+
+/**
+ * 用户端 `paid` 的展示文案 —— **从真源读，不在本脚本写第二份**。
+ *
+ * 起因（2026-12-04）：本脚本曾硬编码 `=== '待出餐'`。2026-12-03 全量改文案时
+ * 真源改成「已预订」，而这里没跟着改 ⇒ 125/126 里唯一那条红，且它红得**毫无信息量**
+ * （看日志只知道「文案不对」，不知道「该改成什么」，也分不清是代码错还是夹具旧）。
+ *
+ * ⚠️ `PAID_VIEW_USER` 必须判非空再比较：正则失配时若直接 `statusText === null`
+ *    会得到一条**永远红**的断言（假红），而若写成 `?.startsWith('')` 之类则会**恒绿**。
+ *    宁可假红不可假绿 ⇒ 失配时先由下面那条独立断言把它点出来。
+ */
+const PAID_VIEW_USER = (() => {
+  const src = readFileSync(
+    new URL('../packages/shared-types/src/enums/order-status.ts', import.meta.url),
+    'utf8',
+  );
+  return /\[OrderStatus\.PAID\]:\s*\{\s*user:\s*'([^']+)'/.exec(src)?.[1] ?? null;
+})();
 
 /**
  * 免鉴权探针出参的**扫描范围**：扣掉 `requestId` / `timestamp` 两个内嵌毫秒时间戳的字段
@@ -633,9 +652,14 @@ async function run() {
     `status=${payResult?.status} statusText=${payResult?.statusText}`,
   );
   assert(
-    payResult?.statusText === '待出餐',
-    '三视角文案（用户端 paid → 待出餐）',
-    `statusText=${payResult?.statusText}`,
+    !!PAID_VIEW_USER,
+    '三视角文案·真源可解析（`ORDER_STATUS_VIEW[PAID].user`，避免本脚本成为第三份文案）',
+    `PAID_VIEW_USER=${PAID_VIEW_USER}`,
+  );
+  assert(
+    payResult?.statusText === PAID_VIEW_USER,
+    `三视角文案（用户端 paid → ${PAID_VIEW_USER}）`,
+    `statusText=${payResult?.statusText} expected=${PAID_VIEW_USER}`,
   );
 
   // ---------- 5. U9 / U10 ----------

@@ -585,10 +585,22 @@ async function main() {
   const TODAY = todayBj();
   const TOMORROW = new Date(Date.parse(`${TODAY}T00:00:00Z`) + 864e5).toISOString().slice(0, 10);
 
-  // ---- 4.0 夹具：李明（种子 chief · 12% · 楼 1）下单 5 份 → 支付 → 直写为「今日已送达」
+  // ---- 4.0 夹具：**团员**周敏（种子 user 1006 · 楼 1 · 归属团长 1 李明）下单 5 份
+  //            → 支付 → 直写为「今日已送达」
+  //
+  // ⚠️ 下单人**必须**是团员，不能是团长李明本人。原因只有一条：
+  //    本段后面 29 条断言（佣金 / 余额 / 提现 / 冻结 / 流水 / 月单 / L20 资金闸门）
+  //    全都建立在「这一单产生了 ¥15.48 佣金」之上，而李明本人下单会被判成**自购单**
+  //    （`common/utils/leader-scope.ts` 的 `isSelfPurchase`：下单人 == 计佣团长）。
+  //    自购单在「未解锁返点」（`ab_team_leader.self_unlocked_at` 为空 —— 本脚本干净
+  //    库里李明还没有过他人成交）时被 `commission.service.ts` 的 ② 拦掉（`selfSkipped`），
+  //    佣金一条不产生 ⇒ 那 29 条会**集体变红**，且红的样子像「佣金算错了」，
+  //    实际是夹具把「团长服务团员」演成了「团长买给自己」。
+  //    种子补 user 1006 正是为了给这类夹具一张**合法样本**。
   const lming = await login('dev:1001');
+  const orderer = await login('dev:1006');
   const created = await call('POST', '/orders', {
-    token: lming.token,
+    token: orderer.token,
     idem: 'e2e-m2-order-0001',
     body: { mealDate: TOMORROW, quantity: 5 },
   });

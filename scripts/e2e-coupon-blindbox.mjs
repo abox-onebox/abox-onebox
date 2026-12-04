@@ -327,17 +327,31 @@ async function run() {
     assert(used9, '全额抵扣·券被核销(status≠unused & order_no=本单)', `used9=${used9}`);
 
     // ---------- ⑧ 退款退券：下单用券 → mock支付 → 团长代退 → 后台审批 → 券还原 ----------
-    // ⚠️ 用独立用户 dev:1003（张磊·楼5，属团长1所辖）下单，避免与主流程 dev:1001 状态互相干扰。
-    //    团长代退端点 `refund-apply` 走 LeaderGuard，须由归属团长(李明 dev:1001)发起。
-    const u3 = await call('POST', '/auth/login', { body: { code: 'dev:1003' } });
-    const user3Token = u3.body?.data?.token;
-    const uid3 = u3.body?.data?.user?.id;
-    assert(u3.body?.code === 0 && !!user3Token && !!uid3, '退款退券·登录(dev:1003)', `uid=${uid3}`);
+    // ⚠️ 下单人**必须是「团长所辖的团员」**，故用 dev:1006（周敏 · 楼 1 · 归属团长 1 李明）。
+    //
+    //    这一段演的是「**团长替团员**退单」，`POST /orders/:no/refund-apply` 的授权判据
+    //    （`refund.service.ts` · `belongsToLeader`）只认两种单：
+    //      ① `isOrderAttributedTo(order.teamLeaderId, leader.id)` —— 归属本团长的单；
+    //      ② 自购单（`order.teamLeaderId == null` 且下单人就是团长本人）。
+    //    早先这里用 dev:1003（张磊）下单是错的：张磊**本人就是团长**（leader#3 · 楼 5），
+    //    所以他的订单按「自购」落库（`team_leader_id = NULL` —— 团长不能跟随自己，这是
+    //    不变量，见 `order.service.ts` 的 `resolveLeader`），而李明既不是它的归属团长、
+    //    也不是它的下单人 ⇒ 两条判据都不成立 ⇒ 代退被拒（403）。
+    //    **判据是对的，别改它**（2026-12-03 的 P1-3：自购单该走用户端自助退款 `POST /refunds`，
+    //    代退只负责「团长替团员退」）。要改的是夹具：换成真团员，订单才会带上 `team_leader_id = 1`。
+    const member = await call('POST', '/auth/login', { body: { code: 'dev:1006' } });
+    const memberToken = member.body?.data?.token;
+    const memberId = member.body?.data?.user?.id;
+    assert(
+      member.body?.code === 0 && !!memberToken && !!memberId,
+      '退款退券·登录(dev:1006 团员)',
+      `uid=${memberId}`,
+    );
 
     const g3 = await call('POST', '/admin/coupon/grant', {
       token: adminToken,
       body: {
-        userId: uid3,
+        userId: memberId,
         faceValueFen: 500,
         thresholdFen: 0,
         validityType: 'days',
@@ -351,7 +365,7 @@ async function run() {
 
     const idem3 = `e2e-refund-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const o3 = await call('POST', '/orders', {
-      token: user3Token,
+      token: memberToken,
       idem: idem3,
       body: { mealDate, quantity: 1, couponCode: code3 },
     });
@@ -375,7 +389,8 @@ async function run() {
       `status=${paidRow3?.status}`,
     );
 
-    // 团长(李明 dev:1001)代退申请
+    // 团长(李明 dev:1001)代退申请 —— 下单人是团员周敏（楼 1），订单 `team_leader_id = 1`
+    // ⇒ `isOrderAttributedTo(1, leader#1)` 成立，代退判据才算被这条用例真正走到。
     const ap3 = await call('POST', `/orders/${no3}/refund-apply`, {
       token: userToken,
       body: { reasonType: 'quality', reason: 'e2e·退款退券' },

@@ -646,6 +646,31 @@ async function main(): Promise<void> {
       rating: '4.60',
       status: 1,
     },
+    /**
+     * ⭐ 2026-12-04 补：**主食（米饭）**
+     *
+     * 种子里原先**一件 `staple` 都没有**，而 2026-11-26 起「三菜 + 主食」是硬构成：
+     * `REQUIRED_SLOTS=[1,2,3]` + 饭类**必填** slot5
+     * （`common/utils/meal-template.ts` 的 `STAPLE_REQUIRED_KINDS`，与共享常量
+     * `SET_MEAL_COMPOSITION.stapleRequiredFor=['meal']` 逐字同源）。
+     *
+     * ⇒ 缺了它，**任何 `meal` 模板都建不出来**：`e2e-m3` 的 D7 段（一饭四菜）只能报
+     *   「缺少随附档位（随附）—— 饭类必须挂一件主食，如米饭」，而那是**种子缺数据**，
+     *   不是模板接口有 bug。同一类缺口还有「种子里没有团员」（见 user 1006）。
+     *
+     * `category: 'staple'` 非空是必要条件：`dishFitsKind('meal', ...)` 要求
+     * `isCookedDish(category)` 为真，主食属现做菜一侧（`main/half/veg/soup/staple`）。
+     * ⚠️ 别把它改成 `null`（那是 `fmcg` 侧的标记），否则 meal 模板一律 `kind_mismatch`。
+     */
+    {
+      id: 13,
+      supplierId: 10,
+      name: '米饭',
+      category: 'staple',
+      costPrice: '1.00',
+      rating: '4.70',
+      status: 1,
+    },
   ]);
 
   // ---------- 6. 办公楼（12 栋） ----------
@@ -823,6 +848,31 @@ async function main(): Promise<void> {
       phone: '18600000005',
       buildingId: 2,
       teamLeaderId: null,
+      status: 1,
+    },
+    /**
+     * ⭐ 2026-12-04 补：**一名普通团员**（楼 1 · 归属团长 1 李明）
+     *
+     * 原先 1001–1005 **全是团长**，种子里一个「只当团员、不当团长」的用户都没有。
+     * 而「团长带小团」才是这个业务的常态，于是所有「需要一张归属团长的订单」的
+     * 验收都造不出合法样本：
+     *   · `e2e-m2` 4.0 只能让团长李明**本人**下单 ⇒ 自购单 ⇒ `isSelfPurchase` 命中
+     *     ⇒ **不计佣**（`2ae89c1` 起）⇒ 后面佣金/余额/提现/冻结/流水/月单 29 条连锁红；
+     *   · `e2e-coupon-blindbox` 的「团长代退」也只能拿团长自购单去试 ⇒ 代退判据
+     *     `isOrderAttributedTo(order.teamLeaderId=null, ...)` 为假 ⇒ 被拒
+     *     （判据本身是对的：代退是「团长替团员退」，自购单该走用户自助退款）；
+     *   · `e2e-m3` 的 D11 只能跨楼借码，撞 `LEADER_NOT_FOUND`。
+     *
+     * 三处同一个缺口 ⇒ 补在种子里一处，而不是每个脚本各造一遍。
+     * `teamLeaderId: 1` 与 `buildingId: 1` 配套（团长只服务本楼，跨楼会被判成未绑定）。
+     */
+    {
+      id: 1006,
+      openid: 'mock_openid_1006',
+      nickname: '周敏',
+      phone: '18600000006',
+      buildingId: 1,
+      teamLeaderId: 1,
       status: 1,
     },
   ]);
