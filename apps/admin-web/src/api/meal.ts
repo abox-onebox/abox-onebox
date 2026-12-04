@@ -124,6 +124,13 @@ export interface SetMealTemplateRow {
   oneLiner: string | null;
   status: number;
   statusText: string;
+  /**
+   * 套餐类型（服务端 `fetchMealTemplates` 每行都带 `kind: r.kind ?? 'meal'`）。
+   *
+   * ⚠️ 它不是展示字段：编辑弹窗要按它筛候选商品（饭类只给现做菜、快消只给预包装单品），
+   *    否则下拉里会出现「品类不符」的商品，提交才被服务端以品类隔离打回。
+   */
+  kind: 'meal' | 'fmcg';
   itemCount: number;
   items: SetMealItemRow[];
   /** 被多少个「未取消的分配」引用 —— 模板库里最有用的一列 */
@@ -139,6 +146,14 @@ export interface SetMealTemplateQuery {
 
 export interface CreateTemplatePayload {
   name: string;
+  /**
+   * 套餐类型 —— **必须传**（除非确实要饭类套餐）。
+   *
+   * ⚠️ 服务端 `createTemplate` 里是 `const kind = dto.kind ?? 'meal'`：
+   *    不传 = 落成饭类套餐。于是「新建快消品套餐」在后台**根本建不出来** ——
+   *    建出来就被 `assertComposition` 当饭类校验（缺 slot5 主食 ⇒ 10001）。
+   */
+  kind?: 'meal' | 'fmcg';
   price?: number;
   oneLiner?: string;
   description?: string;
@@ -163,7 +178,7 @@ export interface UpdateTemplatePayload {
   coverUrl?: string | null;
   /** 1 启用 / 0 停用 */
   status?: number;
-  /** **整组替换**（不是增量）；须满足「一饭四菜」 */
+  /** **整组替换**（不是增量）；饭类须满足「三菜 + 主食」（`[1,2,3,5]`，slot4 已废止） */
   items?: Array<{ itemId: number; slot: number }>;
 }
 
@@ -181,16 +196,23 @@ export interface ItemOption {
 }
 
 export interface ItemOptions {
-  /** 档位选项由服务端给出 —— 端上不维护第二份「1=主荤…」映射 */
+  /**
+   * 档位选项由服务端给出 —— 端上不维护第二份「1=主件…」映射。
+   *
+   * ⚠️ 服务端下发的是 **1–5 全量**（含已废止的 slot4「附品」），
+   *    「界面该显示哪几档」由 `SET_MEAL_SELECTABLE_SLOTS`（`[1,2,3,5]`）决定 ——
+   *    别直接 `v-for` 这个数组（2026-12-04 之前正是这么写的，于是渲染出四个下拉，
+   *    payload 恒为 `[1,2,3,4]`：缺 slot5、多 slot4）。
+   */
   slots: Array<{
     value: number;
     label: string;
-    /** 属于「一饭四菜」的四个菜位（必选） */
+    /** 属于必选三档（主件 / 辅品 / 素品）；随附档为 false */
     required: boolean;
-    /** 主食档 —— **不作为商品项**，界面只做只读说明 */
+    /** 随附档（slot5）—— **是真实商品项**：饭类挂主食（米饭）、快消挂饮品 */
     isStaple: boolean;
   }>;
-  /** 「一饭四菜」构成判据（提示文案与提交前自检共用同一句） */
+  /** 「三菜 + 主食」构成判据（提示文案与提交前自检共用同一句） */
   composition: { requiredSlots: number[]; stapleSlot: number; rule: string };
   list: ItemOption[];
   total: number;

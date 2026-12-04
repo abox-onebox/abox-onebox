@@ -19,6 +19,12 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import {
+  SET_MEAL_COMPOSITION,
+  SET_MEAL_SELECTABLE_SLOTS,
+  SET_MEAL_SLOT_LABEL,
+} from '@abox/shared-utils';
+
 /** 后台下发的生成入参（来自实时菜品库 + 提案原文） */
 export interface MealTemplateGenInput {
   proposalText: string;
@@ -58,20 +64,30 @@ export interface MealTemplateGenResult {
   message?: string;
 }
 
-// 与 @abox/shared-utils SET_MEAL_COMPOSITION 同源（util 侧硬拷贝，避免引 TS 包进纯函数）
-// ⭐ 2026-11-26：必选由 [1,2,3,4] 收为 [1,2,3]；主食档 5 由「禁止」改为「商品项」，
-//    且**饭类必填**（快消品仍可选）—— 与共享常量的 `stapleRequiredFor` 逐字同源。
-const REQUIRED_SLOTS = [1, 2, 3];
+// ---------------------------------------------------------------- 档位口径
+//
+// ⭐ **全部直接引用 `@abox/shared-utils`，本文件不再写第二份。**
+//
+// 2026-12-04 把这四份硬拷贝（`REQUIRED_SLOTS` / `STAPLE_SLOT` / `SLOT_LABEL` /
+// `STAPLE_REQUIRED_KINDS`）与派生集合 `SELECTABLE_SLOTS` 一并换成 import。
+// 原注释写的理由是「util 侧硬拷贝，避免引 TS 包进纯函数」，**这条理由不成立**：
+//   · 本文件顶部本来就 import 了 `node:child_process` 去 spawn CLI —— 它不是纯函数文件；
+//   · 同 app 的 `common/services/biz-config.service.ts` 早已 import 共享包（先例在）。
+// 而硬拷贝的代价是「共享包改了、这里不跟」——**又回到两份各自漂移**，正是本次 bug 的根因
+// （2026-11-26 口径从「四个菜位」改成「三菜 + 主食」时，后台两处各自推导，都推成了 `[1,2,3,4]`）。
+//
+// 用 `readonly number[]` / `readonly string[]` 承接、不直接沿用 `as const` 元组：
+// 元组的 `includes()` 只接受字面量联合（`1 | 2 | 3`），而调用点拿到的是 `number` / `string`
+// ⇒ 直接调会编译不过。这是类型收敛，不是另存一份值。
+//
+// ⭐ 2026-11-26 口径：必选由 `[1,2,3,4]` 收为 `[1,2,3]`；主食档 5 由「禁止」改为「商品项」，
+//    且**饭类必填**（快消品仍可选）—— 全部由共享常量的 `stapleRequiredFor` 决定。
+const REQUIRED_SLOTS: readonly number[] = SET_MEAL_COMPOSITION.requiredSlots;
 /** 必须带主食档的品类：饭类缺主食则「一饭」不成立（首页主食行会整行不渲染） */
-const STAPLE_REQUIRED_KINDS = ['meal'];
-const SLOT_LABEL: Record<number, string> = {
-  1: '主件',
-  2: '辅品',
-  3: '素品',
-  4: '附品',
-  5: '随附',
-};
-const STAPLE_SLOT = 5;
+const STAPLE_REQUIRED_KINDS: readonly string[] = SET_MEAL_COMPOSITION.stapleRequiredFor;
+/** 档位文案（档位轴 · `ab_set_meal_item.slot` 1–5）· 真源在共享包 */
+const SLOT_LABEL: Record<number, string> = SET_MEAL_SLOT_LABEL;
+const STAPLE_SLOT: number = SET_MEAL_COMPOSITION.stapleSlot;
 
 export type TemplateBlockCode =
   | 'bad_shape'
@@ -201,8 +217,10 @@ export function revalidateMealTemplateDraft(
   if (kind === 'meal') {
     const slots = normItems.map((p) => p.slot);
     const missing = REQUIRED_SLOTS.filter((s) => !slots.includes(s));
-    // 允许的档位 = 必选三档 + 主食档（主食作为商品项，见 SET_MEAL_COMPOSITION 注释）
-    const extra = slots.filter((s) => s !== STAPLE_SLOT && !REQUIRED_SLOTS.includes(s));
+    // 允许的档位 = 必选三档 ∪ 随附档 = `SET_MEAL_SELECTABLE_SLOTS`（`[1,2,3,5]`）。
+    // ⚠️ 这个常量**后台编排页渲染下拉框用的也是它** —— 界面上能选的、这里判合法的
+    //    必须是同一份，否则「界面不让选、服务端又判多了」或反过来「界面选了、服务端照收」。
+    const extra = slots.filter((s) => !SET_MEAL_SELECTABLE_SLOTS.includes(s));
     // ⭐ 饭类必须带主食：缺了它首页底部主食行整行不渲染，与「三菜 + 主食」自相矛盾。
     //   快消品不走本分支（上面 `kind === 'meal'`），故只有饭类受影响。
     const stapleMissing = STAPLE_REQUIRED_KINDS.includes(kind) && !slots.includes(STAPLE_SLOT);

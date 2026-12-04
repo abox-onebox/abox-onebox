@@ -15,7 +15,10 @@
  *
  * 护栏（与 D7 服务端校验同源，但这是「生成时刻快照」的第一道闸）：
  *   - itemId 必须取自菜品白名单且 status=1（杜绝 LLM 编造 ID / 选已下架菜）
- *   - 饭类(kind='meal')：恰好覆盖档位 {1,2,3,4}（主件/辅品/素品/附品）各一道，禁 slot=5
+ *   - 饭类(kind='meal')：必含档位 {1,2,3}（主件/辅品/素品）各一道 + **随附档 5 一件主食**，禁 slot=4
+ *     （⛔ 2026-12-04 订正：此处原文写「恰好覆盖 {1,2,3,4} 各一道，禁 slot=5」，是 2026-11-26
+ *      之前的旧版式 —— 「一饭」从「集散中心统一供米、不建商品项」改为挂在 slot5 的**真实商品**，
+ *      附品档 4 同时废止。旧文案与本文件 `buildSystemPrompt` 的 `ruleText` 自相矛盾，已一并订正。）
  *   - 快消(kind='fmcg')：任意档位 1–5、≥1 件
  *   - ⭐ 品类隔离（2026-11-10）：`fmcg` 候选池只放 `category` 为空的独立预包装单品，
  *     `meal` 只放 `category` 非空的现做菜。判据与服务端 `dishFitsKind()` 同源。
@@ -281,7 +284,7 @@ function buildSystemPrompt(input) {
     .join('\n');
   const ruleText =
     kind === 'meal'
-      ? '饭类套餐：必须包含档位 1=主件、2=辅品、3=素品 各一道；随附档位 5 可放一件主食（米饭）商品（不配则不显示主食行）；档位 4 等其他档位一律禁止。'
+      ? '饭类套餐：必须包含档位 1=主件、2=辅品、3=素品 各一道，**并且必须在随附档位 5 放一件主食（米饭）商品**——缺了它首页底部主食行整行不渲染（接口不报错，属静默功能丢失）；档位 4 等其他档位一律禁止。'
       : '快消品套餐：任意档位 1–5、至少 1 项，不强制一饭四菜。';
   return `你是「ABox 一盒」的套餐模板编排助理，任务是把选品提案落成「套餐模板草稿（草稿，供人工确认入库，绝不直接改库）」。
 
@@ -299,7 +302,10 @@ ${dishLines || '（空）'}
 4. 只输出 JSON，不要任何解释文字、不要 markdown 围栏、不要 emoji。
 
 输出 JSON（严格此结构）：
-{"drafts":[{"name":"套餐名","kind":"${kind}","price":25.8,"items":[{"itemId":0,"slot":1},{"itemId":0,"slot":2},{"itemId":0,"slot":3},{"itemId":0,"slot":4}],"reason":"一句话理由"}],"notes":["……"]}`;
+{"drafts":[{"name":"套餐名","kind":"${kind}","price":25.8,"items":[{"itemId":0,"slot":1},{"itemId":0,"slot":2},{"itemId":0,"slot":3},{"itemId":0,"slot":5}],"reason":"一句话理由"}],"notes":["……"]}`;
+  // ⛔ 2026-12-04：示例第 4 项原为 `"slot":4`，与实际规则（禁 4、饭类必挂 5）**相反** ——
+  //    LLM 有很强的「照示例抄」倾向，等于在提示词里亲手教它生成会被 `validateTemplateDraft`
+  //    剔除的草稿。改成 slot:5：对 meal 是必须的、对 fmcg 也合法（快消任意档位）。
 }
 
 function buildUserPrompt(input) {
@@ -635,6 +641,19 @@ function selftest() {
   check(
     '提示词：fmcg 候选库不含现做菜、含快消单品',
     sysFmcg.includes('id=201') && !sysFmcg.includes('id=101') && !sysFmcg.includes('红烧牛肉'),
+  );
+
+  // ⭐ 提示词里的示例 JSON 必须与本文件自己的规则一致。
+  //    LLM 对「输出 JSON（严格此结构）」那段示例的模仿强度远高于读规则文字 —— 示例写 slot:4
+  //    就等于亲手教它生成会被 `validateTemplateDraft` 剔除的草稿。
+  //    ⛔ 这条守的是「示例与规则同频」，不是格式：有人把示例改回 slot:4 必须立刻红。
+  const sysMeal = buildSystemPrompt({ ...input, kind: 'meal' });
+  const exampleLine = sysMeal.split('\n').find((l) => l.includes('"drafts"')) ?? '';
+  check(
+    '提示词：示例 JSON 第 4 项用随附档 5（不是被禁的 4），且规则文字要求主食必填',
+    exampleLine.includes('"slot":5') &&
+      !exampleLine.includes('"slot":4') &&
+      sysMeal.includes('必须在随附档位 5 放一件主食'),
   );
 
   process.stdout.write(`\n--selftest: ${passed} passed, ${failed} failed --\n`);

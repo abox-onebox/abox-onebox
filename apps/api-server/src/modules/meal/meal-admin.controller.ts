@@ -194,7 +194,7 @@ export class MealAdminController {
     summary: 'D7b 编辑套餐模板（改构成 → 先查有没有被排期引用）',
     description:
       '不传的字段 = 不改；传 `null` = 清空（仅 oneLiner / description / coverUrl）。' +
-      '`items` 是**整组替换**（不是增量），仍须满足「一饭四菜」。' +
+      '`items` 是**整组替换**（不是增量），饭类仍须满足「三菜 + 主食」（快消品不校验构成）。' +
       '`status` 上下架不受闸门限制；`items` / `price` 在已排期时 → 30019。',
   })
   updateTemplate(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateSetMealTemplateDto) {

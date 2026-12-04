@@ -20,6 +20,18 @@
                 show-word-limit
               />
             </el-form-item>
+            <!--
+              ⭐ 套餐类型：**必须由运营显式选**。
+              服务端 `createTemplate` 是 `dto.kind ?? 'meal'` —— 不传就落成饭类套餐，
+              于是「新建快消品套餐」在这里不但建不出来，还会被饭类构成校验打回。
+              默认值与服务端一致（meal），不能让两端默认值不同。
+            -->
+            <el-form-item label="套餐类型" required>
+              <el-radio-group v-model="form.kind" @change="onKindChange">
+                <el-radio value="meal">饭类套餐（三菜 + 主食）</el-radio>
+                <el-radio value="fmcg">快消套餐（零食 / 饮品）</el-radio>
+              </el-radio-group>
+            </el-form-item>
             <el-form-item label="售价">
               <el-input-number
                 v-model="form.price"
@@ -56,27 +68,30 @@
             <p>
               <strong>{{ compositionRule }}</strong>
             </p>
+            <p>{{ kindHint }}</p>
             <p>
-              同一件商品不能重复出现（四个必选档位各选一道、互不相同）； 四个档位<strong
-                >缺一不可</strong
-              >
-              —— 服务端会逐档校验，缺档直接打回。
-            </p>
-            <p>
+              同一件商品不能重复出现（各档位各选一道、互不相同）。
               <strong>供应商与成本无需手填</strong>：提交时由商品反查
               <code>ab_dish.supplier_id</code>、由商品供价求和 —— 手填迟早会填出「记着 A 家的菜、
               却算着 B 家的钱」，结算时才发现对不上。
             </p>
           </el-alert>
 
-          <div v-for="slot in requiredSlots" :key="slot.value" class="slot">
+          <!--
+            档位行 = `SET_MEAL_SELECTABLE_SLOTS`（`[1,2,3,5]`），**不是** 1–5 全量。
+            ⚠️ slot4「附品」已废止（2026-11-26 用户裁定：「三菜 + 盲盒 + 主食行」），
+               服务端 `assertComposition` 会把它判为「多了不允许的档位」。
+          -->
+          <div v-for="slot in selectableSlots" :key="slot.value" class="slot">
             <div class="slot__label">
-              <span class="slot__name">{{ slot.label }}</span>
-              <span class="slot__req">必选</span>
+              <span class="slot__name">{{ slotRowLabel(slot) }}</span>
+              <span :class="isRequiredSlot() ? 'slot__req' : 'slot__tag'">
+                {{ isRequiredSlot() ? '必选' : '选填' }}
+              </span>
             </div>
             <el-select
               v-model="picked[slot.value]"
-              :placeholder="`选择${slot.label}（必选）`"
+              :placeholder="slotPlaceholder(slot)"
               filterable
               clearable
               style="flex: 1"
@@ -101,26 +116,12 @@
             </div>
           </div>
 
-          <!--
-            随附档（主食）：**只读说明**，不是可选项。
-            ⭐ M5-15：此前这里也是一个可选的下拉框（「五个档位各选一道菜」），
-               于是「一饭四菜」在界面上被理解成 5 项 —— 与种子数据（4 项、主食不建 item）
-               互相矛盾。米饭由集散中心统一供米（¥2/份），建成商品项会让同一份 ¥2
-               同时进「商品成本」与「主食成本」，结算时才发现重复计。
-          -->
-          <div v-if="stapleSlot" class="slot slot--staple">
-            <div class="slot__label">
-              <span class="slot__name">{{ stapleSlot.label }}</span>
-              <span class="slot__tag">随附</span>
-            </div>
-            <div class="slot__staple-note">
-              由集散中心统一供应（¥2/件）· <strong>不建商品项</strong> ——
-              因此不在此选择，也不计入本页的商品成本合计。
-            </div>
-          </div>
-
           <div v-if="!dishOptions.length && !loadingDishes" class="muted empty">
-            商品库为空或全部下架 —— 商品由供应商在商家端上架（D23–D32）。
+            {{
+              form.kind === 'fmcg'
+                ? '商品库里没有预包装快消单品（品类为空的商品）—— 商品由供应商在商家端上架（D23–D32）。'
+                : '商品库里没有现做菜（品类非空的商品）—— 商品由供应商在商家端上架（D23–D32）。'
+            }}
           </div>
         </el-card>
       </el-col>
@@ -132,9 +133,15 @@
 
           <el-descriptions :column="1" border size="small">
             <el-descriptions-item label="已选档位">
-              <strong :class="pickedCount === requiredSlots.length ? 'ok' : 'bad'">
-                {{ pickedCount }}/{{ requiredSlots.length }}</strong
-              >
+              <template v-if="form.kind === 'meal'">
+                <strong :class="pickedCount === selectableSlots.length ? 'ok' : 'bad'">
+                  {{ pickedCount }}/{{ selectableSlots.length }}</strong
+                >
+              </template>
+              <template v-else>
+                <strong :class="pickedCount > 0 ? 'ok' : 'bad'">{{ pickedCount }} 件</strong>
+                <span class="tip">（快消套餐至少 1 件）</span>
+              </template>
             </el-descriptions-item>
             <el-descriptions-item label="成本合计（供价求和）">
               <strong>¥{{ fenToYuan(costTotalFen) }}</strong>
@@ -192,15 +199,24 @@
  * 新建套餐 / 存为模板（D7）· 原型 P28
  *
  * ## 页面与接口的对应关系
- * 「本日精选」在本页 = **四个必选档位（主件/辅品/素品/附品）各选一道**，
  * 提交走 D7 `POST /admin/meal/templates`，落 `ab_set_meal` + `ab_set_meal_item`。
+ * 构成按**套餐类型**分叉（真源 `@abox/shared-utils` 的 `SET_MEAL_COMPOSITION`）：
+ *   · `meal` 饭类：主件 / 辅品 / 素品 + 随附档主食，四档全必填（服务端缺一档即 `10001`）；
+ *   · `fmcg` 快消：档位只用于排序展示，服务端**完全不校验构成**，至少 1 件即可。
  *
- * ⭐ M5-15 修正：此前本页按「**五个**档位各选一道（含主食）」渲染，且只把 1 号档标成
- *    「核心」—— 于是**只有 1 道菜的套餐也能提交**，而用户端横幅照旧写「一饭四菜」。
- *    而种子数据（7 个模板）与 `seed.ts` 的注释一直是「4 项，主食由集散中心统一供米、
- *    不建 item」。两份表述互相矛盾 → 现已收敛到 `@abox/shared-utils` 的
- *    `SET_MEAL_COMPOSITION`，本页的「必选/随餐」与提示文案全部取自**服务端下发**的
- *    `ItemOptions.composition` / `slots[].required|isStaple`，不再本地硬编码。
+ * ## ⚠️ 本页「显示哪几个档位」的三段历史 —— 别再改回去
+ *
+ * ① 2026-11-26 之前：五档全选（含 slot4「附品」）。
+ * ② 11-26 之前某批（M5-15）：把随附档改成**只读说明**，理由是「主食由集散中心统一供米、
+ *    不建商品项」，档位集合写成了 `slots.filter((s) => !s.isStaple)` = `[1,2,3,4]`。
+ * ③ **2026-11-26 用户裁定后**：主食改为挂在**随附档（slot5）的一件真实商品**
+ *    （饭类 = 米饭、快消 = 饮品，两类套餐走完全同一条链路）——
+ *    于是 ② 的写法变成 bug：随附档被排除、附品档被保留，payload 恒为 `[1,2,3,4]`，
+ *    **缺 slot5、多 slot4**。饭类必被 `assertComposition` 打回（`10001`）；
+ *    快消更糟 —— 服务端不校验构成，"保存成功"却把随附档的饮品静默换成了附品档的商品。
+ *    故本页随附档改回可选，但档位集合是
+ *    **`SET_MEAL_SELECTABLE_SLOTS` = `[1,2,3,5]`**，不是 `[1,2,3,4,5]`：
+ *    slot4「附品」自 ③ 起已废止（服务端判为「多了不允许的档位」）。
  *
  * ## 两个刻意不放在前端的字段
  * `supplierId` 与 `costPrice` **不由前端提交** —— 服务端按 `itemId` 反查供应商、
@@ -219,6 +235,7 @@ import { ApiError } from '@/api/request';
 import { SET_MEAL_COMPOSITION, SET_MEAL_SLOT_LABEL } from '@abox/shared-utils';
 import { UNIT_PRICE } from '@/constants';
 import { fenToYuan } from '@/utils/format';
+import { categoryFitsKind, isSelectableSlot, type MealKind } from './composition';
 
 /** 档位项（服务端下发；`required` / `isStaple` 决定它在界面上的角色） */
 interface SlotOption {
@@ -235,16 +252,28 @@ const submitting = ref(false);
 const items = ref<ItemOption[]>([]);
 const templates = ref<SetMealTemplateRow[]>([]);
 
-/** 「一饭四菜」构成判据 —— 优先用服务端下发的那一份（口径唯一） */
+/** 构成判据 —— 优先用服务端下发的那一份（口径唯一，前端不硬编码措辞） */
 const compositionRule = ref<string>(SET_MEAL_COMPOSITION.rule);
 
 const form = reactive({
   name: '',
+  /**
+   * 套餐类型。⭐ 默认值 **必须与服务端 `dto.kind ?? 'meal'` 一致** ——
+   * 两端默认值不同的话，运营「什么都不改」建出来的东西类型会和服务端以为的不一样。
+   */
+  kind: 'meal' as MealKind,
   price: undefined as number | undefined,
   oneLiner: '',
   coverUrl: '',
   sourceSetMealId: undefined as number | undefined,
 });
+
+/** 类型说明 —— 与后端两条分支（饭类校验构成 / 快消跳过）一一对应 */
+const kindHint = computed(() =>
+  form.kind === 'fmcg'
+    ? '快消套餐：档位只用于排序展示，服务端不校验构成 —— 至少选 1 件即可，随附档通常挂一件饮品。'
+    : '饭类套餐：主件 / 辅品 / 素品各一道，另须在随附档挂一件主食（米饭）—— 四档缺一不可，服务端会逐档校验。',
+);
 
 /** slot → itemId（档位选项由服务端下发，端上不维护第二份映射） */
 const picked = reactive<Record<number, number | undefined>>({});
@@ -252,6 +281,8 @@ const picked = reactive<Record<number, number | undefined>>({});
 /**
  * 档位表：**兜底值**与服务端同源（`@abox/shared-utils`）。
  * 加载后用 `opt.slots` 覆盖 —— 于是将来加档位时前端不必改代码。
+ * ⚠️ 服务端下发的是 1–5 **全量**（含已废止的 slot4「附品」），
+ *    渲染前必须按 `SET_MEAL_SELECTABLE_SLOTS` 过滤，见 `selectableSlots`。
  */
 const slots = ref<SlotOption[]>(
   [1, 2, 3, 4, 5].map((v) => ({
@@ -262,16 +293,50 @@ const slots = ref<SlotOption[]>(
   })),
 );
 
-/** 可选的档位（= 必选档位）。随附档不是档位，单独渲染成只读说明。 */
-const requiredSlots = computed(() => slots.value.filter((s) => !s.isStaple));
-const stapleSlot = computed(() => slots.value.find((s) => s.isStaple) ?? null);
+/**
+ * 界面上真正渲染的档位 = `SET_MEAL_SELECTABLE_SLOTS` = `[1,2,3,5]`。
+ *
+ * ⚠️ 不要退回 `slots.filter((s) => !s.isStaple)`：slot4 不是 staple，它会留下来，
+ *    而 slot5 会被排除 ⇒ payload 恒为 `[1,2,3,4]`（缺随附、多附品）。三段历史见文件头注释。
+ */
+const selectableSlots = computed(() => slots.value.filter((s) => isSelectableSlot(s.value)));
+
+/**
+ * 当前套餐类型下这些档位是否必填。
+ * 饭类：四档全必填（`[1,2,3]` + 随附主食，服务端缺一档即 10001）；
+ * 快消：服务端完全不校验构成 ⇒ 一档都不强制，只要求整单 ≥1 件。
+ */
+function isRequiredSlot(): boolean {
+  return form.kind === 'meal';
+}
+
+/** 行首标签：饭类的随附档说清它就是「主食」，免得运营以为它是配菜 */
+function slotRowLabel(slot: SlotOption): string {
+  return slot.isStaple && form.kind === 'meal' ? `${slot.label}（主食）` : slot.label;
+}
+
+/** 各档位的占位文案 —— 随附档按类型换说法（饭类米饭 / 快消饮品） */
+function slotPlaceholder(slot: SlotOption): string {
+  if (slot.isStaple) return form.kind === 'fmcg' ? '选择饮品 / 随附' : '选择主食（米饭等）';
+  return form.kind === 'meal' ? `选择${slot.label}（必选）` : `选择${slot.label}`;
+}
 
 const dishMap = computed(() => new Map(items.value.map((d) => [d.id, d])));
-/** 已上架商品（服务端只回 status=1）—— 直接绑定，无需再过滤 */
-const dishOptions = computed(() => items.value);
+/**
+ * 候选商品 —— 已上架商品（服务端只回 `status=1`）再按**套餐类型**过滤。
+ *
+ * ⚠️ 品类判据见 `./composition.ts`：就是「`category` 是否为空」，
+ *    与服务端 `isCookedDish` / `dishFitsKind` 逐字同源。
+ *    不筛的后果：下拉里出现品类不符的商品，提交才被服务端以品类隔离打回；
+ *    或者（更糟）快消套餐里混进现做菜 —— 那是资质混用，不是口味问题。
+ */
+const dishOptions = computed(() =>
+  items.value.filter((d) => categoryFitsKind(form.kind, d.category)),
+);
 
+/** 提交用的明细 —— 遍历**可选档位**（不是 1–5 全量），否则将来加档位会漏 */
 const pickedEntries = computed(() =>
-  slots.value
+  selectableSlots.value
     .map((s) => ({ slot: s.value, itemId: picked[s.value] }))
     .filter((e): e is { slot: number; itemId: number } => typeof e.itemId === 'number'),
 );
@@ -286,15 +351,26 @@ const grossFen = computed(() => {
 
 /** 同一件商品不允许占两个档位 —— D7 服务端会拒，前端先禁掉，别让运营白填 */
 function isDishUsed(itemId: number, exceptSlot: number): boolean {
-  return requiredSlots.value.some((s) => s.value !== exceptSlot && picked[s.value] === itemId);
+  return selectableSlots.value.some((s) => s.value !== exceptSlot && picked[s.value] === itemId);
 }
 
 function clearItems(): void {
-  for (const s of requiredSlots.value) picked[s.value] = undefined;
+  for (const s of selectableSlots.value) picked[s.value] = undefined;
+}
+
+/** 切套餐类型：候选商品集整个换了，已选的很可能品类不符 ⇒ 清空重选 */
+function onKindChange(): void {
+  clearItems();
+  if (form.sourceSetMealId !== undefined) {
+    // 蓝本的类型与新类型冲突，回填出来的东西必然被服务端拦 ⇒ 直接取消蓝本，别留个假象
+    form.sourceSetMealId = undefined;
+    ElMessage.info('已切换套餐类型，另存蓝本已取消 —— 请按新类型重新选品');
+  }
 }
 
 function reset(): void {
   form.name = '';
+  form.kind = 'meal';
   form.price = undefined;
   form.oneLiner = '';
   form.coverUrl = '';
@@ -308,9 +384,21 @@ function onSourceChange(id: number | undefined): void {
   if (!id) return;
   const tpl = templates.value.find((t) => t.id === id);
   if (!tpl) return;
-  const selectable = new Set(requiredSlots.value.map((s) => s.value));
+
+  // ⭐ 继承蓝本的套餐类型：蓝本是快消就切到快消再回填。
+  //    不继承的话，品类过滤会把蓝本的商品全挡在候选外（回填进来的还显示着、
+  //    但下拉里选不回来），而提交时又按当前类型校验 —— 必然打回。
+  //    取兜底写法是**边界校验**：kind 来自接口响应，历史上可能缺失。
+  const srcKind: MealKind = tpl.kind === 'fmcg' ? 'fmcg' : 'meal';
+  if (srcKind !== form.kind) {
+    form.kind = srcKind;
+    clearItems();
+  }
+
+  const selectable = new Set(selectableSlots.value.map((s) => s.value));
   for (const item of tpl.items) {
-    // 只回填**可选的档位**：随附档不建 item，即便历史数据里有也不回填
+    // 只回填**界面可选档位**内的条目。历史模板里的 slot4「附品」直接丢弃 ——
+    // 服务端 `assertComposition` 已把它判为「多了不允许的档位」，留着整单必被打回。
     if (selectable.has(item.slot)) picked[item.slot] = item.itemId;
   }
   if (!form.name && tpl.name) form.name = `${tpl.name}（副本）`;
@@ -341,11 +429,18 @@ async function submit(): Promise<void> {
     return;
   }
 
-  // 「一饭四菜」提交前自检 —— 服务端也会拦，但先在这里说清缺哪一档，
-  // 免得运营提交一次才看到「缺某一档」。
-  const empty = requiredSlots.value.filter((s) => picked[s.value] === undefined);
-  if (empty.length) {
-    ElMessage.warning(`还差 ${empty.map((s) => s.label).join(' / ')} —— ${compositionRule.value}`);
+  // 提交前自检 —— 服务端也会拦，但先说清缺哪一档，免得运营提交一次才看到提示。
+  // 判据按 kind 分叉，与服务端一致：饭类四档全必填；快消只要求整单 ≥1 件。
+  if (form.kind === 'meal') {
+    const empty = selectableSlots.value.filter((s) => picked[s.value] === undefined);
+    if (empty.length) {
+      ElMessage.warning(
+        `还差 ${empty.map((s) => s.label).join(' / ')} —— ${compositionRule.value}`,
+      );
+      return;
+    }
+  } else if (pickedCount.value === 0) {
+    ElMessage.warning('快消套餐至少要选择 1 件商品');
     return;
   }
 
@@ -353,6 +448,9 @@ async function submit(): Promise<void> {
   try {
     const res = await createMealTemplate({
       name: form.name.trim(),
+      // ⭐ 必须带 kind：服务端是 `const kind = dto.kind ?? 'meal'`，
+      //    不传 ⇒ 快消套餐被落成饭类套餐（再被饭类构成校验打回），即「快消建不出来」。
+      kind: form.kind,
       price: form.price,
       oneLiner: form.oneLiner || undefined,
       coverUrl: form.coverUrl || undefined,
@@ -438,26 +536,13 @@ onMounted(() => {
     font-size: $fs-caption;
   }
 
-  /** 随附档标记（「随餐」→「随附」）—— 与「必选」刻意区分：它不是可选项 */
+  /** 非必选档位的标记（快消套餐下四个档位都不是必填） */
   &__tag {
     padding: 0 4px;
     border: 1px solid $c-border;
     border-radius: $radius-sm;
     color: $c-text-weak;
     font-size: $fs-caption;
-  }
-
-  /** 随附档那一行：只读说明，没有下拉框，因此整行弱化显示 */
-  &--staple {
-    align-items: flex-start;
-    padding-bottom: $space-2;
-  }
-
-  &__staple-note {
-    flex: 1;
-    color: $c-text-weak;
-    font-size: $fs-caption;
-    line-height: 1.7;
   }
 
   &__meta {

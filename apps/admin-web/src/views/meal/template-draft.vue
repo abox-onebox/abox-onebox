@@ -23,8 +23,12 @@
     <!-- ─────────────── 工具条 ─────────────── -->
     <div class="toolbar">
       <el-select v-model="kind" placeholder="模板类型" style="width: 140px">
-        <el-option label="饭类（一饭四菜）" value="meal" />
-        <el-option label="快消品" value="fmcg" />
+        <!-- ⛔ 2026-12-04：原为「饭类（一饭四菜）」—— 「一饭四菜」是 2026-11-26 前一版式，
+             现行构成是「三菜 + 主食」（`SET_MEAL_COMPOSITION.rule`）。此处是**运营可见文案**，
+             跟着旧版式会让人以为要建四个菜档，进而把附品档（slot4，已废止）填回来。
+             措辞与 `meal/edit.vue` 的套餐类型单选框保持一致。 -->
+        <el-option label="饭类套餐" value="meal" />
+        <el-option label="快消套餐" value="fmcg" />
       </el-select>
       <el-input
         v-model="proposalText"

@@ -557,6 +557,39 @@ async function run() {
     `items=${(d?.items ?? []).length}`,
   );
 
+  /**
+   * ⭐ 再收紧一层（2026-12-04 · 第三方复测报告指出）：`u5Only.length <= 1` 只管「**至多**多一家」，
+   * 于是两个反向的错都能漏过去 ——
+   *   ① U5 多出来的是**不相干**的一家（数据串了 / `supplier.id` 取错字段）：
+   *      端上「来自：X」会把用户导到一家查不到的平台店铺；
+   *   ② U5 **压根没列**主食出品方（`u5Only` 为空也照样过）：溯源页对整盒的描述不完整，
+   *      而首页明明显示了随附行。
+   *
+   * 收紧做法：**用 `d.rice`（端上真显示的那个名字）当锚点**，不写死「米饭」两个字 ——
+   * 换主食种类（粥 / 面 / 面包）是纯数据动作，断言不该跟着改。
+   * 溯源页条目自带 `category`（`traceability.service.ts` 的 `TraceabilityItemView`），
+   * 所以能精确判主食，不靠商品名文本匹配。
+   */
+  const riceRowInU5 = (t?.items ?? []).find((x) => x.itemName === d?.rice);
+  assert(
+    !!riceRowInU5 && riceRowInU5.category === 'staple',
+    'M5-17 首页随附行（`rice`）在溯源页能找到**同名且品类为主食**的条目',
+    `rice=${JSON.stringify(d?.rice)} 命中=${riceRowInU5 ? JSON.stringify(riceRowInU5.category) : '未找到'} 溯源页品类=${(t?.items ?? []).map((x) => x.category ?? 'null').join(',')}`,
+  );
+  const u5StapleSupIds = [
+    ...new Set(
+      (t?.items ?? []).filter((x) => x.category === 'staple').map((x) => x.supplier?.id),
+    ),
+  ];
+  assert(
+    u5StapleSupIds.length > 0 &&
+      u5StapleSupIds.every((x) => Number.isInteger(x) && x > 0) &&
+      // 多出来的那一家只能来自主食；`=== 0` 合法（主食供应商若同时供某道菜，去重后就没了）
+      (u5Only.length === 0 || u5Only.every((id) => u5StapleSupIds.includes(id))),
+    'M5-17 溯源页多出来的那一家**必须是主食的出品方**（不是随便混进一家不相干的）',
+    `u5Only=${u5Only.join(',')} 主食出品方=${u5StapleSupIds.join(',')} 溯源页条目=${(t?.items ?? []).length}`,
+  );
+
   const u5NoBuilding = await call('GET', `/traceability/today?mealDate=${mealDate}`);
   assert(
     u5NoBuilding.body?.code === 10001,

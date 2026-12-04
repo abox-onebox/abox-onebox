@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { SET_MEAL_COMPOSITION } from '@abox/shared-utils';
+import { SET_MEAL_COMPOSITION, SET_MEAL_SELECTABLE_SLOTS } from '@abox/shared-utils';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 
 import { ErrorCode } from '../../common/constants/error-code';
@@ -1143,12 +1143,12 @@ export class MealAdminService {
    * 归一化「商品项从哪来」+ 三道校验，**一次性**返回 `plan` 与 `dishMap`。
    *
    * ⚠️ 两个调用点（D7 新建 / D7b 编辑）必须走同一份实现 ——
-   *    否则"新建时强制一饭四菜、编辑时却放行"这种漏洞迟早出现。
+   *    否则"新建时强制三菜 + 主食、编辑时却放行"这种漏洞迟早出现。
    *
    * ⚠️ **校验顺序是契约的一部分**（e2e 逐条断言它）：
    *     ① 同一道菜重复       → `10001`（「两道素菜」得是两道**不同**的素菜）
    *     ② 商品不存在 / 已下架 → `30008`
-   *     ③ 饭类套餐的一饭四菜 → `10001`（快消品套餐跳过此步）
+   *     ③ 饭类套餐的构成（三菜 + 主食）→ `10001`（快消品套餐跳过此步）
    *    ① → ② → ③ 不能调换：请求里若有「不存在的菜」，
    *    运营要看到的是"商品不存在"，而不是被一句"缺了半荤"盖过去。
    */
@@ -1215,10 +1215,10 @@ export class MealAdminService {
 
     const slots = plan.map((p) => p.slot);
     const missing = SET_MEAL_REQUIRED_SLOTS.filter((s) => !slots.includes(s));
-    // 主食档是合法档位，不算「多了」；其余未声明档位一律拒绝
-    const extra = slots.filter(
-      (s) => s !== SET_MEAL_STAPLE_SLOT && !SET_MEAL_REQUIRED_SLOTS.includes(s),
-    );
+    // 允许集 = 必选三档 ∪ 随附档（`SET_MEAL_SELECTABLE_SLOTS`）—— 后台编排页渲染下拉框
+    // 用的就是同一个集合，两边不可能漂移。主食档是合法档位，不算「多了」；
+    // 其余未声明档位（当前只有已废止的 slot4 附品）一律拒绝。
+    const extra = slots.filter((s) => !SET_MEAL_SELECTABLE_SLOTS.includes(s));
     // ⭐ 饭类套餐必须带主食：缺了它首页底部主食行整行不渲染，与「三菜 + 主食」文案矛盾。
     //   快消品套餐不强制（只有零食是合法组合），故按 kind 判定，见共享常量注释。
     const stapleMissing =
@@ -1299,14 +1299,14 @@ export class MealAdminService {
   // ==========================================================================
 
   /**
-   * 商品库（供 D7「选商品组成一饭四菜」）
+   * 商品库（供 D7「选商品组成三菜 + 主食」）
    *
    * 商品的**管理**属供应商模块（D23–D32），本接口只做**只读挑选用**，
    * 因此刻意不放进 `admin/supplier/*` —— 编排页不该依赖尚未落地的模块。
    *
    * 只返回上架商品（`status=1`）：编排页选中一道已下架的菜，D7 提交时必被
    * `createTemplate` 的「商品已下架」校验打回 —— 与其让运营在提交后才发现，
-   * 不如根本不给选。类别倒序排列（主荤在前），贴合「一饭四菜」的选菜顺序。
+   * 不如根本不给选。按品类排序，贴合「主件 → 辅品 → 素品 → 主食」的选菜顺序。
    */
   async dishOptions(keyword?: string) {
     const qb = this.itemRepo
@@ -1324,9 +1324,10 @@ export class MealAdminService {
     const supplierMap = new Map(suppliers.map((s) => [s.id, s]));
 
     return {
-      // 档位选项由服务端给出：端上不需要维护一份「1=主荤…」的映射（口径唯一）
-      // ⭐ M5-15：每项带上「是否必选 / 是否主食档」，后台据此把主食渲染成**只读说明**
-      //    而不是一个可选的商品槽（主食由集散中心统一供，不建商品项）。
+      // 档位选项由服务端给出：端上不需要维护一份「1=主件…」的映射（口径唯一）
+      // ⚠️ 下发的是 1–5 **全量**（含已废止的 slot4「附品」）——「界面该显示哪几档」
+      //    由共享常量 `SET_MEAL_SELECTABLE_SLOTS` = `[1,2,3,5]` 决定，后台按它过滤后再渲染。
+      //    2026-12-04 之前后台直接 v-for 这个全量数组 ⇒ 渲染出 1/2/3/4 四个下拉。
       slots: Object.entries(SLOT_LABEL).map(([value, label]) => {
         const v = Number(value);
         return {
@@ -1336,7 +1337,7 @@ export class MealAdminService {
           isStaple: v === SET_MEAL_COMPOSITION.stapleSlot,
         };
       }),
-      /** 「一饭四菜」构成判据（端上提示文案与提交前自检共用同一句） */
+      /** 「三菜 + 主食」构成判据（端上提示文案与提交前自检共用同一句） */
       composition: SET_MEAL_COMPOSITION,
       list: items.map((d) => ({
         id: d.id,

@@ -33,21 +33,26 @@ export const MATRIX_MAX_DAYS = 31;
 /** 单次批量复制的最大目标日期数 */
 export const COPY_MAX_DATES = 14;
 
-/** 一饭四菜 + 主食，8 项已是宽松上限 */
+/** 「三菜 + 主食」共 4 档 + 余量，8 项已是宽松上限 */
 export const TEMPLATE_MAX_ITEMS = 8;
 
 /**
- * ⭐ **「一饭四菜」的机械判据** —— 真源 = `@abox/shared-utils` 的 `SET_MEAL_COMPOSITION`
+ * ⭐ **「三菜 + 主食」的机械判据** —— 真源 = `@abox/shared-utils` 的 `SET_MEAL_COMPOSITION`
  *
- * 业务口径（品牌物料与《里程碑计划》的同一句话）：**¥25.80/份 · 一饭四菜**。
- * 四个菜位 = 主荤 / 半荤 / 素菜 / 汤，**各一份，不缺不重**；
- * 主食（米饭）自 2026-11-26 起改为**可选的商品项**，挂在随附档位（见共享常量的注释）。
+ * 业务口径（品牌物料与《里程碑计划》的同一句话）：**¥25.80/份 · 一饭四菜** ——
+ * 品牌文案沿用「一饭四菜」的说法，但**代码口径自 2026-11-26 起是「三菜 + 主食」**：
+ * 三个必选档位 = 主件 / 辅品 / 素品，各一份，不缺不重；
+ * 主食（米饭）是**随附档位上的一件真实商品**（饭类必填、快消可选），
+ * 与快消品套餐把饮品放同一档位走完全同一条链路。
+ * `slot4`「附品」已废止 —— 服务端会把它判为「多了不允许的档位」。
  *
  * ⚠️ 为什么必须**机械强制**而不是只写文案：此前接口没有任何下界 ——
  *    一个只有 1–2 项的套餐也能建成、能上架，而用户端横幅照旧写「一饭四菜」。
  *    这正是项目里反复出现的形态：**同一条口径有两份表述，不被执行的那份必然会错**。
- *    7 个种子模板全部恰好是 `[1,2,3,4]`，e2e 也是照 `itemCount===4` 断言的 ——
- *    规则一直都在，只是没落在代码上。
+ *
+ * ⚠️ 附注订正（2026-12-04）：种子里 1/2 号模板早已改成 `[1,2,3,5]`（三菜 + 主食），
+ *    旧注释写的「7 个种子模板全部恰好是 `[1,2,3,4]`」已过期；e2e 的 `itemCount` 断言
+ *    也早已不是照 4 断的。别拿旧数字当现状去改校验。
  */
 export const SET_MEAL_REQUIRED_SLOTS: readonly number[] = SET_MEAL_COMPOSITION.requiredSlots;
 
@@ -194,7 +199,7 @@ export class SetMealTemplateQueryDto {
   pageSize?: number;
 }
 
-/** D7 模板商品项（档位 1 主荤 / 2 半荤 / 3 素菜 / 4 汤 / 5 主食） */
+/** D7 模板商品项（档位 1 主件 / 2 辅品 / 3 素品 / 4 附品〔已废止〕/ 5 随附） */
 export class SetMealItemInputDto {
   @ApiProperty({ description: '商品 ID（ab_item.id）', example: 1 })
   @Type(() => Number)
@@ -202,7 +207,11 @@ export class SetMealItemInputDto {
   @Min(1)
   itemId!: number;
 
-  @ApiProperty({ description: '档位：1 主荤 / 2 半荤 / 3 素菜 / 4 汤 / 5 主食', example: 1 })
+  @ApiProperty({
+    description:
+      '档位：1 主件 / 2 辅品 / 3 素品 / 4 附品（已废止，饭类会被拒）/ 5 随附（主食 / 饮品）',
+    example: 1,
+  })
   @Type(() => Number)
   @IsInt()
   @IsIn([1, 2, 3, 4, 5], { message: 'slot 需为 1–5' })
@@ -253,8 +262,11 @@ export class CreateSetMealTemplateDto {
 
   /**
    * 套餐类型（去餐化 · 2026-10-15）
-   * - `meal`：饭类套餐（默认，强制一饭四菜 + 统一供米）
-   * - `fmcg`：快消品套餐（泡面 / 零食 / 饮品组合，不供米饭、不强制一饭四菜）
+   * - `meal`：饭类套餐（默认，强制「三菜 + 主食」，主食挂随附档的真实商品）
+   * - `fmcg`：快消品套餐（泡面 / 零食 / 饮品组合，不供米饭、不校验构成）
+   *
+   * ⚠️ 不传 = `meal`（服务端 `dto.kind ?? 'meal'`）—— 后台新建快消品套餐若不传 kind，
+   *    会被当成饭类套餐校验构成而打回，故前端必须显式传。
    */
   @ApiPropertyOptional({
     description: '套餐类型：meal 饭类 / fmcg 快消品（默认 meal）',
@@ -380,7 +392,7 @@ export class UpdateSetMealTemplateDto {
 
   @ApiPropertyOptional({
     description:
-      '商品项 —— **整组替换**（不是增量）。必须满足「一饭四菜」：' +
+      '商品项 —— **整组替换**（不是增量）。饭类须满足「三菜 + 主食」：' +
       SET_MEAL_COMPOSITION_RULE +
       '；已排期时不可改。',
     type: [SetMealItemInputDto],

@@ -104,6 +104,27 @@
         </template>
       </el-alert>
 
+      <!--
+        ⚠️ 旧四档模板（含已废止的 slot4「附品」）的迁移提示 —— **不许静默丢数据**。
+        2026-11-26 起构成是「三菜 + 随附」：附品档废止，随附档（slot5）改挂一件真实商品。
+        这个模板若含附品，保存时那一件会被移除（服务端也会把 slot4 判为「多了不允许的档位」），
+        所以必须点名告诉运营「少的是哪道菜」，并让他自己为随附档选一件主食/饮品。
+      -->
+      <el-alert
+        v-if="!frozen && legacySlot4Items.length"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="dialog__alert"
+      >
+        <template #title>
+          本组合含<strong>已废止的「附品」档位</strong>：
+          {{ legacySlot4Items.map((i) => i.name).join('、') }}。保存后构成将变为
+          <strong>「三菜 + 随附」</strong>，附品档会被移除（该商品不会被保留）。
+          请为随附档选一件主食（饭类 = 米饭）或饮品后才能保存。
+        </template>
+      </el-alert>
+
       <el-form label-width="88px">
         <el-form-item label="组合名">
           <el-input v-model="editForm.name" maxlength="64" show-word-limit />
@@ -134,14 +155,14 @@
               <span class="edit-slot__name">{{ slot.label }}</span>
               <el-select
                 v-model="editPicked[slot.value]"
-                :placeholder="`选择${slot.label}`"
+                :placeholder="editSlotPlaceholder(slot.value)"
                 filterable
                 clearable
                 :disabled="frozen"
                 style="flex: 1"
               >
                 <el-option
-                  v-for="d in dishOptions"
+                  v-for="d in editDishOptions"
                   :key="d.id"
                   :label="`${d.name} · ${d.supplierName ?? '—'}`"
                   :value="d.id"
@@ -149,8 +170,17 @@
                 />
               </el-select>
             </div>
+            <!-- 旧模板的已废止档位（当前只可能是「附品」）—— 只读列出，不进下拉：保存后它就不存在了 -->
+            <div v-if="!frozen && legacySlot4Items.length" class="edit-slot edit-slot--legacy">
+              <span class="edit-slot__name">{{ legacySlotLabel }}</span>
+              <span class="edit-slots__legacy">
+                {{ legacySlot4Items.map((i) => i.name).join('、') }}
+                <el-tag type="info" size="small" effect="plain">已废止 · 保存后移除</el-tag>
+              </span>
+            </div>
             <p class="edit-slots__note">
-              随附米饭由集散中心统一供应（¥2/件）· 不建商品项，故不在此列。
+              随附档挂一件<strong>真实商品</strong>：饭类挂主食（米饭）、快消挂饮品 ——
+              它计入商品成本，换种类就是换挂的商品。「附品」档位已废止，故不在此列。
             </p>
           </div>
         </el-form-item>
@@ -188,7 +218,7 @@
  * 套餐模板库（D6 + **D7b 编辑**）· 原型 P29
  *
  * ⚠️ D6 只提供查询，`usedCount` 由服务端按「**未取消的分配**」聚合得出（不是前端数出来的）。
- *    套餐的**新建**走 D7（`/meal/edit` 页）——「一饭四菜」需要一边选菜一边看成本，
+ *    套餐的**新建**走 D7（`/meal/edit` 页）——「三菜 + 主食」需要一边选菜一边看成本，
  *    塞进弹窗里体验会很差。
  *
  * ⭐ M5-15 新增 D7b 编辑：此前本页**只读**，模板**只增不改** ——
@@ -197,6 +227,11 @@
  *
  * ⚠️ 编辑的两级可变性由**服务端**裁定（`30019`），前端按 `usedCount` 预先禁用
  *    构成与售价两个入口 —— 前端禁用只是体验，真正的闸门在 `updateTemplate`。
+ *
+ * ⚠️ **本弹窗不提供改 `kind`（套餐类型）的能力**，`saveEdit` 也刻意不传 `kind`：
+ *    服务端 `updateTemplate` 在 `dto.kind === undefined` 时沿用模板既有 kind，
+ *    一旦传了就可能把模板类型改错（连同品类隔离一起失守）。
+ *    要换类型请用「新建组合」另存一条 —— 两类的商品候选集完全不同，不适合就地改。
  */
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -205,8 +240,13 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { fetchItemOptions, fetchMealTemplates, updateMealTemplate } from '@/api/meal';
 import type { ItemOption, SetMealTemplateRow, UpdateTemplatePayload } from '@/api/meal';
 import { ApiError } from '@/api/request';
-import { SET_MEAL_COMPOSITION, SET_MEAL_SLOT_LABEL } from '@abox/shared-utils';
+import {
+  SET_MEAL_COMPOSITION,
+  SET_MEAL_SELECTABLE_SLOTS,
+  SET_MEAL_SLOT_LABEL,
+} from '@abox/shared-utils';
 import { fenToCny } from '@/utils/format';
+import { categoryFitsKind, type MealKind } from './composition';
 
 const router = useRouter();
 
@@ -235,15 +275,52 @@ const editForm = reactive({
   status: 1,
 });
 
-/** 可编辑的菜位（= 「一饭四菜」的四个档位，主食档不入列） */
-const editSlots = [1, 2, 3, 4].map((v) => ({
+/**
+ * 可编辑的档位 = `SET_MEAL_SELECTABLE_SLOTS` = `[1,2,3,5]`（**不硬编码**）。
+ *
+ * ⚠️ 这里此前写死 `[1,2,3,4]`（注释还写着「= 一饭四菜的四个档位，主食档不入列」），
+ *    于是编辑保存的 payload 恒为 `[1,2,3,4]`：**缺随附、多附品** ——
+ *    饭类必被服务端 `10001` 打回；快消服务端不校验构成，会"保存成功"却把
+ *    随附档的饮品静默换成附品档的商品。2026-11-26 起构成是「三菜 + 随附」，
+ *    slot4「附品」已废止，故本集合由共享常量派生，与服务端允许集恒等。
+ */
+const editSlots = SET_MEAL_SELECTABLE_SLOTS.map((v) => ({
   value: v,
   label: SET_MEAL_SLOT_LABEL[v] ?? String(v),
 }));
 const editPicked = reactive<Record<number, number | undefined>>({});
 
+/** 正在编辑的模板类型 —— 决定候选商品按哪个品类轴筛（饭类现做菜 / 快消预包装） */
+const editingKind = ref<MealKind>('meal');
+
+/** 候选商品：按模板类型过滤，判据与服务端品类隔离逐字同源（见 ./composition.ts） */
+const editDishOptions = computed(() =>
+  dishOptions.value.filter((d) => categoryFitsKind(editingKind.value, d.category)),
+);
+
+/**
+ * 旧模板里落在**已废止档位**上的条目（当前只可能是 slot4「附品」）——
+ * 只在弹窗里只读列出并提示"保存后移除"。
+ * 静默丢掉运营放在附品档的那道菜，等于替他改了菜单还不说一声。
+ */
+const legacySlot4Items = ref<Array<{ slot: number; itemId: number; name: string }>>([]);
+
+/** 已废止档位的中文名（一律「附品」，取不到就写死兜底，绝不让它显示成数字） */
+const legacySlotLabel = computed(() => {
+  const slot = legacySlot4Items.value[0]?.slot;
+  return slot === undefined ? '附品' : (SET_MEAL_SLOT_LABEL[slot] ?? String(slot));
+});
+
 /** 已排期 ⇒ 构成与售价冻结（与服务端 `MEAL_TEMPLATE_IN_USE` 同一判据） */
 const frozen = computed(() => (editing.value?.usedCount ?? 0) > 0);
+
+function editSlotPlaceholder(slot: number): string {
+  const label = SET_MEAL_SLOT_LABEL[slot] ?? String(slot);
+  if (slot === SET_MEAL_COMPOSITION.stapleSlot) {
+    return editingKind.value === 'fmcg' ? '选择饮品 / 随附' : '选择主食（米饭等）';
+  }
+  return `选择${label}`;
+}
 
 function isDishUsedInEdit(itemId: number, exceptSlot: number): boolean {
   return editSlots.some((s) => s.value !== exceptSlot && editPicked[s.value] === itemId);
@@ -251,6 +328,8 @@ function isDishUsedInEdit(itemId: number, exceptSlot: number): boolean {
 
 async function openEdit(row: SetMealTemplateRow): Promise<void> {
   editing.value = row;
+  // kind 来自接口响应 ⇒ 边界兜底（历史上服务端可能漏字段，此时退化为 meal，与服务端默认一致）
+  editingKind.value = row.kind === 'fmcg' ? 'fmcg' : 'meal';
   editForm.name = row.name ?? '';
   editForm.price = Number((row.priceFen / 100).toFixed(2));
   editForm.oneLiner = row.oneLiner ?? '';
@@ -259,6 +338,14 @@ async function openEdit(row: SetMealTemplateRow): Promise<void> {
   for (const item of row.items) {
     if (editSlots.some((s) => s.value === item.slot)) editPicked[item.slot] = item.itemId;
   }
+  // 已废止档位（当前只可能是 slot4）→ 只读提示，绝不静默丢弃
+  legacySlot4Items.value = row.items
+    .filter((item) => !editSlots.some((s) => s.value === item.slot))
+    .map((item) => ({
+      slot: item.slot,
+      itemId: item.itemId,
+      name: item.name ?? `商品 ${item.itemId}`,
+    }));
   dialogOpen.value = true;
 
   if (!dishOptions.value.length) {
@@ -279,6 +366,11 @@ async function saveEdit(): Promise<void> {
     return;
   }
 
+  /**
+   * ⚠️ 刻意**不传 `kind`**：服务端 `updateTemplate` 在 `dto.kind === undefined` 时
+   * 沿用模板既有 kind，而本弹窗不提供改类型的能力 —— 传了反而可能把模板 kind 改错
+   * （改错之后品类隔离会跟着失守：饭类模板里挂着预包装单品，或反之）。
+   */
   const payload: UpdateTemplatePayload = {
     name: editForm.name.trim(),
     // 空串 → null = 清空（服务端语义：不传=不改 / 传 null=清空）
@@ -287,15 +379,24 @@ async function saveEdit(): Promise<void> {
   };
 
   if (!frozen.value) {
-    const empty = editSlots.filter((s) => editPicked[s.value] === undefined);
-    if (empty.length) {
-      ElMessage.warning(
-        `还差 ${empty.map((s) => s.label).join(' / ')} —— ${SET_MEAL_COMPOSITION.rule}`,
-      );
+    // 校验按模板类型分叉（与服务端一致）：饭类四档全必填；快消只要求整单 ≥1 件。
+    if (editingKind.value === 'meal') {
+      const empty = editSlots.filter((s) => editPicked[s.value] === undefined);
+      if (empty.length) {
+        ElMessage.warning(
+          `还差 ${empty.map((s) => s.label).join(' / ')} —— ${SET_MEAL_COMPOSITION.rule}`,
+        );
+        return;
+      }
+    } else if (!editSlots.some((s) => typeof editPicked[s.value] === 'number')) {
+      ElMessage.warning('快消套餐至少要选择 1 件商品');
       return;
     }
     payload.price = editForm.price;
-    payload.items = editSlots.map((s) => ({ slot: s.value, itemId: editPicked[s.value]! }));
+    // 只提交**已选**的档位：快消套餐允许留空档，照旧 `map(所有档位)` 会送出 itemId=undefined。
+    payload.items = editSlots
+      .filter((s) => typeof editPicked[s.value] === 'number')
+      .map((s) => ({ slot: s.value, itemId: editPicked[s.value]! }));
   }
 
   saving.value = true;
@@ -468,6 +569,16 @@ onMounted(() => {
     font-size: $fs-caption;
     line-height: 1.7;
   }
+
+  /** 已废止档位（附品）的只读回显 —— 与下拉行同缩进，但明确"不可选、保存后移除" */
+  &__legacy {
+    display: flex;
+    align-items: center;
+    gap: $space-1;
+    color: $c-text-weak;
+    text-decoration: line-through;
+    text-decoration-color: $c-border;
+  }
 }
 
 .edit-slot {
@@ -480,6 +591,10 @@ onMounted(() => {
     width: 48px;
     flex: none;
     font-weight: 600;
+  }
+
+  &--legacy {
+    color: $c-text-weak;
   }
 }
 </style>

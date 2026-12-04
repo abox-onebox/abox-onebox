@@ -77,6 +77,26 @@ export const SET_MEAL_COMPOSITION = {
 } as const;
 
 /**
+ * 后台「商品构成」里应当出现的档位 = 必选档 ∪ 随附档 = `[1, 2, 3, 5]`。
+ *
+ * ⭐ 2026-12-04：此前后台两处各自推导档位集合，一处硬编码 `[1, 2, 3, 4]`
+ *   （`views/meal/template.vue`），一处用 `slots.filter((s) => !s.isStaple)`
+ *   （`views/meal/edit.vue`）—— slot4 不是 staple，于是它留了下来。
+ *   **两者都产不出合法模板**：payload 恒为 `[1,2,3,4]` ⇒ 缺 slot5、多 slot4，
+ *   饭类套餐必然被 `assertComposition` 打回（`10001`）；而 fmcg 套餐服务端根本不校验
+ *   构成 ⇒ 保存"成功"，却把随附档的饮品**静默换成了附品档的商品**。
+ *
+ * ⚠️ 本集合必须与服务端 `assertComposition` 的**允许集恒等**：
+ *   `slots.filter((s) => s !== STAPLE_SLOT && !REQUIRED_SLOTS.includes(s))` 判为「多了」
+ *   的，正是本集合之外的档位（当前只有 slot4「附品」，该档 2026-11-26 起已废止）。
+ *   改一处必须改两处（`apps/api-server/src/common/utils/meal-template.ts` 里那份硬拷贝）。
+ */
+export const SET_MEAL_SELECTABLE_SLOTS: readonly number[] = [
+  ...SET_MEAL_COMPOSITION.requiredSlots,
+  SET_MEAL_COMPOSITION.stapleSlot,
+];
+
+/**
  * 档位文案（`ab_set_meal_item.slot`：1–5）· **唯一真源**
  *
  * 服务端（后台编排 / 订单导出）与用户端（小程序展示）**共用本表**。
