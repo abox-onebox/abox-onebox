@@ -1025,16 +1025,18 @@ async function main(): Promise<void> {
       id: 1,
       name: '红烧肉套餐',
       price: '25.80',
-      costPrice: DEMO_SUPPLIER_COST_TOTAL, // 示例值：实际按与各供应商逐菜协商价
-      oneLiner: '招牌红烧肉 · 一饭四菜',
+      // costPrice = 逐菜供价求和 = 红烧肉 7.50 + 卤蛋 1.50 + 清炒时蔬 3.00 + 米饭 1.00 = 13.00
+      costPrice: '13.00', // 示例值：实际按与各供应商逐菜协商价
+      oneLiner: '招牌红烧肉 · 本日精选',
       status: 1,
     },
     {
       id: 2,
       name: '东坡肉套餐',
       price: '29.80',
-      costPrice: '15.00',
-      oneLiner: '慢炖东坡肉 · 一饭四菜',
+      // costPrice = 逐菜供价求和 = 东坡肉 8.50 + 卤蛋 1.50 + 清炒时蔬 3.00 + 米饭 1.00 = 14.00
+      costPrice: '14.00',
+      oneLiner: '慢炖东坡肉 · 本日精选',
       status: 1,
     },
     {
@@ -1042,7 +1044,7 @@ async function main(): Promise<void> {
       name: '宫保鸡丁套餐',
       price: '25.80',
       costPrice: '13.50',
-      oneLiner: '川味宫保鸡丁 · 一饭四菜',
+      oneLiner: '川味宫保鸡丁 · 本日精选',
       status: 1,
     },
     {
@@ -1050,7 +1052,7 @@ async function main(): Promise<void> {
       name: '清真牛肉套餐',
       price: '28.80',
       costPrice: '15.50',
-      oneLiner: '清真牛肉 · 一饭四菜',
+      oneLiner: '清真牛肉 · 本日精选',
       status: 1,
     },
     {
@@ -1058,7 +1060,7 @@ async function main(): Promise<void> {
       name: '番茄鱼套餐',
       price: '28.80',
       costPrice: '15.00',
-      oneLiner: '番茄鱼片 · 一饭四菜',
+      oneLiner: '番茄鱼片 · 本日精选',
       status: 1,
     },
     {
@@ -1066,7 +1068,7 @@ async function main(): Promise<void> {
       name: '啤酒鸭套餐',
       price: '27.80',
       costPrice: '14.50',
-      oneLiner: '啤酒鸭 · 一饭四菜',
+      oneLiner: '啤酒鸭 · 本日精选',
       status: 1,
     },
     {
@@ -1074,7 +1076,7 @@ async function main(): Promise<void> {
       name: '咖喱鸡套餐',
       price: '25.80',
       costPrice: '13.00',
-      oneLiner: '台式咖喱鸡 · 一饭四菜',
+      oneLiner: '台式咖喱鸡 · 本日精选',
       status: 1,
     },
     // ⭐ 去餐化 · 快消品套餐（2026-10-15）：kind='fmcg' → 跳过一饭四菜校验、端上隐藏米饭行、切换包裹图标
@@ -1097,18 +1099,39 @@ async function main(): Promise<void> {
       status: 1,
     },
   ]);
-  // slot：1 主荤 / 2 半荤 / 3 素菜 / 4 汤 / 5 主食
+  // slot：1 主件（主荤） / 2 辅品（半荤） / 3 素品（素菜） / 4 附品（汤 · **现行构成已不含**） / 5 随附（主食）
   // ⭐ 快消品套餐改用「1 主件 / 2 辅品 / 3 素品 / 4 附品」档位（去餐化，slot 注释见 entity）
-  // 主食由集散中心统一供米（¥2/份），不计入供应商商品成本，故不建 item
+  //
+  // ⚠️ **现行构成（2026-11-26 用户裁定）**，真源 `common/utils/meal-template.ts` +
+  //    `packages/shared-utils/src/biz.ts` 的 `SET_MEAL_COMPOSITION`：
+  //      · `REQUIRED_SLOTS = [1,2,3]` —— 主件 / 辅品 / 素品 **各一道**；
+  //      · `STAPLE_SLOT = 5` —— **饭类必填**，即「三菜 + 主食」；
+  //      · slot 4（附品 / 汤）**已不在允许档位内**：`extra = slots.filter(s => s !== 5 &&
+  //        !REQUIRED_SLOTS.includes(s))` 会把它判成「多了不允许的档位」。
+  //      · 旧口径「主食由集散中心统一供米（¥2/份）、不计入供应商商品成本、故不建 item」
+  //        **已作废**（`common/utils/staple-row.ts` 头注亦明写该口径作废）。现在主食就是
+  //        普通商品项（item 13 米饭 / `category='staple'` / supplier 10 / ¥1.00），
+  //        必须挂在模板的 slot 5 上 —— 端上首页「主食行」读的就是它
+  //        （`splitStapleRow(rawItems)` 只认 `slot === 5`；缺了整行**静默不渲染、接口不报错**）。
+  //
+  // ⭐ 模板 1 / 2 **已按现行构成修正**为「三菜 + 主食」：它们有 active 排期在用
+  //    （#1520/#1521/#1522/#1525），正是「首页主食行不渲染」这个缺陷的直接现场。
+  // ⛔ 模板 3–7 **故意保留旧四档** `[1,2,3,4]`（模板 4 连 slot2 都没有，一并保留），
+  //    作为「存量旧构成」样本：`scripts/e2e-m3.mjs` 的 D6 靠模板 3 验「后台模板库要把
+  //    **不合新口径的历史模板**也照实列出来」。别"顺手"把它们也改成三菜 + 主食 ——
+  //    那会让 D6 的存量兼容断言失去样本、直接转红。
   await smiRepo.save([
     { setMealId: 1, itemId: 1, supplierId: 1, slot: 1, shareAmount: '7.50' },
     { setMealId: 1, itemId: 6, supplierId: 3, slot: 2, shareAmount: '1.50' },
     { setMealId: 1, itemId: 4, supplierId: 2, slot: 3, shareAmount: '3.00' },
-    { setMealId: 1, itemId: 7, supplierId: 4, slot: 4, shareAmount: '2.00' },
+    // ⭐ slot 5 = 随附（主食）：端上首页「主食行」唯一数据来源（`splitStapleRow` 只认 slot===5）。
+    //    ⛔ 别退回 slot: 4 / itemId: 7（旧「一饭四菜」里的汤）—— 那会让首页主食行静默消失。
+    { setMealId: 1, itemId: 13, supplierId: 10, slot: 5, shareAmount: '1.00' },
     { setMealId: 2, itemId: 2, supplierId: 1, slot: 1, shareAmount: '8.50' },
     { setMealId: 2, itemId: 6, supplierId: 3, slot: 2, shareAmount: '1.50' },
     { setMealId: 2, itemId: 4, supplierId: 2, slot: 3, shareAmount: '3.00' },
-    { setMealId: 2, itemId: 7, supplierId: 4, slot: 4, shareAmount: '2.00' },
+    // ⭐ slot 5 = 随附（主食），同模板 1：这是 #1522 / #1525 active 排期在用的模板。
+    { setMealId: 2, itemId: 13, supplierId: 10, slot: 5, shareAmount: '1.00' },
     { setMealId: 3, itemId: 9, supplierId: 1, slot: 1, shareAmount: '6.50' },
     { setMealId: 3, itemId: 6, supplierId: 3, slot: 2, shareAmount: '1.50' },
     { setMealId: 3, itemId: 4, supplierId: 2, slot: 3, shareAmount: '3.00' },

@@ -1633,22 +1633,56 @@ async function main() {
   const tpl1 = (tpls.body?.data?.list ?? []).find((t) => t.id === 1);
   assert(tpls.body?.code === 0 && !!tpl1, 'D6 模板库可查询', `total=${tpls.body?.data?.total}`);
   /**
-   * ⚠️ 这条断言检的是**旧数据兼容性**，不是新模型的形状 —— 故意保留原样。
+   * ⚠️ **2026-12-04 起种子模板 1 / 2 已按现行构成修正**为「三菜 + 主食」
+   *    （主件 / 辅品 / 素品 + slot5 米饭，见 `seed.ts` 的模板明细段）。
+   *    改前它们是没有主食的**旧四档** `[1,2,3,4]`，而那正是「首页主食行整行不渲染」的现场：
+   *    `splitStapleRow(rawItems)` 只认 `slot === 5` ⇒ `rice = null` ⇒ 端上 `v-if="daily.rice"` 整行消失。
+   *    ⇒ 本行现在验的是**现行构成**的读取，不再是「旧数据兼容」。
    *
-   * 种子模板 1（红烧肉套餐）的明细是 2026-11-26 之前的**旧四档** `[1,2,3,4]`
-   * （主荤/半荤/素菜/汤，无主食），所以它确实是 4 项、每项都有档位文案。
-   * 「一饭四菜」这个词描述的**就是这份数据**（旧口径），因此**不改名**：
-   * 改成「三菜 + 主食」反而会是假话（这份数据里没有主食）。
-   *
-   * 它守的是：读路径对**存量**旧构成仍能正常出明细 + 档位文案（后台模板库要能
-   * 把历史模板列出来，哪怕它不符合新口径）。新口径的构造校验由 D7 那串用例守。
-   * ⛔ 若将来有人把种子模板 1 改成「三菜 + 主食」，`itemCount` 会变 5、本行立刻红 ——
-   *    那时该改的是这条断言与其注释，而不是反过来把种子改回去。
+   * 旧数据兼容的覆盖**没有丢**，由紧随其后的两条承接：
+   *   · 「存量旧四档仍可读」指向模板 3（故意保留的历史构成样本）；
+   *   · 「必须有 slot5」是本缺陷的**直接回归守卫**。
    */
+  const tpl1Slots = (tpl1?.items ?? []).map((i) => `${i.slot}:${i.slotLabel}`);
   assert(
-    tpl1?.itemCount === 4 && (tpl1?.items ?? []).length === 4 && !!tpl1?.items?.[0]?.slotLabel,
-    'D6 模板带菜品明细与档位文案（一饭四菜 · 种子模板 1 是旧四档，此处验的是旧数据可读）',
-    `itemCount=${tpl1?.itemCount} items=${JSON.stringify(tpl1?.items?.map((i) => i.slotLabel))}`,
+    tpl1?.itemCount === 4 &&
+      (tpl1?.items ?? []).length === 4 &&
+      (tpl1?.items ?? []).every((i) => !!i.slotLabel) &&
+      JSON.stringify((tpl1?.items ?? []).map((i) => i.slot)) === JSON.stringify([1, 2, 3, 5]),
+    'D6 模板带菜品明细与档位文案（现行构成：三菜 + 主食 · 种子模板 1 已按 2026-11-26 口径修正）',
+    `itemCount=${tpl1?.itemCount} items=${JSON.stringify(tpl1Slots)}`,
+  );
+  /**
+   * ⛔ **本缺陷的直接回归守卫** —— 别删、别放宽、别改成「有 4 项就算过」。
+   *
+   * 端上首页「主食行」的唯一数据来源就是模板里的 `slot === 5`：
+   *   `GET /home/daily` → `meal.service.ts` 的 `splitStapleRow(rawItems)` → 只认 `slot === 5` → `rice`。
+   *
+   * 一旦有人把种子模板 1 的 slot5 删掉、或退回 slot4（旧「一饭四菜」里的汤），
+   * **没有任何接口会报错**：`rice` 变 `null`，端上 `v-if="daily.rice"` 整行静默不渲染。
+   * 「静默功能丢失」只能靠这条断言守 —— 端上代码不在这条链路的测试范围里。
+   */
+  const tpl1Staple = (tpl1?.items ?? []).find((i) => i.slot === 5);
+  assert(
+    !!tpl1Staple && /随附/.test(String(tpl1Staple.slotLabel)),
+    'D6 ⛔ 种子模板 1 必须有 slot5（随附 = 主食）—— 缺了它首页主食行整行不渲染，且接口不报错（静默功能丢失只能靠这条守）',
+    `slots=${JSON.stringify((tpl1?.items ?? []).map((i) => i.slot))} staple=${JSON.stringify(tpl1Staple)}`,
+  );
+  /**
+   * **存量旧四档仍可读**：模板 3（宫保鸡丁，`[1,2,3,4]`、明日 pending 未发布）**故意保留**旧构成，
+   * 不跟着 1/2 一起改 —— 它验的是「后台模板库要把**不合新口径的历史模板**也照实列出来」：
+   * 不得按新口径过滤、也不得报错。旧的「旧数据兼容」覆盖就落在这里。
+   * ⛔ 谁把模板 3 也改成三菜 + 主食，本行立刻红 —— 换样本前先想清楚谁承接兼容覆盖。
+   */
+  const tpl3 = (tpls.body?.data?.list ?? []).find((t) => t.id === 3);
+  const tpl3Slots = (tpl3?.items ?? []).map((i) => `${i.slot}:${i.slotLabel}`);
+  assert(
+    tpl3?.itemCount === 4 &&
+      (tpl3?.items ?? []).length === 4 &&
+      (tpl3?.items ?? []).every((i) => !!i.slotLabel) &&
+      (tpl3?.items ?? []).some((i) => String(i.slotLabel) === '附品'),
+    'D6 存量旧四档仍可读（模板 3 是故意保留的历史构成样本：后台模板库须照实列出不合新口径的模板）',
+    `itemCount=${tpl3?.itemCount} items=${JSON.stringify(tpl3Slots)}`,
   );
   assert(
     typeof tpl1?.usedCount === 'number' && tpl1.usedCount >= 2,
@@ -1797,24 +1831,27 @@ async function main() {
    *    对 `sourceSetMealId` 这一支走的是**同一份**构成校验（新建 / 编辑 / 另存三处同源，
    *    见该方法的注释：「两个调用点必须走同一份实现」）。
    *
-   * ## 拿种子模板当源会 10001，根因是一个**独立的种子数据缺陷**
+   * ## 拿种子模板当源会 10001，根因是一个**独立的种子数据缺陷** —— ✅ 2026-12-04 已修
    *
-   * 种子模板 1–7 的明细**全是旧四档** `slots=[1,2,3,4]`（主荤/半荤/素菜/**汤**），
-   * #4（清真牛肉）连 slot2 都没有、只有 `[1,3,4]` —— 而**一件 `staple` 都没有**。
-   * 而 2026-11-26 起 slot5 是**饭类必填**（`SET_MEAL_COMPOSITION.requiredSlots=[1,2,3]`
-   * + `stapleRequiredFor=['meal']`，真源 `packages/shared-utils/src/biz.ts`）：
-   *   · slot4 已**不在允许档位内** ⇒ 判「多了不允许的档位」；
+   * 📌 **修了什么**：种子模板 1（红烧肉）/ 2（东坡肉）的明细已按现行构成改为「三菜 + 主食」——
+   *    原来那第四项 `itemId 7`（酸辣汤，slot 4）换成了 `itemId 13`（米饭，slot 5），
+   *    `costPrice` 同步为逐菜供价求和（13.00 / 14.00）。缺陷现场是端上首页「主食行」整行
+   *    静默不渲染（`splitStapleRow` 只认 `slot === 5`，接口不报错），回归守卫见 D6 的
+   *    「⛔ 种子模板 1 必须有 slot5」那条。
+   *
+   * ## 那为什么本段**仍然**拿 `newTpl` 当源、不改成拿模板 1？
+   *
+   * 因为模板 **3–7 仍是旧四档** `[1,2,3,4]`（#4 清真牛肉连 slot2 都没有，只有 `[1,3,4]`），
+   * 而它们是**故意保留的存量样本**（D6 靠模板 3 验「后台模板库要把不合新口径的历史模板
+   * 也照实列出来」）。对它们来说结论不变：
+   *   · slot4 已**不在允许档位内** ⇒ 判「多了不允许的档位」（`SET_MEAL_COMPOSITION.requiredSlots=[1,2,3]`
+   *     + `stapleRequiredFor=['meal']`，真源 `packages/shared-utils/src/biz.ts`）；
    *   · 缺 slot5 ⇒ 判「缺少随附档位（随附）」。
-   * `resolvePlanAndDishes` 对 `sourceSetMealId` 走同一份校验 ⇒ **没有任何种子模板能当
-   * 合法源**（1–7 全不合法；8/9 是 `fmcg` 不走这条）。故本用例改拿刚建好的 `newTpl`
-   * （红烧肉/卤蛋/清炒时蔬/米饭 = 三菜 + 主食）当源。
    *
-   * ⛔ **这不是「夹具偷懒」**：根因在种子，而**修种子模板属独立一批**。本批不动它 ——
-   *    `e2e-m3` 有 14+ 处读 `ab_set_meal`，其中若干条**直接读明细并写死旧四档的条数/菜号**
-   *    （典型：D6「模板带菜品明细」断言 `itemCount === 4`、D49 的 `m1 = 1,6,4,7` 注释、
-   *    以及按 `set_meal_id` 取 `item_id` 的份数推导），贸然给模板 1 补一条 slot5
-   *    会造出新的红 —— 那些是**另一批**要一起改的断言，不该混进本次改动。
-   *    换句话说：种子缺陷照实留在种子里、由本注释指认，比「顺手补一格让本段变绿」诚实。
+   * 「拿当前合法的模板当源」本来就是这个用例要验的姿势：源由**当次构造**（`newTpl` =
+   * 红烧肉 / 卤蛋 / 清炒时蔬 / 米饭）给出，不依赖种子里某个模板恰好合法 —— 种子再调整，
+   * 本段都不该跟着抖。⛔ 别改成 `sourceSetMealId: 3`（旧四档）：那会红在构成校验上，
+   * 而红的原因与本用例要守的「另存复制明细」无关。
    */
   const cloneTpl = await call('POST', '/admin/meal/templates', {
     token: adminToken,
@@ -2258,7 +2295,7 @@ async function main() {
       detA.body?.code === 0 &&
         dA?.items?.length === 4 &&
         dA.dishes.every((x) => !!x.slotLabel && !!x.name),
-      'D9 详情含一饭四菜明细与档位文案',
+      'D9 详情含明细与档位文案（订单明细快照落的是「三菜 + 主食」4 项，与现行构成一致）',
       `items=${dA?.items?.length} slots=${JSON.stringify(dA?.items?.map((x) => x.slotLabel))}`,
     );
     assert(
@@ -8542,8 +8579,9 @@ async function main() {
       );
 
       // 期望值**从库里推导**，不写死数字：套餐 m1 与 m2 的菜品有重叠
-      // （m1 = 1,6,4,7 / m2 = 2,6,4,7 —— 6、4、7 是「一菜多套餐」的常见形状）。
-      // 若把 m1 的菜一律按「只属于 m1」期望 +5，共享菜就会红：实测 #4/#6 是 8 而不是 5。
+      // （m1 = 1,6,4,13 / m2 = 2,6,4,13 —— 6、4、13 是「一菜多套餐」的常见形状；
+      //   13 = 米饭：2026-12-04 种子模板 1/2 改成「三菜 + 主食」后它同时出现在两个模板里）。
+      // 若把 m1 的菜一律按「只属于 m1」期望 +5，共享菜就会红：实测 #4/#6/#13 是 8 而不是 5。
       // ⭐ 这恰恰是 D49 必须**按菜品合并**而非按套餐展开的直接证据 —— 拆开就两行各 5。
       const dishSetOf = (mealId) =>
         new Set(

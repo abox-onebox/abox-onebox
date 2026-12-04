@@ -402,7 +402,23 @@ async function run() {
     'M1-⑤ 倒计时锚在 T-1 24:00（+08:00）',
     `countdownSec=${d?.countdownSec} cutoffAt=${d?.cutoffAt}`,
   );
-  assert((d?.items?.length ?? 0) >= 4, '套餐含一饭四菜', `items=${d?.items?.length}`);
+  // ⚠️ 2026-12-04 现行构成是「**三菜 + 主食**」：`items` 只放**菜品**（主件/辅品/素品），
+  //    主食（模板 slot5）由服务端 `splitStapleRow` **拆到独立字段 `rice`**。
+  //    故这里不能再断言 `items.length >= 4` —— 主食根本不在 `items` 里。
+  assert(
+    (d?.items?.length ?? 0) >= 3,
+    '套餐含三菜（主件 / 辅品 / 素品各一道，菜品走 items）',
+    `items=${d?.items?.length}`,
+  );
+  /* ⭐ 本缺陷（2026-12-04 报）的**端到端回归守卫**：首页「主食行」整行不渲染，根因就是
+   *    模板里没有 `slot === 5` ⇒ `splitStapleRow` 返回 null ⇒ `rice` 为空 ⇒ 端上
+   *    `v-if="daily.rice"` 整行消失，而**接口一声不响**（code=0、没有任何字段报缺失）。
+   *    ⇒ 只看「HTTP 200 + items 有菜」永远发现不了它，必须单独断 `rice`。 */
+  assert(
+    typeof d?.rice === 'string' && d.rice !== '',
+    'U1 主食行有数据（`rice` 非空）—— 缺了端上首页主食行整行不渲染，且接口不报错',
+    `rice=${JSON.stringify(d?.rice)} items=${d?.items?.length}`,
+  );
   assert(
     d?.items?.every((x) => !('unitPrice' in x) && !('cost' in x)),
     'C8 用户端菜品视图不含供价',
@@ -501,14 +517,36 @@ async function run() {
   // 而溯源页是用户拿着店名去平台点单的依据，跳错家是这一页最坏的一类错误。
   //
   // 故不只断言「字段存在」，而是逐菜对账：同菜名 ⇒ 同 id、同展示名。
+  //
+  // ⚠️ 2026-12-04：两侧**不再是同一集合**，方向必须写成「U1 ⊆ U5」，不能写成相等 ——
+  //    U1（首页）的 `items` 只放菜品，主食被 `splitStapleRow` 拆到 `rice`（只带名字，不带
+  //    supplierId）；而 U5（溯源页）列的是**整盒的全部出品方**，含主食米饭（供应商 10）。
+  //    端上真正依赖的语义是「首页能显示的每一家，溯源页都要能按 id 找到它」—— 那正是 ⊆。
+  //    ⛔ 别改回 `JSON.stringify(U1) === JSON.stringify(U5)`：那会要求「首页必须列出主食的
+  //       供应商 id」，与「items 只放菜品」的现行设计直接冲突，只能靠改回去或删断言变绿。
   const u1SupIds = [...new Set((d?.items ?? []).map((x) => x.supplierId))].sort((a, b) => a - b);
   const u5SupIds = [...new Set((t?.items ?? []).map((x) => x.supplier?.id))].sort((a, b) => a - b);
+  /**
+   * ⭐ **收紧：U5 \ U1 至多只有主食那一家的供应商**（2026-12-04）
+   *
+   * 只写 `U1 ⊆ U5` 太弱：若溯源页多混进一家**不相干**的供应商（数据串了、`supplier.id`
+   * 取错了别的字段），⊆ 照样绿 —— 而「溯源页多出不相干的一家」正是这一页最坏的一类错误
+   * （用户拿着店名去平台点单，跳错家）。
+   *
+   * 写成「多出来的不超过 1 家」，才与「`items` 只放菜品、主食被 `splitStapleRow` 拆到
+   * `rice`」这个设计**恰好对上**：整盒比首页多出来的，只该有主食那一家。
+   *
+   * ⚠️ 用 `<= 1` 而不是 `=== 1`：主食供应商若同时也供某道菜（`supplier_id` 可重复，
+   *    前期一人多菜），去重后多出来的就是 0 家 —— 那是**合法数据**，不是缺陷。
+   */
+  const u5Only = u5SupIds.filter((x) => !u1SupIds.includes(x));
   assert(
     u1SupIds.length > 0 &&
       u1SupIds.every((x) => Number.isInteger(x) && x > 0) &&
-      JSON.stringify(u1SupIds) === JSON.stringify(u5SupIds),
-    'M5-17 U1 `items[].supplierId` 与 U5 `supplier.id` 同源（端上按 id 定位才可能跳对家）',
-    `U1=${u1SupIds.join(',')} U5=${u5SupIds.join(',')}`,
+      u1SupIds.every((x) => u5SupIds.includes(x)) &&
+      u5Only.length <= 1,
+    'M5-17 U1 `items[].supplierId` 与 U5 `supplier.id` 同源（端上按 id 定位才可能跳对家）· 溯源页至多多出主食那一家',
+    `U1=${u1SupIds.join(',')} U5=${u5SupIds.join(',')} 仅U5有=${u5Only.join(',') || '（无）'}`,
   );
   assert(
     (d?.items ?? []).every((x) => {

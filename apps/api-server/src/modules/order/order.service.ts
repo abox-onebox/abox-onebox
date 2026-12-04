@@ -57,6 +57,7 @@ import { WX_PAY_PROVIDER, WxPayProvider } from '../../providers/wx-pay/wx-pay.pr
 import { RefundApplyPayload } from '../../queues/queue-payloads';
 import { RatingService } from '../rating/rating.service';
 import { CommissionService } from '../finance/commission.service';
+import type { AccrueForOrdersResult } from '../finance/commission.service';
 import { RefundService } from '../finance/refund.service';
 import { LeaderPromotionService } from '../team-leader/promotion.service';
 import { CouponService } from '../coupon/coupon.service';
@@ -1480,6 +1481,43 @@ export class OrderService {
     const promotions: AutoConfirmByDateResult['promotions'] = [];
     /** ⭐ F-10：「钱停住了」的原因一律进这里（与 `settlePending` 的 `skippedReasons` 同名同义） */
     const skippedReasons: string[] = [];
+    /**
+     * ⭐ **计佣侧的跳过原因聚合**（2026-12-04 新增 · 可观测性）
+     *
+     * ## 为什么必须补这一块
+     * `skippedReasons` 原先只收「团长已注销」一类。而 `accrueForOrders` 内部有**四个
+     * `continue`**（自购未解锁 / 未归属本团长 / 自购×当下停职 / 他人单×收口时刻停职），
+     * **一条都不进**这里。于是日志只会说：
+     *
+     *     自动确认 date=2026-05-10 确认 6 单（0 份 / 1 个团长）计佣 ¥0.00
+     *
+     * —— **「6 单」和「0 份」同时出现，却说不出为什么**。2026-12-04 排查 `§29` 那 16 条
+     * 红时，正是被这句话卡了半小时：确认了事实、没有计佣对象，两种可能（自购 / 未归属）
+     * 在日志上长得一模一样，只能去读代码。
+     *
+     * ## 为什么聚合、不逐单
+     * 一批 50 单若逐单 push，WARN 会刷成 50 行，「哪一类问题」反而看不见。
+     * 聚合后每类最多一行，带上单数 —— 运营一眼能判「要不要动作」。
+     *
+     * ## ⚠️ 四类**绝不能合并**（见 `AccrueForOrdersResult` 各字段注释）
+     *   · `self`（自购未解锁）= 规矩如此，**无需动作**；
+     *   · `unattributed`（未归属）= 归属缺失，**要查**这单为什么没有团长；
+     *   · `inactiveSelf`（自购 × 当下停职）= 停职者不给返点，查人事流程；
+     *   · `inactiveOther`（他人单 × 收口时刻停职）= **停职后还有人把单收口了**，要查派单/交付。
+     * 合成一个数，四种处置就分不开，等于把业务线索吃掉。
+     */
+    const accSkip = {
+      self: 0,
+      unattributed: 0,
+      inactiveSelf: 0,
+      inactiveOther: 0,
+      /**
+       * ⚠️ 语义是**放行**，不是跳过 —— 这些单的佣金**已经照发**。
+       * 它衡量的是「状态留痕写点覆盖得够不够」，与「业务上有人违规派单」是两件不同的事。
+       * 文案里必须说清，否则运营会反向理解成「有 N 单没给钱」。
+       */
+      noStatusLog: 0,
+    };
     /** 本次**真正**推进成功的订单 id（用于算「异常快照里有几单已被收口」） */
     const confirmedIds = new Set<number>();
     let confirmedCount = 0;
@@ -1610,16 +1648,46 @@ export class OrderService {
 
         // 计佣：只对**本次真正推进**的单计（口径与 L9 共用 `accrueForOrders`，写 pending）
         // ⚠️ F-10：团长不可收款 ⇒ 一分钱都不计（也不写 pending），避免次日自动变成悬空钱
-        const acc: { count: number; quantity: number; amountFen: number; orderNos: string[] } =
-          canReceive
-            ? await this.commission.accrueForOrders(leader, transitioned, 'FLEX_MANUAL', m)
-            : { count: 0, quantity: 0, amountFen: 0, orderNos: [] };
+        /**
+         * ⚠️ 类型必须是 `AccrueForOrdersResult`，**不能写回手写内联形状**（2026-12-04 订正）
+         *
+         * 原先这里写的是 `{ count; quantity; amountFen; orderNos }` 四个字段 —— 于是
+         * `acc.selfSkipped` / `acc.unattributedSkipped` 这些字段**静态上根本拿不到**，
+         * 跳过原因也就顺理成章地没人去用（TS 直接报「属性不存在」）。
+         * **类型把可观测性挡掉了**，而运行时那些字段一直都在。
+         */
+        const acc: AccrueForOrdersResult = canReceive
+          ? await this.commission.accrueForOrders(leader, transitioned, 'FLEX_MANUAL', m)
+          : {
+              count: 0,
+              quantity: 0,
+              amountFen: 0,
+              orderNos: [],
+              // 不可收款时压根没进计佣判定，故四类跳过恒 0 —— 它本身的原因见上方
+              // `canReceive === false` 的 `skippedReasons`（团长已注销）。
+              selfSkipped: 0,
+              unattributedSkipped: 0,
+              inactiveSelfSkipped: 0,
+              inactiveOtherSkipped: 0,
+              noStatusLogPassed: 0,
+              selfAccrued: 0,
+            };
         return { transitioned, acc };
       });
 
       confirmedCount += outcome.transitioned.length;
       confirmedQuantity += outcome.acc.quantity;
       commissionFen += outcome.acc.amountFen;
+      /**
+       * ⭐ 计佣侧跳过原因聚合（见 `accSkip` 定义处）
+       * `accrueForOrders` 对本团长的 `transitioned` 是**整批一次**调用，
+       * 故这里的计数本身就等于「该团长在本批被跳过的单数」，无需再分摊。
+       */
+      accSkip.self += outcome.acc.selfSkipped;
+      accSkip.unattributed += outcome.acc.unattributedSkipped;
+      accSkip.inactiveSelf += outcome.acc.inactiveSelfSkipped;
+      accSkip.inactiveOther += outcome.acc.inactiveOtherSkipped;
+      accSkip.noStatusLog += outcome.acc.noStatusLogPassed;
       for (const o of outcome.transitioned) confirmedIds.add(Number(o.id));
 
       if (outcome.transitioned.length) {
@@ -1807,6 +1875,18 @@ export class OrderService {
               ? await this.commission.accrueForOrders(selfLeader, [o], 'FLEX_MANUAL', m)
               : null;
           const credited = acc?.count ?? 0;
+          /**
+           * ⭐ 同上（见 `accSkip` 定义处）。
+           * ⚠️ 与 byLeader 分支的差别：本分支是**逐单**调用 `accrueForOrders`，
+           *    所以这里逐单累加；`acc` 为 `null`（没找到自购团长 / 不可收款）时不计。
+           */
+          if (acc) {
+            accSkip.self += acc.selfSkipped;
+            accSkip.unattributed += acc.unattributedSkipped;
+            accSkip.inactiveSelf += acc.inactiveSelfSkipped;
+            accSkip.inactiveOther += acc.inactiveOtherSkipped;
+            accSkip.noStatusLog += acc.noStatusLogPassed;
+          }
 
           if (credited > 0 && selfLeader) {
             commissionFen += acc!.amountFen;
@@ -1879,6 +1959,42 @@ export class OrderService {
         `· 确认前履约异常 ${notDeliveredCount} 单（其中 ${abnormalConfirmed} 单已兜底收口）` +
         (operatorId ? `（操作人#${operatorId}）` : '（跑批）'),
     );
+    /**
+     * ⭐ **计佣侧跳过原因落进 WARN**（2026-12-04 补 · 见 `accSkip` 定义处）
+     *
+     * 每类最多一行、带单数，且文案直接写**该做什么动作** —— 运营不该靠读代码去判断
+     * 「自购未解锁」和「未归属」哪个要找人对账。四类的处置完全不同，故不合并。
+     */
+    if (accSkip.self) {
+      skippedReasons.push(
+        `自购未解锁返点 ${accSkip.self} 单未计佣` +
+          `（规矩如此、无需动作：团长本人订单在自购返点解锁前不发钱，解锁后照常计佣）`,
+      );
+    }
+    if (accSkip.unattributed) {
+      skippedReasons.push(
+        `未归属本团长 ${accSkip.unattributed} 单未计佣` +
+          `（**要查**：订单无归属团长或归属指向别人 —— 这条说「事实有、钱不该给他」）`,
+      );
+    }
+    if (accSkip.inactiveSelf) {
+      skippedReasons.push(
+        `自购单但团长当下已停职 ${accSkip.inactiveSelf} 单未计佣` +
+          `（停职者不给返点，查人事流程）`,
+      );
+    }
+    if (accSkip.inactiveOther) {
+      skippedReasons.push(
+        `他人单在确认收口时刻团长已停职 ${accSkip.inactiveOther} 单未计佣` +
+          `（**要查**：停职之后还有谁把这些单收口了 —— 排期没清，还是补确认批处理扫到了旧单）`,
+      );
+    }
+    if (accSkip.noStatusLog) {
+      skippedReasons.push(
+        `⚠️ 他人单在收口时刻无任何状态留痕、按旧口径放行 ${accSkip.noStatusLog} 单` +
+          `（**这些单的佣金已照发**：此数衡量的是状态写点覆盖不足，不是「有单没给钱」）`,
+      );
+    }
     // ⭐ F-10：钱被拦下的原因必须进 WARN（与 `commission-settle.task.ts:83` 同款）
     if (skippedReasons.length) {
       this.logger.warn(`自动确认 date=${date} 有跳过项：${skippedReasons.join('；')}`);

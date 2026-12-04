@@ -233,7 +233,7 @@ export class CreateSetMealTemplateDto {
   @Max(9999)
   price?: number;
 
-  @ApiPropertyOptional({ description: '一句话介绍', example: '招牌红烧肉 · 一饭四菜' })
+  @ApiPropertyOptional({ description: '一句话介绍', example: '招牌红烧肉 · 本日精选' })
   @IsOptional()
   @IsString()
   @MaxLength(128)
