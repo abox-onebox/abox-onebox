@@ -178,6 +178,9 @@ export class AuthService {
    * 4. **邀请关系不改写**（`bindOnInvite` 内部保证）—— 邀请人是历史事实。
    * 5. **USR 码不绑定 `teamLeaderId` / `buildingId`**：推荐人是普通用户，没有可跟随的团长；
    *    被推荐人归属其自身办公楼即可（申请成为团长时再决定服务楼）。
+   * 6. **自己填自己的码不算推荐**（2026-12-04）：leader 分支早就有 `isSelfLeader` 守卫，
+   *    USR 分支此前漏了 ⇒ 自荐者转正时会自己领走 5 元「推荐奖励」。两分支现在同一档处理
+   *    （LDR 给一句说明文案、USR 静默忽略，差异见 ①② 的理由）。
    *
    * ## 返回值
    * 需要**告诉用户**的提示文案（`null` = 无需提示）。
@@ -275,6 +278,24 @@ export class AuthService {
     }
 
     // kind === 'user'：USR 普通用户码 → 仅落 inviterUserId，不绑定 teamLeaderId / buildingId
+    /**
+     * ⛔ 填**自己的** USR 码：不记推荐关系（2026-12-04）
+     *
+     * 与上面 leader 分支「团长扫自己的码」是同一个洞的另一半：`markFormal` 会按
+     * `inviter_user_id` 发 5 元 referral 券，而 `couponService.grant` 不校验用户存在性 ⇒
+     * 自荐 = 转正那天自己领自己的「推荐奖励」；且「自己推荐自己」不是招募，记进去
+     * 只会让 `listMyReferrals` 的裂变数虚增。
+     *
+     * 判据复用 `isSelfLeader`（它比的本来就是两个 `user_id`，与两侧是不是团长无关），
+     * 不在这里新写一份「同一人」的比较。
+     * 处理方式是**静默忽略**（`return null`，不弹提示）：按本方法头注 ②，USR 码的问题
+     * 不该打扰用户、更不该把人锁在门外 —— 与「推荐人不存在」同一档。
+     */
+    if (isSelfLeader(user.id, parsed.id)) {
+      this.logger.warn(`登录用户推荐码是本人（USR 自荐），已忽略：userId=${user.id}`);
+      return null;
+    }
+
     const refUser = await this.userRepo.findOne({ where: { id: parsed.id } });
     if (!refUser) {
       this.logger.warn(`登录用户推荐码指向的用户不存在，已忽略：${inviteCode}`);

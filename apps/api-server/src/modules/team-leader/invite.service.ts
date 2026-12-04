@@ -4,6 +4,7 @@ import { EntityManager, In, Repository } from 'typeorm';
 
 import { LeaderLevel } from '@abox/shared-types';
 
+import { isLeaderActive } from '../../common/utils/leader-scope';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { now } from '../../common/utils/time';
 import { LeaderInvite, TeamLeader } from '../../database/entities/leader.entity';
@@ -95,6 +96,11 @@ export class LeaderInviteService {
    *   · `opts.inviterUserId`   —— 邀请人是**普通用户**（USR 码，非团长推荐）。
    *   两者互斥；都不传 = 自荐（无邀请人，`channel='self'`）。
    *
+   * ⚠️ 2026-12-04 起：**落库前必须过 `verifiedInviter()`** ——
+   *    入参来自 `parseReferralCode` 的**纯解码、无签名**结果（`share.service.ts`，
+   *    末尾还有「纯数字按团长 id」的联调兼容分支），不校验就等于「请求体填什么 id
+   *    就写什么 `inviter_leader_id`」。理由与取舍见该方法的注释。
+   *
    * @returns 最终生效的推荐记录
    */
   async bindOnApply(
@@ -122,15 +128,18 @@ export class LeaderInviteService {
         !existed.inviterUserId &&
         (opts.inviterLeaderId || opts.inviterUserId)
       ) {
-        existed.inviterLeaderId = opts.inviterLeaderId ?? null;
-        existed.inviterUserId = opts.inviterUserId ?? null;
+        // 只有「即将写入」的值要校验；已存在的邀请人是历史事实，不因对方今天停职而改写
+        const inviter = await this.verifiedInviter(manager, userId, opts);
+        existed.inviterLeaderId = inviter.inviterLeaderId;
+        existed.inviterUserId = inviter.inviterUserId;
       }
       return repo.save(existed);
     }
 
+    const inviter = await this.verifiedInviter(manager, userId, opts);
     return repo.save({
-      inviterLeaderId: opts.inviterLeaderId ?? null,
-      inviterUserId: opts.inviterUserId ?? null,
+      inviterLeaderId: inviter.inviterLeaderId,
+      inviterUserId: inviter.inviterUserId,
       inviteeUserId: userId,
       inviteeLeaderId: leaderId,
       channel: opts.channel ?? 'self',
@@ -138,6 +147,76 @@ export class LeaderInviteService {
       inviteeLevel: level,
       isFormal: 0,
     });
+  }
+
+  /**
+   * 落库前校验推荐人是否真实可用（2026-12-04 · 收口「申请路径推荐人零校验」）
+   *
+   * ## 为什么要查这一下
+   * 本方法的入参来自 `TeamLeaderService.apply` 的 `referralCode`，而那条链上的
+   * `parseReferralCode` 是**纯解码、无签名**（`share.service.ts`），末尾还留着
+   * 「纯数字按团长 id 处理」的本地联调兼容分支 ⇒ 请求体里填任意正整数就能把它
+   * 原样写成 `inviter_leader_id`。对照：登录路径 `AuthService.bindInvite` 走
+   * `leaderLookup.requireActiveByCode()`（码有效 + 在职），两条路径严格度本不该不一致。
+   *
+   * 脏数据本身不报错，但它能长成钱：`countFormal()` 按 `inviter_leader_id` 统计
+   * 「介绍**转正**团长数」= C2 晋级第二条件。指向「已停职团长」时，之后别人的转正
+   * 就会计入一个不该再晋级的人名下（费率 8% → 12%）。指向不存在的 id 只会在
+   * 裂变列表里多一条无名记录、永远统计不到 —— 同为脏数据，一并收掉。
+   *
+   * ## 校验不过为什么是「落 NULL」而不是「抛错」
+   * C3 口径是「申请即生效，没有人工审核」，L17 必须照常成功 —— 丢的只是推荐关系，
+   * 不能让一个坏码把整个申请卡死（同 `AuthService.bindInvite` 的降级取向）。
+   *
+   * ## `inviterUserId` 为什么也要校验
+   * 它对**晋级无贡献**（`countFormalByUser` 不进任何人的审计），但转正时
+   * `markFormal` 会按它发 5 元 referral 券，而 `couponService.grant` 不做用户存在性
+   * 校验 ⇒ 指向不存在的用户就落一张属于幽灵用户的券；填自己的 USR 码则自己领奖励。
+   * 代价是一次主键查询，一并收掉。
+   *
+   * ⚠️ 在职判据走 `isLeaderActive`（`common/utils/leader-scope.ts` 唯一实现）——
+   *    不在这里手写 `status === ACTIVE`，那正是「同一判据两份表述」的老病根。
+   * ⚠️ 事务内传入 `manager` 时用它的仓储查，与本次写入同一个快照（避免读到事务外的旧态）。
+   */
+  private async verifiedInviter(
+    manager: EntityManager | undefined,
+    inviteeUserId: number,
+    opts: { inviterLeaderId?: number | null; inviterUserId?: number | null },
+  ): Promise<{ inviterLeaderId: number | null; inviterUserId: number | null }> {
+    let inviterLeaderId = opts.inviterLeaderId ?? null;
+    let inviterUserId = opts.inviterUserId ?? null;
+
+    if (inviterLeaderId) {
+      const leaderRepo = manager ? manager.getRepository(TeamLeader) : this.leaderRepo;
+      const leader = await leaderRepo.findOne({ where: { id: inviterLeaderId } });
+      if (!leader || !isLeaderActive(leader.status)) {
+        this.logger.warn(
+          `申请推荐人不可用，推荐关系落空：invitee=${inviteeUserId} ` +
+            `inviterLeaderId=${inviterLeaderId} ` +
+            `原因=${leader ? `团长非在职(status=${leader.status})` : '团长档案不存在'}`,
+        );
+        inviterLeaderId = null;
+      }
+    }
+
+    if (inviterUserId) {
+      if (Number(inviterUserId) === Number(inviteeUserId)) {
+        this.logger.warn(`申请推荐人是自己，推荐关系落空：invitee=${inviteeUserId}`);
+        inviterUserId = null;
+      } else {
+        const userRepo = manager ? manager.getRepository(User) : this.userRepo;
+        const inviter = await userRepo.findOne({ where: { id: inviterUserId } });
+        if (!inviter) {
+          this.logger.warn(
+            `申请推荐用户不存在，推荐关系落空：invitee=${inviteeUserId} ` +
+              `inviterUserId=${inviterUserId}`,
+          );
+          inviterUserId = null;
+        }
+      }
+    }
+
+    return { inviterLeaderId, inviterUserId };
   }
 
   /**

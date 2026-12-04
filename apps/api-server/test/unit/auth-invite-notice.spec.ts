@@ -179,3 +179,53 @@ describe('AuthService.bindInvite（团长扫自己的码）', () => {
     expect(userRepo.update).toHaveBeenCalledWith(1118, { teamLeaderId: 6 });
   });
 });
+
+/**
+ * USR 自荐（2026-12-04）—— 「填自己的用户推荐码」
+ *
+ * ## 这是 leader 分支那个洞的另一半
+ * `isSelfLeader` 守卫只加在 leader 分支（团长扫自己的码）上，USR 分支只判了「推荐人存在」。
+ * 而 `markFormal` 会按 `inviter_user_id` 发 5 元 referral 券、`couponService.grant`
+ * 又不校验用户存在性 ⇒ 自荐者转正那天，券从自己名下走一圈回到自己兜里；
+ * 同时 `listMyReferrals` 的裂变数会凭空 +1（自己推荐自己不是招募）。
+ *
+ * ## 为什么两分支的「话」不同
+ * LDR 是**跟随归属**（关乎钱），出错必须说出口（`30007` / 一句说明文案）；
+ * USR 只是「谁推荐你当团长」，出问题静默忽略即可 —— 与本方法头注 ② 同一档，
+ * 不许因为一个推荐码把人锁在门外。所以这里断言的是「返回 null 且不抛」。
+ *
+ * ## 反向自证（实测）
+ * 去掉 `if (isSelfLeader(user.id, parsed.id)) { … return null; }` 那段 ⇒
+ * 下面第 1 条转红（`bindOnInvite` 被调用、推荐关系落库了），第 2 条仍绿
+ * （它走的是别人的码，与守卫无关）。
+ */
+describe('AuthService.bindInvite（USR 自己推荐自己）', () => {
+  it('USR 码指向本人 ⇒ 不落推荐关系、返回 null 且登录不失败', async () => {
+    const { call, userRepo, inviteService } = make({ userId: 1118, code: 'USR1118' });
+    // 自荐守卫在查库**之前**就返回 ⇒ findOne 不该被调用（省一次查询，也避免「先查后判」）
+    userRepo.findOne.mockResolvedValue({ id: 1118 });
+
+    const notice = await call();
+
+    expect(notice).toBeNull();
+    expect(inviteService.bindOnInvite).not.toHaveBeenCalled();
+    expect(userRepo.findOne).not.toHaveBeenCalled();
+    // 不写归属：USR 码本来就不该碰 team_leader_id / building_id
+    expect(userRepo.update).not.toHaveBeenCalled();
+  });
+
+  it('USR 码指向别人 ⇒ 照旧落 inviter_user_id（正常路径不许被守卫误伤）', async () => {
+    const { call, userRepo, inviteService } = make({ userId: 1118, code: 'USR1188' });
+    userRepo.findOne.mockResolvedValue({ id: 1188 });
+
+    const notice = await call();
+
+    expect(notice).toBeNull();
+    expect(inviteService.bindOnInvite).toHaveBeenCalledWith(
+      1118,
+      expect.objectContaining({ inviterUserId: 1188 }),
+    );
+    // USR 不写归属（见本方法头注 ⑤）
+    expect(userRepo.update).not.toHaveBeenCalled();
+  });
+});

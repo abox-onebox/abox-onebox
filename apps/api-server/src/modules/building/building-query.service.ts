@@ -25,7 +25,6 @@ import {
   DC_ACTIVE,
   canAssignOf,
   centerPair,
-  countMultiBuilding,
   coverageOf,
   dcByGroup,
   gapOf,
@@ -386,20 +385,19 @@ export class BuildingQueryService {
           return canAssignOf(b.status, gid, gid ? (groupStatusMap.get(gid) ?? null) : null);
         }).length,
       },
+      /**
+       * ⛔ 2026-12-04 删除 `multiBuildingCount`（原注释称「与原型『赵静一人管两栋』同口径」）
+       *
+       * `ab_team_leader` 上有 `uk_team_leader_user`（`migrations/1700000000000-init.ts`，
+       * **单列** `(user_id)`，不是 `(user_id, building_id)`）⇒ 一人只能一条档案、只服务
+       * `building_id` 那一栋 ⇒「同一 `user_id` 多行」在结构上不可能 > 0，该指标**恒 0**。
+       * 它曾被当作「兼管」的证据（种子里的赵静也只有一条：`userId:1004 / buildingId:6`）。
+       * 要真做「一团长管多栋」，须先改唯一索引 + 业务口径，属独立一批 —— 届时重新设计指标，
+       * 而不是把这个恒 0 的数留着让人误读。
+       */
       leaderStats: {
         assignedCount: leaders.length,
         vacantBuildingCount: vacant.length,
-        /**
-         * ⛔ **本字段恒为 0，它是死指标，不要拿它当「兼管」证据**（2026-12-03 实测）：
-         * `countMultiBuilding()` 数的是「同一 `user_id` 出现多行团长档案」，而
-         * `ab_team_leader` 上有 `uk_team_leader_user` —— `migrations/1700000000000-init.ts:78`
-         * 是 `UNIQUE KEY uk_team_leader_user (user_id)`（**单列**，不是 `(user_id, building_id)`）
-         * ⇒ 一人只能有一条档案、只能服务 `building_id` 那一栋 ⇒ 该判据在结构上不可能 > 0。
-         * 旧注释「与原型『赵静一人管两栋』同口径」是**假话**：种子里赵静只有一条
-         * （`seeds/seed.ts:897` → `userId:1004 / buildingId:6` 银泰中心 1 栋），没有任何一处建了第二栋。
-         * 字段保留只为不破前端契约；**待办：连前端 KPI 一起删**（已登记）。
-         */
-        multiBuildingCount: countMultiBuilding(leaders),
       },
       groupStats: {
         totalCount: groups.length,

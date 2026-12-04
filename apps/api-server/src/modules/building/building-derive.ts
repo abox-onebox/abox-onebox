@@ -2,7 +2,6 @@ import { DistributionGap, GroupCoverageState } from '@abox/shared-types';
 
 import { evaluateStructure } from '../../common/utils/orderability';
 import { DistributionCenter } from '../../database/entities/finance.entity';
-import { TeamLeader } from '../../database/entities/leader.entity';
 
 /**
  * 办公楼 / 楼群的**派生值** —— 从 `building-admin.service.ts` 拆出（T5 第二步）
@@ -102,14 +101,4 @@ export function canAssignOf(
   buildingGroupStatus: number | null,
 ): boolean {
   return evaluateStructure({ buildingStatus, buildingGroupId, buildingGroupStatus }).ok;
-}
-
-/** 有多少个团长同时管着**多于一栋**楼（概览页 KPI，纯派生） */
-export function countMultiBuilding(leaders: TeamLeader[]): number {
-  const byLeader = new Map<number, number>();
-  for (const l of leaders) {
-    const uid = Number(l.userId);
-    byLeader.set(uid, (byLeader.get(uid) ?? 0) + 1);
-  }
-  return [...byLeader.values()].filter((n) => n > 1).length;
 }

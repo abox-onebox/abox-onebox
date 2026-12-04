@@ -207,7 +207,6 @@ export interface BuildingOverview {
   leaderStats: {
     assignedCount: number;
     vacantBuildingCount: number;
-    multiBuildingCount: number;
   };
   groupStats: {
     totalCount: number;

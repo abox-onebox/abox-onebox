@@ -71,7 +71,7 @@
            条件，但直接写成裸 `<template>` 会触发 `vue/no-lone-template`（门禁 max-warnings=0）。
            `<block>` 在 uni-app 各端编译为无节点，语义等价。 -->
       <block>
-        <!-- 取餐信息（M5-17：把「这一单的团长是谁 / 佣金归谁」写清楚） -->
+        <!-- 配送信息（M5-17：把「这一单的团长是谁 / 佣金归谁」写清楚） -->
         <view class="card">
           <text class="card__title">
             <text class="abi abi-16">{{ I.pin }}</text> 配送信息（{{ shipModeLabel }}）
@@ -181,7 +181,7 @@
           </view>
         </view>
 
-        <!-- 取餐人信息（2026-11-18）：下单必填，团长据此认人送工位。
+        <!-- 接收人信息（2026-11-18）：下单必填，团长据此认人送工位。
              档案有值则预填免改；提交时随订单落档，下次自动带出。 -->
         <view class="card">
           <text class="card__title">
@@ -278,7 +278,7 @@
  *
  * ⭐ 版式基准 = prototype/index.html renderP3（2026-09-18 裁定「19 页逐页对齐原型」）：
  *   警示红倒计时横幅 → 套餐清单卡（菜名 + 来自：供应商，份数 × 单价 = 合计）→
- *   取餐信息卡（跟随团长 · 明天 11:30 统一分发）→ 支付方式卡 → 确认支付。
+ *   配送信息卡（跟随团长 · 明天 11:30 统一分发）→ 支付方式卡 → 确认支付。
  *   与原型的差异：备注输入**已移除**（交付铁律 · 用户侧下单字段仅「份数」一项，
  *   份数 stepper 收进套餐卡标题行（原型放在 P1，此处保留便于直接改数）。
  *
@@ -409,7 +409,7 @@ const deliverTail = computed(() =>
   isActiveLeader.value && !daily.value?.leader ? '由你自己送到工位' : '由团长统一派送，送到工位',
 );
 
-/** 取餐人信息（下单必填）：档案有值则预填，用户可改，提交时随订单回写档案 */
+/** 接收人信息（下单必填）：档案有值则预填，用户可改，提交时随订单回写档案 */
 const recipientName = ref('');
 const workstation = ref('');
 /** 进入页面时的字段快照（预填后记录）：返回拦截据此判断"是否真的改过"，避免预填被误判 */
@@ -479,7 +479,7 @@ onUnload(() => {
   disableLeaveGuard();
 });
 
-/** 取餐人信息是否已填（trim 后非空）—— 必填校验，防止空格糊弄过去 */
+/** 接收人信息是否已填（trim 后非空）—— 必填校验，防止空格糊弄过去 */
 const recipientReady = computed(() => !!recipientName.value.trim() && !!workstation.value.trim());
 
 /**
@@ -797,7 +797,7 @@ async function submit(): Promise<void> {
           {
             mealDate: d.mealDate,
             quantity: quantity.value,
-            // 取餐人信息（端上必填；服务端落订单快照并回写档案）
+            // 接收人信息（端上必填；服务端落订单快照并回写档案）
             recipientName: recipientName.value.trim(),
             workstation: workstation.value.trim(),
             // 自动选中的券（无券时不传，服务端按无券处理）
@@ -886,7 +886,7 @@ onLoad((options) => {
   if (Number.isFinite(qtyRaw) && qtyRaw >= 1) {
     quantity.value = Math.min(Math.floor(qtyRaw), ORDER_MAX_QUANTITY);
   }
-  // 预填取餐人档案（填过就有，免重复填；用户仍可改，提交时回写）
+  // 预填接收人档案（填过就有，免重复填；用户仍可改，提交时回写）
   recipientName.value = userStore.info?.recipientName ?? '';
   workstation.value = userStore.info?.workstation ?? '';
   // 预填完成后记录快照，作为返回拦截的"原始值"基准
@@ -966,7 +966,7 @@ onLoad((options) => {
   }
 }
 
-// ---- 取餐人信息（下单必填）----
+// ---- 接收人信息（下单必填）----
 .recipient-hint {
   display: block;
   margin: $space-2 0 $space-3;
@@ -1116,7 +1116,7 @@ onLoad((options) => {
   }
 }
 
-// ---- 取餐信息 ----
+// ---- 配送信息 ----
 .pickup-row {
   display: flex;
   align-items: center;

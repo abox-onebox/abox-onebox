@@ -255,13 +255,20 @@ function wantBuildingsOverview(d: Obj): string {
 
   const l = asObj(d.leaderStats);
   if (l) {
+    /**
+     * ⛔ 2026-12-04 去掉「一人多栋 N」这一句（原读 `l.multiBuildingCount`）
+     *
+     * 该指标在 schema 层不可能 > 0（`ab_team_leader` 的 `uk_team_leader_user` 是
+     * 单列 `(user_id)` ⇒ 一人一条档案、只服务一栋楼），后端已把字段删掉。
+     * 这里比 UI 更要紧：UI 只是一个灰色数字，而这里会把它变成**一句陈述**
+     * 「一人多栋 0」写进喂给 AI 的取数文本 —— AI 会照着复述一个并不存在的概念。
+     * `assignedCount` / `vacantBuildingCount` 是真指标，保留。
+     */
     const bits: string[] = [];
     const assigned = num(l.assignedCount);
     const vacant = num(l.vacantBuildingCount);
-    const multi = num(l.multiBuildingCount);
     if (assigned !== null) bits.push(`已派团长 ${assigned}`);
     if (vacant !== null) bits.push(`空缺 ${vacant}`);
-    if (multi !== null) bits.push(`一人多栋 ${multi}`);
     if (bits.length) lines.push(`团长覆盖：${bits.join(' · ')}`);
   }
 
