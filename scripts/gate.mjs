@@ -484,6 +484,20 @@ const GATES = {
    */
   'meal:cli': { cwd: '.', cmd: 'node scripts/gen-meal-template.mjs --selftest' },
   /**
+   * 后台「套餐组合」界面契约（`edit.vue` / `template.vue` / `composition.ts`）。
+   *
+   * ⛔ **为什么必须进 CI（这不是"多一道更保险"，是唯一一道）**：
+   *   `admin-web` 的 test 脚本是 `echo "admin-web: no tests" && exit 0`（零测试框架），
+   *   而 `e2e:m1/m2/m3` 全部**直调 API** 造模板 —— **绕过了这次真正改的两个 Vue 页面**。
+   *   ⇒ 界面层曾经**一条断言都没有**。代价已经付过：`edit.vue` 用
+   *   `slots.filter((s) => !s.isStaple)` 推导档位，把已废止的 slot4 留下、slot5 排除，
+   *   payload 恒为 `[1,2,3,4]`；饭类被 10001 打回、快消"保存成功"却静默换商品，
+   *   **这个缺陷活过了整整一个版本，所有门禁全绿**。
+   *   判据 9 条、毫秒级、自带反向自证（每条判据各自注入病灶且不许连带误红）。
+   * ⚠️ 它只挡「源码回退」，不替代人工点击验收（真机视觉不属它）。
+   */
+  'admin:meal-ui': { cwd: '.', cmd: 'node scripts/check-admin-meal-ui.mjs' },
+  /**
    * ⛔ 小程序端不得出现「踩踏式清态」（P1-16 防复发）。
    *
    * 缺陷本体：`pages/order-list/order-list.vue` 的四档计数是**裸调** `fetchOrders`
@@ -911,6 +925,8 @@ const ALIASES = {
     'suspend:rules',
     // 套餐模板 CLI 自测 —— 此前从没被任何门禁调过，靠自觉，实测已漂（见 GATES 里那条注释）
     'meal:cli',
+    // 后台「套餐组合」界面契约 —— e2e 直调 API 绕过 Vue 页面、admin-web 零测试框架 ⇒ 这是唯一一道界面防线
+    'admin:meal-ui',
   ],
 };
 
@@ -1009,6 +1025,13 @@ const REPORT_RE = {
   'order:edges': [/^\[自证\] \d+\/\d+ 通过$/m, /^③ 实际写入边：\d+ 条$/m, /^④ 声明边集：\d+ 条$/m],
   // meal:cli：**必须看见 passed 与 failed 两个数** —— 只断「有输出」会在 12 passed / 1 failed 时照样绿
   'meal:cli': [/^--selftest: \d+ passed, 0 failed --$/m],
+  // admin:meal-ui：⚠️ 必须同时盯「通过」「必报样本」「必不报样本」三个数 ——
+  //   只看「✓ 9/9 通过」的话，判据被删成 1 条、或自证整段被跳过，仍然会绿。
+  'admin:meal-ui': [
+    /^✓ \d+\/\d+ 通过$/m,
+    /必报样本：\d+\/\d+ 如期变红/m,
+    /必不报样本：真实未改动源码 \d+\/\d+ 不报/m,
+  ],
   // lock:version：自证汇总 + 覆盖面（扫到的源文件数与命中数；命中 0 ⇒ 白名单未命中即红，不会静默）
   'lock:version': [/^\[自证\] \d+\/\d+ 通过$/m, /^扫描 \d+ 个源文件 · 命中装饰性写法 \d+ 处$/m],
   // security:scan：**「这次到底扫没扫 git 历史」必须在汇总里看得见** —— 否则
