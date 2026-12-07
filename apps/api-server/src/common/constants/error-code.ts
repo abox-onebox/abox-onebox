@@ -332,6 +332,16 @@ export enum ErrorCode {
    * ⚠️ 也不复用 `60011` / `60010`：那是楼维度的配置/停用，与本码的「人选」无关。
    */
   LEADER_REQUIRED = 30026,
+  /**
+   * 交付异常记录不存在（2026-12-07 · 第四批）
+   *
+   * ⚠️ 不复用 `30017 DELIVERY_NOT_FOUND`：那是「配送单没有」；
+   *    本码是「配送单在、但这条异常记录不在」—— 端上动作不同
+   *    （前者整页刷新，后者只重拉异常列表）。
+   *    也不复用 `30025 DELIVERY_PROOF_NOT_FOUND`：凭证列表与异常列表是两个列表，
+   *    共用一码会让端上分不清该重拉哪个。
+   */
+  DELIVERY_INCIDENT_NOT_FOUND = 30027,
 
   /** ---- 4xxxx 支付 / 退款 / 出款 ---- */
   PAY_CREATE_FAILED = 40001,
@@ -693,6 +703,7 @@ export const ERROR_MESSAGE: Record<number, string> = {
    * 端上判据是 `data.action`，不是 message 的措辞。
    */
   [ErrorCode.LEADER_REQUIRED]: '请先选择你认识的团长，或自己申请成为团长后再下单',
+  [ErrorCode.DELIVERY_INCIDENT_NOT_FOUND]: '这条交付异常不存在或已被删除，请刷新后重试',
   [ErrorCode.MEAL_TEMPLATE_IN_USE]:
     '该套餐已排进某天的出餐计划，商品与售价不能再改（可改名称，或另存为新模板）',
   [ErrorCode.BALANCE_AMOUNT_INVALID]: '余额抵扣金额不合法',

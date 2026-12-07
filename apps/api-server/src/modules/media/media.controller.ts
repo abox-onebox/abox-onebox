@@ -4,19 +4,14 @@ import {
   UseGuards,
   UseInterceptors,
   UploadedFile,
-  Inject,
   HttpCode,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags, ApiOperation, ApiConsumes } from '@nestjs/swagger';
-import { randomUUID } from 'crypto';
 
-import { STORAGE_PROVIDER, StorageProvider } from '../../providers/storage/storage.provider';
-import { detectImageKind, extOfKind, mimeOfKind } from '../../common/utils/image-magic';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { Roles } from '../../common/decorators/auth.decorator';
-import { BizException } from '../../common/exceptions/biz.exception';
-import { ErrorCode } from '../../common/constants/error-code';
+import { MediaService, UploadedImageShape } from './media.service';
 
 /**
  * 后台 · 媒体上传（图片）
@@ -32,25 +27,20 @@ import { ErrorCode } from '../../common/constants/error-code';
  * ## 用途
  * 当前主要为「门店实拍 / 证照照片」（供应商照片墙）。上传拿到 url 后由
  * `PUT /admin/suppliers/:id/photos` 写入 `ab_supplier.store_photos`。
- */
-/**
- * 只取 `buffer` —— **刻意不声明 `originalname` / `mimetype`**
  *
- * 2026-11-29 H6：这两个字段是客户端声明，用它们决定落盘扩展名正是「扩展名与内容
- * 不符」的成因。类型上不给出，后来者想用就得显式加回来，而 `scripts/check-image-magic.mjs`
- * 会盯着这两处上传是否仍走字节判定。
+ * ## ⚠️ 员工端走的是**另一条**路由（`POST /staff/uploads`）
+ *
+ * 不把 `staff` 加进本控制器的 `@Roles`：那会让现场员工令牌能传任意图
+ * （商品图、证照），而员工端只需要传「异常现场照」。两条路由共用
+ * `MediaService.uploadImage()`（**判据只有一份**），但权限边界各自独立。
  */
-interface UploadedShape {
-  buffer: Buffer;
-}
-
 @ApiTags('后台·媒体上传')
 @ApiBearerAuth()
 @Controller('admin/uploads')
 @UseGuards(AdminGuard)
 @Roles('super_admin', 'admin', 'operator')
 export class MediaController {
-  constructor(@Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider) {}
+  constructor(private readonly media: MediaService) {}
 
   @Post()
   @HttpCode(201)
@@ -64,29 +54,7 @@ export class MediaController {
       '拿到 url 后由 `PUT /admin/suppliers/:id/photos` 写入。\n\n' +
       '⚠️ 远程图在端上真正可见的前提：域名完成 ICP 备案 + 小程序后台配置 `downloadFile` 合法域名白名单。',
   })
-  async upload(@UploadedFile() file?: UploadedShape) {
-    if (!file || !file.buffer || file.buffer.length === 0) {
-      throw new BizException(ErrorCode.PARAM_INVALID, '缺少上传文件');
-    }
-    /**
-     * ⚠️ 2026-11-29 H6：**扩展名与 Content-Type 一律由字节决定**
-     *
-     * 原写法 `extname(originalname) || '.jpg'` + `mimetype` 是纯客户端声明 ——
-     * 把 PNG 改名成 `.jpg` 就能落一个扩展名与内容不符的对象（细节见
-     * `common/utils/image-magic.ts` 头注释）。判不出格式就拒绝，不猜。
-     */
-    const kind = detectImageKind(file.buffer);
-    if (!kind) {
-      throw new BizException(ErrorCode.PARAM_INVALID, '只支持 PNG / JPEG / WebP / GIF 图片');
-    }
-    const ext = extOfKind(kind);
-    const datePart = new Date().toISOString().slice(0, 10);
-    const key = `uploads/${datePart}/${randomUUID()}${ext}`;
-    const res = await this.storage.upload({
-      key,
-      buffer: file.buffer,
-      contentType: mimeOfKind(kind),
-    });
-    return { url: res.url };
+  upload(@UploadedFile() file?: UploadedImageShape) {
+    return this.media.uploadImage(file);
   }
 }

@@ -3,7 +3,14 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
-import { DeliveryProof, DeliveryRecord, Order } from '../../database/entities/order.entity';
+import {
+  DeliveryIncident,
+  DeliveryProof,
+  DeliveryRecord,
+  Order,
+} from '../../database/entities/order.entity';
+import { DeliveryIncidentController } from './delivery-incident.controller';
+import { DeliveryIncidentService } from './delivery-incident.service';
 import { DeliveryController } from './delivery.controller';
 import { DeliveryService } from './delivery.service';
 
@@ -19,10 +26,17 @@ import { DeliveryService } from './delivery.service';
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([DeliveryRecord, DeliveryProof, Order, BuildingGroup, MealAssignment]),
+    TypeOrmModule.forFeature([
+      DeliveryRecord,
+      DeliveryProof,
+      DeliveryIncident,
+      Order,
+      BuildingGroup,
+      MealAssignment,
+    ]),
   ],
-  controllers: [DeliveryController],
-  providers: [DeliveryService],
-  exports: [DeliveryService],
+  controllers: [DeliveryController, DeliveryIncidentController],
+  providers: [DeliveryService, DeliveryIncidentService],
+  exports: [DeliveryService, DeliveryIncidentService],
 })
 export class DeliveryModule {}

@@ -10,6 +10,7 @@ export * from './enums/role';
 export * from './enums/refund';
 export * from './enums/withdraw-status';
 export * from './enums/delivery-status';
+export * from './enums/delivery-incident';
 export * from './api/common';
 export * from './constants/leader-agreement';
 export * from './utils/agreement-markdown';

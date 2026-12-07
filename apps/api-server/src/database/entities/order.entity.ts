@@ -586,3 +586,108 @@ export class DeliveryProof {
   })
   deletedAt?: Date | null;
 }
+
+/**
+ * ab_delivery_incident 交付异常（2026-12-07 · 第 40 张表 · 只增表）
+ *
+ * ## 为什么**不能**复用 `ab_delivery_proof`
+ *
+ * 两张表都长成「现场拍的照片 + 一句说明」，但**结论相反**：
+ * · `ab_delivery_proof` 是「货确实送到了」的举证 —— 一张单 `proofCount === 0`
+ *   会被算进 `summary.proofMissingCount`，运营据此追着要凭证；
+ * · 本表是「货没送全 / 送坏了」的举证 —— 一张异常照如果算作凭证，
+ *   那个「今天还有几个楼群没凭证」的数会**当场归零**，运营以为齐了。
+ *
+ * 同一个计数器背负两种相反含义，是最难发现的一类失真：**数还是那个数，含义变了**。
+ * ⇒ 凭证表只装「送到了」的证据，本表只装「出了事」的记录。
+ *
+ * ⚠️ 将来若要给异常加「时限 / 责任人 / 升级」，继续在本表加列 ——
+ *    不要往 `ab_delivery_proof.kind` 里塞第三个语义。
+ *
+ * ## 表设计要点
+ * · **`meal_date` / `building_group_id` 冗余**：异常列表与「今天有几个异常」的看板
+ *   都按这两维筛，只留 `delivery_record_id` 就得每次 JOIN 回配送单。
+ *   冗余列与记录**同一事务写入**，不支持事后单独改（它是快照，不是缓存）。
+ * · **`photos` 是 JSON 数组（0~3 张）**：异常常常要两张才说得清（破损的箱 + 面单）。
+ *   与 `ab_delivery_proof` 的「一次一行」刻意不同 —— 那里逐张追加是常态
+ *   （不同人、不同时刻传），而这里是一次上报的**完整陈述**，整组提交，
+ *   不存在「两个人同时往同一条异常里塞照片」的并发。
+ * · **允许多行**：同一配送单可以陆续报多条（先发现少 3 份，半小时后发现 2 份破损）。
+ *   强行合并会让后一条覆盖或稀释前一条 —— 而两条都是真的。
+ * · **`status` 只有 `open` / `handled`**：现场只需要回答「运营看到了没有」。
+ *   受理 / 处理中 / 完结三级流程，在没有责任人的组织里会全部停在「处理中」。
+ * · **无 `version` 列**：不是并发争抢的资源（插入之间没有「谁覆盖谁」）。
+ */
+@Entity('ab_delivery_incident')
+@Index('idx_delivery_incident_record', ['deliveryRecordId', 'id'])
+@Index('idx_delivery_incident_date', ['mealDate', 'status'])
+export class DeliveryIncident {
+  @PkColumn()
+  id!: number;
+
+  @Column({ name: 'delivery_record_id', type: 'bigint', transformer: bigintTransformer })
+  deliveryRecordId!: number;
+
+  /** 出餐日快照（与所属配送单同一时刻写入） */
+  @Column({ name: 'meal_date', type: 'date' })
+  mealDate!: string;
+
+  /** 楼群快照（同上） */
+  @Column({ name: 'building_group_id', type: 'bigint', transformer: bigintTransformer })
+  buildingGroupId!: number;
+
+  /**
+   * 异常类型
+   *
+   * `shortage` 少送（份数不够） / `damaged` 破损 / `wrong` 送错（错楼错单） /
+   * `absent` 收货人不在 / `other` 其它。值域由 DTO 的 `IsIn` 卡住，
+   * 这里是 varchar 而非 enum：加一个类型不该需要一次 DDL。
+   */
+  @Column({ type: 'varchar', length: 16 })
+  type!: string;
+
+  /** 涉及份数（`absent` / `wrong` 之类可能不适用 ⇒ 可空；**可空 ≠ 0**） */
+  @Column({ type: 'int', nullable: true })
+  quantity?: number | null;
+
+  @Column({ type: 'varchar', length: 256, nullable: true })
+  note?: string | null;
+
+  /**
+   * 现场照片 URL 数组（0~3 张）
+   *
+   * ⚠️ 允许空数组：现场可能顾不过来拍（先把货补上）。**空照片不拦上报** ——
+   *    拦住的结果是这件事根本没被记下来，比缺一张图糟得多。
+   */
+  @Column({ type: 'json', nullable: true })
+  photos?: string[] | null;
+
+  /** 处理状态：`open` 待处理 / `handled` 已处理（只有两态，理由见类注释） */
+  @Column({ type: 'varchar', length: 16, default: 'open' })
+  status!: string;
+
+  /** 上报人 `ab_admin_user.id`（现场员工 / 运营，都在这张表里） */
+  @Column({ name: 'reported_by', type: 'bigint', transformer: bigintTransformer })
+  reportedBy!: number;
+
+  @Column({
+    name: 'handled_by',
+    type: 'bigint',
+    transformer: bigintTransformer,
+    nullable: true,
+    comment: '处理人 admin_user_id；未处理为 NULL',
+  })
+  handledBy?: number | null;
+
+  @Column({ name: 'handled_at', type: 'datetime', precision: 3, nullable: true })
+  handledAt?: Date | null;
+
+  @Column({ name: 'handle_note', type: 'varchar', length: 256, nullable: true })
+  handleNote?: string | null;
+
+  @CreateDateColumn({ name: 'created_at', type: 'datetime', precision: 3 })
+  createdAt!: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'datetime', precision: 3 })
+  updatedAt!: Date;
+}
