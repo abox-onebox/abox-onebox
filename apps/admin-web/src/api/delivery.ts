@@ -22,6 +22,21 @@ export interface DeliverySnapshot {
   remark: string | null;
 }
 
+/**
+ * 一行「订单状态分布」（服务端 `DeliveryService.breakdownOf` 的出参形状）
+ *
+ * ⭐ 单独命名、不在多处内联：`DeliveryRow.orderStatusBreakdown` 与员工端
+ * 「已备货」出参的 `breakdown` 是**同一个服务端方法的同一份结果**。
+ * 内联两份的话，将来加一个字段只会改到其中一处，另一处静默缺字段 ——
+ * 端上不报错，只是那个数字永远是 `undefined`。
+ */
+export interface OrderStatusBreakdownRow {
+  status: string;
+  statusText: string;
+  orderCount: number;
+  quantity: number;
+}
+
 export interface DeliveryRow extends DeliverySnapshot {
   id: number;
   mealDate: string;
@@ -50,12 +65,7 @@ export interface DeliveryRow extends DeliverySnapshot {
    * 把它摆在每一行上，「有几单没跟上」就从「一个看不见的洞」变成「列表里的一行」。
    * 份数之和恒等于 `orderQuantity`（服务端同源聚合，端上不重算）。
    */
-  orderStatusBreakdown: Array<{
-    status: string;
-    statusText: string;
-    orderCount: number;
-    quantity: number;
-  }>;
+  orderStatusBreakdown: OrderStatusBreakdownRow[];
 }
 
 export interface DeliveryListResult {
@@ -165,6 +175,142 @@ export interface DeliveryAdvanceResult {
 
 export const advanceDeliveryStatus = (id: number, body: DeliveryAdvanceBody) =>
   http.patch<DeliveryAdvanceResult>(`/admin/deliveries/${id}/status`, body);
+
+/**
+ * D65 一键完成配送（「货已到楼」一次宣告）
+ *
+ * ⚠️ 合并的是**点击**，不是状态迁移：服务端仍逐跳走 `pending → called → en_route → arrived`，
+ *    每跳各留日志、各联动一次订单。端上**不要**把它当成「跳级」来展示，
+ *    出参 `steps` 就是逐跳明细，用于说明「系统补记了哪几步」。
+ */
+export interface DeliveryCompleteBody {
+  version: number;
+  /** 可选补充（如「一楼前台代收」），写进本次每一跳的操作日志 */
+  note?: string;
+}
+
+/**
+ * 「已备货」的请求体：与 D65 同形，但 `version` **刻意可选**
+ *
+ * 后端 `DeliveryCompleteDto` 本来就是可选（它不改份数/司机/车牌，没有旧快照覆盖风险）。
+ * 这里不复用 `DeliveryCompleteBody`（那个 `version` 必填）—— 因为员工在装车时点
+ * 「已备货」，若正好有人改了份数就会拿到 30016「请刷新重试」，而这次点击**改不动任何东西**，
+ * 为一个无害动作逼他刷新是纯粹的摩擦。
+ */
+export interface DeliveryPreparedBody {
+  version?: number;
+  /** 可选补充，写入补记日志 */
+  note?: string;
+}
+
+export interface DeliveryCompleteResult {
+  id: number;
+  mealDate: string;
+  buildingGroupId: number;
+  buildingGroupName: string | null;
+  from: string;
+  fromText: string;
+  to: string;
+  toText: string;
+  version: number;
+  actualAt: string | null;
+  /** 逐跳明细（顺序即履约流顺序） */
+  steps: DeliveryAdvanceResult[];
+  /** 由「货已到楼」反推、补记为「已备货」的订单数 */
+  cookedBackfilled: number;
+  /** 已是终态、本次什么都没做 */
+  noop: boolean;
+  note: string;
+}
+
+/**
+ * 员工端「已备货，可发车」出参（`POST /staff/deliveries/:id/prepared`）
+ *
+ * ⚠️ 服务端**刻意不**给 `done: boolean` 之类的结论：端上已经有一份判据
+ * （`pendingCooked()` 从 `orderStatusBreakdown` 里筛 `cut_off`），
+ * 服务端再给一个布尔就成了两份口径 —— 改一处就会分叉，且两边都不报错。
+ * 这里只镜像事实，判断交给同一份 `breakdown`。
+ */
+export interface DeliveryPreparedResult {
+  id: number;
+  mealDate: string;
+  buildingGroupId: number;
+  buildingGroupName: string | null;
+  /** 本次真正由「已截单」推进为「已备货」的订单数 */
+  preparedCount: number;
+  /** 当日该楼群的订单状态分布（与列表同一份口径） */
+  breakdown: OrderStatusBreakdownRow[];
+  noop: boolean;
+  note: string;
+}
+
+export const completeDelivery = (id: number, body: DeliveryCompleteBody) =>
+  http.post<DeliveryCompleteResult>(`/admin/deliveries/${id}/complete`, body);
+
+// ============================================================
+// 员工端（`/staff/deliveries` · 2026-12-07）
+// ============================================================
+//
+// ⚠️ **路径不同、主体不同**：这一组走 `/staff/*`，令牌主体是 `role='staff'`
+//    （现场员工）。不能换成 `/admin/*` —— 后台控制器是 class 级
+//    `@Roles('super_admin','admin','operator')`，员工调必 403；
+//    而把 `staff` 加进去就等于把「改份数 / 录司机 / 上传凭证」一起给了他。
+//
+// ⚠️ 类型**故意复用** `DeliveryListResult` / `DeliveryCompleteResult`：
+//    服务端两边调的是同一个 `DeliveryService` 方法，出参逐字段相同。
+//    另立一套类型会让「员工看到的份数」与「后台看到的份数」变成两份表述。
+
+/** 员工端今日交付列表（与 D61 同一服务方法，口径一致） */
+export const fetchStaffDeliveries = (q: DeliveryListQuery = {}) =>
+  http.get<DeliveryListResult>('/staff/deliveries', q);
+
+/** 员工端「货已到楼」一键完成（与 D65 同一条链路，幂等） */
+export const completeStaffDelivery = (id: number, body: DeliveryCompleteBody) =>
+  http.post<DeliveryCompleteResult>(`/staff/deliveries/${id}/complete`, body);
+
+/**
+ * 员工端「已备货，可发车」（可选前置动作 · 与「货已到楼」共用一段补记逻辑）
+ *
+ * ⛔ 它**不改供应商货款**：服务端这条路径不写 `ab_supplier_item_daily`
+ * （那张表的 `actual_quantity` 才是应付计费依据）。它只推进订单
+ * `cut_off → cooked` 并留操作人痕迹（`source: staff_prepared`）。
+ */
+export const confirmStaffPrepared = (id: number, body: DeliveryPreparedBody) =>
+  http.post<DeliveryPreparedResult>(`/staff/deliveries/${id}/prepared`, body);
+
+/** 楼群订单明细 · 单行（服务端刻意不返回手机号 / 金额 / 订单备注 / 盲盒） */
+export interface DeliveryOrderItem {
+  id: number;
+  orderNo: string;
+  recipientName: string | null;
+  workstation: string | null;
+  quantity: number;
+  status: string;
+  statusText: string;
+}
+
+/** 楼群订单明细出参（`GET /staff/deliveries/:id/orders`） */
+export interface DeliveryOrderListResult {
+  deliveryId: number;
+  mealDate: string;
+  buildingGroupId: number;
+  buildingGroupName: string | null;
+  orderCount: number;
+  /** 明细份数加总 —— 应**等于**列表卡片的 `orderQuantity`（同一口径，见服务端注释） */
+  totalQuantity: number;
+  list: DeliveryOrderItem[];
+  note: string;
+}
+
+/**
+ * 员工端点开一张配送单卡看订单明细（给谁、几份、在哪个工位）
+ *
+ * ⚠️ 入参**只有配送单 id**：日期与楼群由服务端从这张单读出来。
+ * 端上不要顺手把 `date` / `buildingGroupId` 一起传 —— 传得进去就能错配，
+ * 而错配的形态是「查得到、不报错、份数还差不多」，现场只会觉得「这单我们不认识」。
+ */
+export const fetchStaffDeliveryOrders = (id: number) =>
+  http.get<DeliveryOrderListResult>(`/staff/deliveries/${id}/orders`);
 
 // ============================================================
 // Q3 送达凭证（2026-10-29 补 —— 此前表与接口已上线、两端零引用）

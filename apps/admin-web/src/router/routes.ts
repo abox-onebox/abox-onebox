@@ -6,6 +6,36 @@ export const routes: RouteRecordRaw[] = [
     name: 'Login',
     component: () => import('@/layouts/login-layout.vue'),
   },
+  /**
+   * 现场员工端（`/staff/*` · 2026-12-07）
+   *
+   * ## 为什么是**平级**的父路由，不是 `/` 下面的一级子路由
+   *
+   * 后台那棵树（`path: '/'`）的外壳是 `default-layout`：216px 侧栏 + 面包屑 + 抽屉。
+   * 员工端要的是「一张卡一个按钮」，挂进去等于让员工在手机上先看到后台的壳。
+   * 平级后两棵树各有自己的 layout，互不干扰；守卫与菜单逻辑完全复用
+   * （`canAccessPath` 判的是 `account.menus`，与路由树结构无关）。
+   *
+   * ⚠️ 子路由的 `path` 即服务端 menu key（`/staff/delivery`），
+   *    必须与 `admin-role.ts` 的 `STAFF_MENU_KEYS`、`constants` 的 `STAFF_NAV` 三处一致。
+   */
+  {
+    path: '/staff',
+    component: () => import('@/layouts/staff-layout.vue'),
+    redirect: '/staff/delivery',
+    children: [
+      {
+        // ⚠️ 写成**绝对路径**（而非相对父级的 `'delivery'`）：门禁
+        //    `check-nav-consistency.mjs` 的 `readRoutePaths` 用纯正则抽取所有
+        //    `path: '…'` 字面量、不建父子关系，相对写法会被拼成 `/delivery`，
+        //    于是误报「路由未登记」。Vue Router 4 里以 `/` 开头的子路由即绝对路径，
+        //    仍挂在父记录的 children 下（`staff-layout` 照常生效）。
+        path: '/staff/delivery',
+        name: 'StaffDelivery',
+        component: () => import('@/views/staff/delivery.vue'),
+      },
+    ],
+  },
   {
     path: '/',
     component: () => import('@/layouts/default-layout.vue'),

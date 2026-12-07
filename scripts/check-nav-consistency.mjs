@@ -206,6 +206,14 @@ const ADMIN_EXEMPT = [
     kind: 'non-page',
     why: '404 兜底（`routes.ts:306`）—— 未匹配路径统一重定向到 `/dashboard`，没有组件',
   },
+  {
+    key: '/staff',
+    kind: 'non-page',
+    why: '父级 Layout 路由（`layouts/staff-layout.vue`）—— 现场员工端外壳，'
+      + '只提供 48px 顶栏与 `redirect: /staff/delivery`，本身没有可渲染的业务页面。'
+      + '与上一条 `/` 完全同构：**员工端的菜单 key 是它的子路径** `/staff/delivery`'
+      + '（登记在 `STAFF_MENU_KEYS` 与 `STAFF_NAV`），父路径不进任何清单是正确的。',
+  },
 ];
 
 /** 供应商侧豁免表（当前为空 —— 6 项授权 ↔ 6 项导航全等） */
@@ -341,6 +349,9 @@ function check(input) {
     roleSupplier,
     navAdmin,
     navSupplier,
+    // 员工端（可能为空 —— 早期版本没有 STAFF_NAV 时要能跑，故给默认值）
+    roleStaff = [],
+    navStaff = [],
     exemptAdmin,
     exemptSupplier,
     adminSrc,
@@ -423,6 +434,21 @@ function check(input) {
     problems.push(`[供应商·授权无入口] ${key} —— SUPPLIER_MENU_KEYS 已授权，但 SUPPLIER_NAV 无此项且未豁免`);
   }
 
+  // ⑤' 员工端同样双向对账（2026-12-07 · `STAFF_MENU_KEYS` ↔ `STAFF_NAV`）
+  //
+  // ⚠️ 为什么不能只把 staff 的 key 并进 `roleAdmin`：`ADMIN_NAV` 里没有
+  //    `/staff/delivery`（它是独立产品线，刻意不进后台侧栏）⇒ 合并会让判据①
+  //    报一条假红，而假红会把人训练成忽略门禁（本项目已立过这条纪律）。
+  for (const p of navStaff) {
+    if (!roleStaff.includes(p)) {
+      problems.push(`[员工端·入口未授权] ${p} —— STAFF_NAV 有此项，但 STAFF_MENU_KEYS 无 ⇒ 员工看不到（死条目）`);
+    }
+  }
+  for (const key of roleStaff) {
+    if (navStaff.includes(key)) continue;
+    problems.push(`[员工端·授权无入口] ${key} —— STAFF_MENU_KEYS 已授权，但 STAFF_NAV 无此项且未豁免 ⇒ 员工登录后侧栏空、被守卫送到 /403?reason=no-menu`);
+  }
+
   // ⑥ 图标同源校验（S7-1）—— 每条必带 `icon`，且必须落在图标集真源里
   //
   // 为什么必须机械校验：图标名的**错误形态是静默的** —— 字形表里没有该名字，
@@ -466,6 +492,9 @@ function check(input) {
     ...navAdmin,
     ...roleSupplier,
     ...navSupplier,
+    // 员工端：`/staff/delivery` 只在这两份清单里（不进 ADMIN 侧），不含它必误报 1 条
+    ...roleStaff,
+    ...navStaff,
     ...exemptAdmin.map((e) => e.key),
     ...exemptSupplier.map((e) => e.key),
   ]);
@@ -489,13 +518,21 @@ function loadInput() {
   return {
     roleAdmin: readStringKeys(roleSrc, 'ADMIN_MENU_KEYS'),
     roleSupplier: readStringKeys(roleSrc, 'SUPPLIER_MENU_KEYS'),
+    // 员工端（2026-12-07）：独立的授权清单，**不与 ADMIN 合并** ——
+    // 合并会让判据①②把 `STAFF_MENU_KEYS` 与 `ADMIN_NAV` 互相对账，必然互报。
+    roleStaff: readStringKeys(roleSrc, 'STAFF_MENU_KEYS'),
     navAdmin: readNavPaths(navSrc, 'ADMIN_NAV'),
     navSupplier: readNavPaths(navSrc, 'SUPPLIER_NAV'),
+    navStaff: readNavPaths(navSrc, 'STAFF_NAV'),
     exemptAdmin: ADMIN_EXEMPT,
     exemptSupplier: SUPPLIER_EXEMPT,
     adminSrc: ADMIN_SRC,
-    // 图标校验覆盖两侧（供应商侧同样有侧边栏）
-    navItems: [...readNavItems(navSrc, 'ADMIN_NAV'), ...readNavItems(navSrc, 'SUPPLIER_NAV')],
+    // 图标校验覆盖三侧（员工端同样有导航，写错图标名会静默空白）
+    navItems: [
+      ...readNavItems(navSrc, 'ADMIN_NAV'),
+      ...readNavItems(navSrc, 'SUPPLIER_NAV'),
+      ...readNavItems(navSrc, 'STAFF_NAV'),
+    ],
     iconNames: readIconNames(iconSrc),
     routes: readRoutePaths(stripComments(readFileSync(ROUTES_FILE, 'utf8'))),
   };
@@ -576,6 +613,18 @@ function selfCases(base) {
       input: { ...base, routes: [] },
       expect: '[解析失效]',
     },
+
+    // ---------------------------------------------------------- 判据 ⑤'（员工端）
+    {
+      name: '员工端：授权了但没入口',
+      input: { ...base, roleStaff: [...(base.roleStaff ?? []), '/staff/ghost'] },
+      expect: '[员工端·授权无入口] /staff/ghost',
+    },
+    {
+      name: '员工端：有入口但没授权',
+      input: { ...base, navStaff: [...(base.navStaff ?? []), '/staff/ghost-nav'] },
+      expect: '[员工端·入口未授权] /staff/ghost-nav',
+    },
     {
       name: 'non-page 豁免腐烂（路由已删、豁免还在）',
       input: { ...base, routes: base.routes.filter((p) => p !== '/403') },
@@ -633,7 +682,17 @@ function parseSelfTest(base) {
   }
 
   // ② 真实路由必须抽得到 —— 绝对路径与相对路径两种写法都要命中
-  const must = ['/login', '/', '/403', '/:pathMatch(.*)*', '/dashboard', '/leader/detail'];
+  // `'/staff/delivery'` 同时验证「子路由写成绝对路径能被抽到」（相对写法会被拼成 `/delivery`）
+  const must = [
+    '/login',
+    '/',
+    '/403',
+    '/:pathMatch(.*)*',
+    '/dashboard',
+    '/leader/detail',
+    '/staff',
+    '/staff/delivery',
+  ];
   for (const p of must) {
     if (!base.routes.includes(p)) {
       failures.push(

@@ -620,3 +620,42 @@ export const SUPPLIER_NAV = [
   //    `/order/list`（订单中心）不再给供应商角色 —— 供应商不需要看全量订单。
   { path: '/dashboard', title: '概览', page: '—', module: '通用', icon: 'dashboard' },
 ] as const;
+
+/**
+ * 现场员工端导航（`/staff/*` · 2026-12-07）
+ *
+ * ## 为什么必须另立一份，而不是复用 `ADMIN_NAV`
+ *
+ * `ADMIN_NAV` 的每一项都是后台页面（9 列宽表、改份数、财务图表），
+ * 员工端是**卡片 + 大按钮**的现场工具。两者共用一份 NAV 会让：
+ *   · `permission.landingPath` 取「第一组第一项」⇒ 员工登录落到 `/dashboard` → 403；
+ *   · 每次给员工加一项，都要在后台侧栏里多出一条他点进去就报错的菜单。
+ *
+ * 独立 NAV 后，`landingPath` 自然等于他的第一项（本组只有一项 ⇒ 就是 `/staff/delivery`），
+ * 不需要为「落地页」单独写特例 —— 这也是 `stores/permission.ts` 里
+ * `isSupplier` 那条分支的同构做法。
+ *
+ * ## 为什么现在**不做底部 tab 栏**
+ *
+ * 只有一个入口时，一格的 tab 栏是纯装饰（点了原地不动）。
+ * 等第二批（出餐确认）落地、出现第二个入口再加，届时这里加一组即可，
+ * 布局文件按 `navGroups.length > 1` 决定是否渲染 tab 栏。
+ *
+ * ⚠️ 服务端 `admin-role.ts` 的 `STAFF_MENU_KEYS` 必须与本数组逐项一致，
+ *    否则 `nav:consistency` 会拦（授权了但没入口 / 有入口但没授权）。
+ */
+export const STAFF_NAV = [
+  {
+    group: '现场',
+    items: [
+      // 今日交付：一楼群一卡 + 整宽「货已到楼，完成」（D65 合并点击、不合并状态迁移）
+      {
+        path: '/staff/delivery',
+        title: '今日交付',
+        page: '—',
+        module: 'D65',
+        icon: 'truck',
+      },
+    ],
+  },
+] as const;

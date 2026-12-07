@@ -32,6 +32,14 @@ export const useAuthStore = defineStore('auth', {
     role: (state): AdminRole | '' => (state.account?.role as AdminRole) ?? '',
     /** 供应商账号只能看到供应商侧菜单 */
     isSupplier: (state): boolean => state.account?.role === 'supplier',
+    /**
+     * 现场员工：只看到员工端（`STAFF_NAV`），看不到任何后台菜单
+     *
+     * 与 `isSupplier` 同为「独立产品线」判别，不是「后台的窄化角色」。
+     * `permission.navGroups` 据此切换 NAV 源；漏了这条会让员工登录后
+     * 侧栏空（`ADMIN_NAV` 与他的 `menus` 无交集）并被守卫送到 `/403?reason=no-menu`。
+     */
+    isStaff: (state): boolean => state.account?.role === 'staff',
     displayName: (state): string => state.account?.name ?? '',
     roleLabel: (state): string => state.account?.roleLabel ?? '',
     menus: (state): string[] => state.account?.menus ?? [],

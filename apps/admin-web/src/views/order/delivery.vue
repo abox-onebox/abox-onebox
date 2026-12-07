@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
+
+import { useNarrow } from '@/composables/use-narrow';
 
 import DeliveryProofDialog from './components/delivery-proof-dialog.vue';
 
 import {
   advanceDeliveryStatus,
+  completeDelivery,
   fetchDeliveries,
   patchDelivery,
   type DeliveryAdvanceResult,
@@ -13,6 +16,12 @@ import {
   type DeliveryPatchBody,
   type DeliveryRow,
 } from '@/api/delivery';
+import {
+  fetchIncidents,
+  handleIncident,
+  type DeliveryIncidentItem,
+  type DeliveryIncidentListResult,
+} from '@/api/incident';
 
 /**
  * 配送单管理（运营后台 · M5-1 · D61 查看 / D62 人工修正 · M5-8 · D63 状态推进）
@@ -40,6 +49,29 @@ const rows = computed<DeliveryRow[]>(() => data.value?.list ?? []);
 const statusOptions = computed(() => data.value?.statusOptions ?? []);
 
 /**
+ * 窄屏（员工在楼门口用手机点「货已到楼」）—— 判据唯一真源是 `useNarrow()`
+ *
+ * ## 为什么这一页必须做
+ * 交付现场没有电脑：员工站在楼门口，手里只有手机。桌面版是 9 列宽表 +
+ * 248px 固定操作列（内容最小宽 ≈ 1200px），390px 视口上必须横向滑动才能点到
+ * 「一键完成」—— 拇指目标被推到屏幕外，等于没有入口。
+ *
+ * ## 为什么窄屏只保留「一键完成」
+ * 与 `finance/commission.vue` 同一裁定：后台移动端只做**关键路径**，不做全站
+ * 响应式。现场要回答的问题只有一个「货到没到」；改件数 / 录司机 / 单步推进
+ * 都带语义判断（改数要写原因、连点会跳级），留在桌面端做。
+ */
+const { narrow } = useNarrow();
+
+/**
+ * 窄屏汇总：已到几个楼群 / 共几个
+ *
+ * ⚠️ 终态判据用 `nextOf() === null`（= 履约流最后一态），**不写死 `'arrived'`**：
+ *    状态枚举一旦改名或增删，写死的那份会静默变成「恒 0 已到」。
+ */
+const arrivedCount = computed(() => rows.value.filter((r) => !nextOf(r.status)).length);
+
+/**
  * 履约流顺序与中文名 —— **全部取自服务端下发的 `statusOptions`**
  *
  * ⚠️ 端上刻意**不写第二份** `['pending','called','en_route','arrived']`：
@@ -64,10 +96,93 @@ async function load() {
     data.value = r;
     // 服务端 `date` 缺省时自行推导了「最近有单的出餐日」—— 回填选择器，让端上与之一致
     if (r.date) date.value = r.date;
+    await loadIncidents();
   } catch (e) {
     ElMessage.error((e as Error).message || '加载失败');
   } finally {
     loading.value = false;
+  }
+}
+
+// ---------------------------------------------------------------- 交付异常（第四批）
+
+/**
+ * 当天的交付异常
+ *
+ * ⭐ 必须**显式传 `date`**：服务端 `date` 缺省时取「最近有异常的那一天」，
+ * 那可能是**另一天** —— 于是页面显示 12-07 的配送单、弹层里却是 12-05 的异常。
+ * 两天的数据长得都像「今天的」，这种错位没人能一眼看出来。
+ */
+const incidents = ref<DeliveryIncidentListResult | null>(null);
+const incidentVisible = ref(false);
+const handlingId = ref<number | null>(null);
+
+/** 待处理条数（工具栏按钮上要显眼） */
+const openIncidentCount = computed(() => incidents.value?.summary.openCount ?? 0);
+
+/** 按楼群分组：窄屏卡片上每张单只显示**自己那栋楼**的异常数 */
+const incidentsByGroup = computed(() => {
+  const m = new Map<number, DeliveryIncidentItem[]>();
+  for (const it of incidents.value?.list ?? []) {
+    const arr = m.get(it.buildingGroupId) ?? [];
+    arr.push(it);
+    m.set(it.buildingGroupId, arr);
+  }
+  return m;
+});
+
+async function loadIncidents(): Promise<void> {
+  const day = data.value?.date;
+  if (!day) {
+    incidents.value = null;
+    return;
+  }
+  try {
+    incidents.value = await fetchIncidents({ date: day });
+  } catch {
+    // 异常是**旁路信息**：拉不到不该让配送列表显示成失败
+    incidents.value = null;
+  }
+}
+
+function openIncidents(): void {
+  incidentVisible.value = true;
+}
+
+/** 某楼群待处理的异常条数（窄屏卡片上显示，不点开也知道这栋有事） */
+function incidentOpenOf(buildingGroupId: number): number {
+  return (incidentsByGroup.value.get(buildingGroupId) ?? []).filter((x) => x.status === 'open')
+    .length;
+}
+
+/** 从 ISO 串取时分：异常列表上「几点报的」比日期有用（同一天的事） */
+function hhmmOf(v: string): string {
+  const m = /(\d{2}:\d{2})/.exec(v);
+  return m ? m[1] : v;
+}
+
+/**
+ * 处理 / 退回一条异常
+ *
+ * 就地更新，**不整页刷新** —— 运营常要连续处理几条，刷新会让弹层关掉、
+ * 已处理到第几条也得重找。同时重算 `openCount`，工具栏那个数要跟着变。
+ */
+async function markIncident(it: DeliveryIncidentItem, next: 'handled' | 'open'): Promise<void> {
+  if (handlingId.value !== null) return;
+  handlingId.value = it.id;
+  try {
+    const updated = await handleIncident(it.id, { status: next });
+    const list = incidents.value?.list ?? [];
+    const idx = list.findIndex((x) => x.id === it.id);
+    if (idx >= 0) list[idx] = updated;
+    if (incidents.value) {
+      incidents.value.summary.openCount = list.filter((x) => x.status === 'open').length;
+    }
+    ElMessage.success(next === 'handled' ? '已标记处理' : '已退回待处理');
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败，请重试');
+  } finally {
+    handlingId.value = null;
   }
 }
 
@@ -230,6 +345,59 @@ async function submitAdvance() {
   }
 }
 
+// -------------------------------------------------------- 一键完成（D65）
+const completing = ref(false);
+
+/**
+ * 一键完成配送：把「叫车 / 在途 / 到达」三次点击合成一次
+ *
+ * ⚠️ 这不是「跳级」。服务端仍逐跳推进（每跳留日志、各联动一次订单），
+ *    只是把**人的意图**合并成一个 —— 现场的人只知道「货到了没」。
+ *
+ * ⚠️ 该楼群当天还停在「已截单」的订单，会按「货已到楼」这一事实补记为「已备货」，
+ *    故必须在确认框里**写明**，不能让运营点完才发现系统替供应商记了一笔。
+ */
+async function completeOne(row: DeliveryRow) {
+  const name = row.buildingGroupName ?? `楼群 #${row.buildingGroupId}`;
+  try {
+    await ElMessageBox.confirm(
+      `将把「${name}」这张配送单一次性推进到「已送达」：\n` +
+        '· 叫车 → 在途 → 到达，逐跳补记（每一跳各留一条操作日志）\n' +
+        '· 该楼群当天仍停在「已截单」的订单，会按「货已到楼」补记为「已备货」\n' +
+        '· 送达后订单进入「待签收」，团长确认或 14:00 自动收口',
+      '一键完成配送',
+      {
+        type: 'warning',
+        confirmButtonText: '确认货已到楼',
+        cancelButtonText: '取消',
+        distinguishCancelAndClose: true,
+      },
+    );
+  } catch {
+    return;
+  }
+
+  completing.value = true;
+  try {
+    const r = await completeDelivery(row.id, {
+      version: row.version,
+      note: '运营一键完成（货已到楼）',
+    });
+    await load();
+    ElMessage.success(r.note);
+  } catch (e) {
+    const err = e as { code?: number; message?: string };
+    if (err.code === 30016) {
+      ElMessage.warning(err.message || '这张配送单已被他人修改，已刷新为最新值');
+      await load();
+    } else {
+      ElMessage.error(err.message || '一键完成失败');
+    }
+  } finally {
+    completing.value = false;
+  }
+}
+
 /** 成功提示：把「配送单 → X」与「订单联动了几单」写进**同一句话** */
 function describeAdvance(r: DeliveryAdvanceResult): string {
   const head = `配送单 ${r.fromText} → ${r.toText}`;
@@ -260,13 +428,7 @@ onMounted(load);
             clearable
             @change="load"
           />
-          <el-select
-            v-model="status"
-            placeholder="全部状态"
-            clearable
-            style="width: 130px"
-            @change="load"
-          >
+          <el-select v-model="status" class="sel" placeholder="全部状态" clearable @change="load">
             <el-option
               v-for="o in statusOptions"
               :key="o.value"
@@ -275,10 +437,25 @@ onMounted(load);
             />
           </el-select>
           <el-button @click="load">刷新</el-button>
+          <!-- 异常入口：有未处理时按钮自己变黄，不用先点开才知道 -->
+          <el-button
+            :type="openIncidentCount > 0 ? 'warning' : 'default'"
+            :disabled="!incidents"
+            @click="openIncidents"
+          >
+            异常 {{ incidents?.summary.count ?? 0 }}
+            <template v-if="openIncidentCount">· 待处理 {{ openIncidentCount }}</template>
+          </el-button>
         </div>
       </div>
 
+      <!--
+        窄屏只保留「哪张能点」：口径说明与 5 个汇总数字都属**运营复盘**信息，
+        在手机上会把第一张卡挤出首屏。份数不符的警示已逐条落在卡片上（`mcard__bad`），
+        不会因为这里收起而看不见。
+      -->
       <el-alert
+        v-if="!narrow"
         type="info"
         show-icon
         :closable="false"
@@ -287,7 +464,7 @@ onMounted(load);
         :description="data?.note ?? ''"
       />
 
-      <div class="stats">
+      <div v-if="!narrow" class="stats">
         <div class="stat">
           <div class="stat__v">{{ data?.summary.count ?? 0 }}</div>
           <div class="stat__l">配送单</div>
@@ -316,7 +493,8 @@ onMounted(load);
     <el-empty v-if="!loading && !rows.length" :description="data?.reason ?? '该发货日没有配送单'" />
 
     <el-card v-else shadow="never" class="table-card">
-      <el-table :data="rows" size="small" border>
+      <!-- 桌面：9 列宽表 + 全量操作。窄屏改渲染下方卡片（见 `useNarrow()` 注释） -->
+      <el-table v-if="!narrow" :data="rows" size="small" border>
         <el-table-column label="楼群" min-width="150">
           <template #default="{ row }">{{
             row.buildingGroupName ?? `#${row.buildingGroupId}`
@@ -382,10 +560,26 @@ onMounted(load);
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="248" fixed="right">
           <template #default="{ row }">
             <el-button link type="info" @click="openProof(row as DeliveryRow)">凭证</el-button>
             <el-button link type="primary" @click="openEdit(row as DeliveryRow)">修正</el-button>
+            <el-tooltip
+              :disabled="!!nextOf((row as DeliveryRow).status)"
+              content="已是终态（已送达），履约流到此为止"
+              placement="top"
+            >
+              <span>
+                <el-button
+                  link
+                  type="warning"
+                  :disabled="!nextOf((row as DeliveryRow).status) || completing"
+                  @click="completeOne(row as DeliveryRow)"
+                >
+                  一键完成
+                </el-button>
+              </span>
+            </el-tooltip>
             <el-tooltip
               :disabled="!!nextOf((row as DeliveryRow).status)"
               content="已是终态（已送达），履约流到此为止"
@@ -405,7 +599,170 @@ onMounted(load);
           </template>
         </el-table-column>
       </el-table>
+
+      <!--
+        窄屏：一个楼群一张卡，主按钮是「货已到楼，完成」。
+        ⚠️ 字段名与桌面表逐字一致（件数 / 订单 / 预计送达「已截单」…）：
+           两份表述各写各的，员工在手机上看到的词就会和电脑上漂移。
+        ⚠️ 已送达的卡**不隐藏**（置灰留在原位）：员工点完一张，下一张不会跳到
+           他刚点的位置下面，误触的代价比多看一张灰卡大得多。
+      -->
+      <div v-else-if="rows.length" class="mcards">
+        <div class="mcards__sum">已到 {{ arrivedCount }} / {{ rows.length }} 个楼群</div>
+
+        <div
+          v-for="row in rows"
+          :key="row.id"
+          class="mcard"
+          :class="{ 'mcard--done': !nextOf(row.status) }"
+        >
+          <div class="mcard__hd">
+            <span class="mcard__who">{{ row.buildingGroupName ?? `#${row.buildingGroupId}` }}</span>
+            <el-tag size="small" effect="plain">{{ row.statusText }}</el-tag>
+          </div>
+
+          <div class="mcard__qty">
+            <strong :class="{ mcard__bad: row.quantityMismatch }">{{ row.totalQuantity }}</strong>
+            份
+            <span class="mcard__muted">
+              · 订单 {{ row.orderQuantity }} 份
+              <template v-if="row.quantityMismatch">
+                （差 {{ row.quantityDiff > 0 ? '+' : '' }}{{ row.quantityDiff }}）
+              </template>
+            </span>
+          </div>
+
+          <div class="mcard__meta">
+            <span>预计 {{ row.expectedAt ?? '—' }}</span>
+            <span v-if="row.driverName">
+              · {{ row.driverName }}<template v-if="row.plateNo"> · {{ row.plateNo }}</template>
+            </span>
+            <span v-else class="mcard__muted">· 未录司机</span>
+          </div>
+
+          <div v-if="laggingOf(row)" class="mcard__warn">
+            有 {{ laggingOf(row)?.orderCount }} 单还停在「已截单」—— 出餐未确认，完成配送时会按
+            「货已到楼」补记为「已备货」
+          </div>
+
+          <!-- 这一栋报过异常 ⇒ 卡片上直接说。员工报完看不见反馈，就不会再报 -->
+          <div
+            v-if="(incidentsByGroup.get(row.buildingGroupId) ?? []).length"
+            class="mcard__inc"
+            @click="openIncidents"
+          >
+            异常 {{ (incidentsByGroup.get(row.buildingGroupId) ?? []).length }} 条
+            <template v-if="incidentOpenOf(row.buildingGroupId)">
+              · 待处理 {{ incidentOpenOf(row.buildingGroupId) }}
+            </template>
+          </div>
+
+          <el-button
+            v-if="nextOf(row.status)"
+            class="mcard__btn"
+            type="primary"
+            size="large"
+            :loading="completing"
+            @click="completeOne(row)"
+          >
+            货已到楼，完成
+          </el-button>
+          <div v-else class="mcard__done">
+            已送达<template v-if="row.actualAt"> · {{ row.actualAt }}</template>
+          </div>
+
+          <div class="mcard__ops">
+            <el-button link type="info" @click="openProof(row)">送达凭证</el-button>
+            <el-button link type="primary" @click="openEdit(row)">修正件数 / 司机</el-button>
+          </div>
+        </div>
+      </div>
     </el-card>
+
+    <!-- 交付异常（第四批）：员工在现场报的「少送 / 破损 / 送错 / 收货人不在」。
+         ⚠️ 异常与「送达凭证」是两件事：这里报的异常**不会**让「还缺几个楼群凭证」变少，
+            两张表刻意分开（凭证=送到了的证据，异常=没送全的记录）。 -->
+    <el-dialog
+      v-model="incidentVisible"
+      :title="incidents?.date ? `${incidents.date} 交付异常` : '交付异常'"
+      width="640px"
+      class="inc-dlg"
+    >
+      <p v-if="incidents" class="inc-dlg__note">{{ incidents.note }}</p>
+
+      <div v-if="incidents?.summary.byType.length" class="inc-dlg__sum">
+        <el-tag v-for="b in incidents.summary.byType" :key="b.type" size="small" effect="plain">
+          {{ b.typeText }} {{ b.count }}
+        </el-tag>
+      </div>
+
+      <el-empty v-if="!incidents?.list.length" description="这一天没有异常" />
+
+      <div v-else class="inc-list">
+        <div
+          v-for="it in incidents.list"
+          :key="it.id"
+          class="inc-row"
+          :class="{ 'inc-row--done': it.status === 'handled' }"
+        >
+          <div class="inc-row__hd">
+            <span class="inc-row__group">
+              {{ it.buildingGroupName ?? `#${it.buildingGroupId}` }}
+            </span>
+            <el-tag
+              size="small"
+              :type="it.status === 'open' ? 'warning' : 'success'"
+              effect="plain"
+            >
+              {{ it.statusText }}
+            </el-tag>
+          </div>
+
+          <p class="inc-row__type">
+            {{ it.typeText }}
+            <span v-if="it.quantity !== null" class="inc-row__qty">
+              · 涉及 {{ it.quantity }} 份
+            </span>
+            <span class="inc-row__time">· {{ hhmmOf(it.createdAt) }} 报</span>
+          </p>
+
+          <p v-if="it.note" class="inc-row__note">{{ it.note }}</p>
+
+          <div v-if="it.photos.length" class="inc-row__photos">
+            <el-image
+              v-for="u in it.photos"
+              :key="u"
+              :src="u"
+              :preview-src-list="it.photos"
+              fit="cover"
+              class="inc-row__img"
+            />
+          </div>
+
+          <p v-if="it.handleNote" class="inc-row__handled">处理说明：{{ it.handleNote }}</p>
+
+          <div class="inc-row__ops">
+            <el-button
+              v-if="it.status === 'open'"
+              size="small"
+              type="primary"
+              :loading="handlingId === it.id"
+              @click="markIncident(it, 'handled')"
+            >
+              标记已处理
+            </el-button>
+            <el-button
+              v-else
+              size="small"
+              :loading="handlingId === it.id"
+              @click="markIncident(it, 'open')"
+            >
+              退回待处理
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </el-dialog>
 
     <!-- 修正弹窗：提交前展示 before → after，避免「点了保存不知道改了什么」 -->
     <el-dialog v-model="dialogVisible" title="人工修正配送单" width="560px">
@@ -537,7 +894,7 @@ onMounted(load);
   </div>
 </template>
 
-<style scoped>
+<style lang="scss" scoped>
 .page {
   padding: 4px;
 }
@@ -670,5 +1027,244 @@ onMounted(load);
 }
 .diff__to {
   font-weight: 600;
+}
+
+/* 状态筛选：桌面固定 130px；窄屏由下面的 is-narrow 块铺满（不再写内联 width） */
+.sel {
+  width: 130px;
+}
+
+/**
+ * ── 窄屏 · 交付现场（员工手机）──
+ *
+ * 祖先 `.ab-layout.is-narrow` 由 `layouts/default-layout.vue` 挂上
+ * （唯一真源 = `composables/use-narrow.ts` 的 `NARROW_MAX`）。
+ * ⚠️ 此处**故意不写 `@media`**：写第二份断点就与 JS 真源错开，而门禁看不见。
+ */
+.mcards {
+  display: flex;
+  flex-direction: column;
+  gap: $space-2;
+}
+
+.mcards__sum {
+  color: $c-text-weak;
+  font-size: $fs-caption;
+}
+
+.mcard {
+  padding: $space-3;
+  background: $c-surface;
+  border: 1px solid $c-border;
+  border-radius: $radius-md;
+
+  &__hd {
+    display: flex;
+    align-items: center;
+    gap: $space-2;
+  }
+
+  &__who {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: 600;
+    font-size: $fs-h2;
+  }
+
+  &__qty {
+    margin-top: $space-1;
+    font-variant-numeric: tabular-nums;
+
+    strong {
+      font-size: 22px;
+      font-weight: 700;
+    }
+  }
+
+  &__bad {
+    color: var(--el-color-warning);
+  }
+
+  &__muted {
+    color: $c-text-weak;
+    font-size: $fs-caption;
+  }
+
+  &__meta {
+    margin-top: 2px;
+    color: $c-text-weak;
+    font-size: $fs-caption;
+  }
+
+  &__warn {
+    margin-top: $space-1;
+    color: var(--el-color-warning);
+    font-size: $fs-caption;
+    line-height: 1.6;
+  }
+
+  /* 主按钮：整块宽、44px 拇指目标 —— 这是本页在手机上存在的唯一理由 */
+  &__btn {
+    width: 100%;
+    min-height: 44px;
+    margin-top: $space-2;
+    font-size: 16px;
+  }
+
+  &__done {
+    margin-top: $space-2;
+    color: $c-text-weak;
+    font-size: $fs-caption;
+  }
+
+  &__ops {
+    display: flex;
+    gap: $space-2;
+    margin-top: $space-1;
+
+    :deep(.el-button) {
+      min-height: 40px;
+      margin-left: 0;
+      font-size: $fs-caption;
+    }
+  }
+
+  /* 已送达：置灰但**不移除**（位置稳定，减少误触下一张） */
+  &--done {
+    opacity: 0.72;
+    background: $c-mut-bg;
+  }
+}
+
+.ab-layout.is-narrow {
+  .head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: $space-2;
+  }
+
+  .ops {
+    flex-wrap: wrap;
+    gap: $space-2;
+
+    :deep(.el-date-editor),
+    .sel {
+      width: 100%;
+    }
+
+    :deep(.el-date-editor .el-input__wrapper),
+    :deep(.el-select__wrapper) {
+      min-height: 44px;
+    }
+
+    :deep(.el-button) {
+      flex: 1;
+      min-height: 44px;
+    }
+  }
+}
+
+/* ---------------- 交付异常（第四批） ---------------- */
+
+/* 窄屏卡片上的一行：这栋楼报过异常。
+   用左边线而不是整块底色 —— 它与上面的「备货提醒」性质不同（那是可选的下一步，
+   这是已发生的事实），两块黄底同屏时人会分不清哪条更要紧。 */
+.mcard__inc {
+  margin: $space-2 0 0;
+  padding: $space-1 $space-2;
+  font-size: $fs-caption;
+  color: $c-warn-fg;
+  border-left: 3px solid $c-warn-bd;
+}
+
+.inc-dlg__note {
+  margin: 0 0 $space-2;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.inc-dlg__sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space-1;
+  margin-bottom: $space-3;
+}
+
+.inc-list {
+  display: flex;
+  flex-direction: column;
+  gap: $space-2;
+}
+
+.inc-row {
+  padding: $space-2;
+  border: 1px solid $c-border;
+  border-radius: 6px;
+}
+
+/* 已处理的整块变淡但仍能读：运营要能回头核对「这条当时是怎么处理的」 */
+.inc-row--done {
+  background: $c-surface-2;
+  opacity: 0.82;
+}
+
+.inc-row__hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-2;
+}
+
+.inc-row__group {
+  font-weight: 600;
+  color: $c-text;
+}
+
+.inc-row__type {
+  margin: $space-1 0 0;
+  font-size: $fs-caption;
+  color: $c-text;
+}
+
+.inc-row__qty {
+  color: $c-warn-fg;
+}
+
+.inc-row__time {
+  color: $c-text-weak;
+}
+
+.inc-row__note {
+  margin: $space-1 0 0;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.inc-row__photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $space-1;
+  margin-top: $space-2;
+}
+
+.inc-row__img {
+  width: 72px;
+  height: 72px;
+  border-radius: 4px;
+  cursor: zoom-in;
+}
+
+.inc-row__handled {
+  margin: $space-2 0 0;
+  font-size: $fs-caption;
+  color: $c-ok-fg;
+}
+
+.inc-row__ops {
+  margin-top: $space-2;
+  text-align: right;
 }
 </style>

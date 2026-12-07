@@ -9,7 +9,15 @@ import { http } from './request';
  */
 
 /** 后台角色（与 api-server/common/constants/admin-role.ts 的 key 逐项一致） */
-export type AdminRole = 'super_admin' | 'admin' | 'operator' | 'finance' | 'viewer' | 'supplier';
+export type AdminRole =
+  | 'super_admin'
+  | 'admin'
+  | 'operator'
+  | 'finance'
+  | 'viewer'
+  | 'supplier'
+  /** 现场员工（2026-12-07）：只有员工端 `/staff/*`，不含任何后台菜单 */
+  | 'staff';
 
 export const ADMIN_ROLES: Array<{ value: AdminRole; label: string }> = [
   { value: 'super_admin', label: '超级管理员' },
@@ -18,6 +26,8 @@ export const ADMIN_ROLES: Array<{ value: AdminRole; label: string }> = [
   { value: 'finance', label: '财务' },
   { value: 'viewer', label: '只读观察者' },
   { value: 'supplier', label: '供应商' },
+  // 现场员工：交付确认等现场作业，登录后进的是员工端而非后台（`STAFF_NAV`）
+  { value: 'staff', label: '现场员工' },
 ];
 
 export interface AdminAccount {

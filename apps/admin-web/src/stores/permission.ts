@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 
-import { ADMIN_NAV, SUPPLIER_NAV } from '@/constants';
+import { ADMIN_NAV, STAFF_NAV, SUPPLIER_NAV } from '@/constants';
 import { canAccess, filterByMenus, filterGroupsByMenus } from '@/utils/permission';
 import type { AboxIconName } from '@abox/shared-utils';
 import { useAuthStore } from './auth';
@@ -49,6 +49,15 @@ export const usePermissionStore = defineStore('permission', {
       if (auth.isSupplier) {
         const items = filterByMenus(SUPPLIER_NAV, menus);
         return items.length > 0 ? [{ group: '商家', items }] : [];
+      }
+
+      // 现场员工（2026-12-07）：NAV 源换成 STAFF_NAV，与后台那 36 项完全隔离。
+      // ⚠️ 必须走 `filterGroupsByMenus` 而不是直接返回 STAFF_NAV ——
+      //    菜单的真源是服务端 `account.menus`，前端只做取交集。
+      //    直接返回会让「员工能不能看到某页」变成前端常量说了算，与
+      //    `admin-role.ts` 头注「菜单只是视觉、真源在服务端」相矛盾。
+      if (auth.isStaff) {
+        return filterGroupsByMenus(STAFF_NAV, menus) as NavGroup[];
       }
 
       return filterGroupsByMenus(ADMIN_NAV, menus) as NavGroup[];
