@@ -96,6 +96,10 @@ Thumbs.db
 # 但里面存着 seed.js 的 10.00 旧口径 ⇒ 会污染所有人的 grep（后端被它刷过一屏）。
 apps/api-server/dist_bak_20261026_1805/
 
+# 发版时把旧 `dist` 改名挪走（`_dist_prev_<HHmmss>`）—— Windows/沙箱下不能直接
+# `rm -rf dist`，只能先备份再重建。它是**上一版编译产物**，永远不该进版本库。
+_dist_prev_*/
+
 # 本地工作记录（AI 会话/记忆），不是项目产物，不该进仓库。
 # ⚠️ 别删这个目录（里面有跨轮留痕），只是不提交。
 .workbuddy/
