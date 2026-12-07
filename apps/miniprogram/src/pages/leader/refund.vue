@@ -130,7 +130,7 @@
 
       <text class="foot">
         <text class="abi abi-16">{{ I['warn-tri'] }}</text>
-        本页按<text class="foot__strong">当日口径</text>统计。
+        本页仅统计<text class="foot__strong">当日</text>的数据。
       </text>
     </template>
 
@@ -223,8 +223,8 @@
         </button>
 
         <text class="foot">
-          <text class="abi abi-16">{{ I['warn-tri'] }}</text> C6
-          三段式：本步只登记申请（资金零变动）→ 运营后台审批 → 实际退款并回退佣金。
+          <text class="abi abi-16">{{ I['warn-tri'] }}</text>
+          本步仅提交退款申请，不立即退款：需经平台审批，通过后原路退款并回退对应佣金。
         </text>
       </template>
     </template>

@@ -70,8 +70,9 @@
 
         <view class="note">
           <text class="note__text">
-            <text class="abi abi-16">{{ I.info }}</text> 办公楼变更需运营审核（L15
-            刻意不接受端上改楼栋），请通过客服提交； 同楼同事扫码时会自动绑定到你这栋。
+            <text class="abi abi-16">{{ I.info }}</text>
+            办公楼变更需运营审核（小程序内暂不支持自行更换）， 请通过客服提交；
+            同楼同事扫码时会自动绑定到你这栋。
           </text>
         </view>
       </view>
@@ -215,7 +216,7 @@
           </view>
 
           <text class="field__note">
-            账号在服务端脱敏存储，回显为 6217****0123 形态；再次修改须完整重新录入。
+            账号已脱敏保存，回显为 6217****0123 形式；再次修改须完整重新录入。
           </text>
 
           <button class="btn btn--gold btn--block" hover-class="btn--hover" @tap="savePayout">
@@ -275,7 +276,7 @@
           <text class="field__note">
             <text class="abi abi-16">{{ I['warn-tri'] }}</text>
             退出前需先结清资金：可用余额与冻结额须为 ¥0.00，
-            且不能有处理中的提现或待结算佣金。不满足时服务端会逐条告知原因。
+            且不能有处理中的提现或待结算佣金。不满足时会逐条列出原因。
           </text>
 
           <!-- 阻碍明细（服务端 20008 的 data.blockers，逐条引导） -->

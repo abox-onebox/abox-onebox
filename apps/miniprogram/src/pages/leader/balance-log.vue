@@ -6,7 +6,7 @@
     <!-- ① 账户口径 -->
     <view class="card">
       <text class="card__title"
-        ><text class="abi abi-16">{{ I.chart }}</text> 账户口径</text
+        ><text class="abi abi-16">{{ I.chart }}</text> 账户概览</text
       >
 
       <view class="simple">
@@ -34,9 +34,8 @@
         {{ fenToYuanText(balance?.balanceFen ?? 0) }}
       </text>
       <text class="check check--note">
-        （口径：可用余额与累计收支同源于 ab_balance_log 汇总，故上式恒成立；
-        「已提现」是团长维度快照、「冻结中」还含平台手工冻结，两者不并入上式 ——
-        不拼凑一个看上去对得上的减法。）
+        说明：「累计收入 − 累计支出」与可用余额出自同一套流水，故恒等；「已提现」是历史累计、
+        「冻结中」还可能含平台手工冻结，两者都不并入本行计算。
       </text>
     </view>
 

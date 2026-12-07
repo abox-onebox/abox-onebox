@@ -228,7 +228,7 @@ export async function request<T>(options: RequestOptions): Promise<T> {
   if (!isApiResponse(body)) {
     throw new ApiError(
       -1,
-      res.statusCode === 200 ? '服务端返回格式异常' : `请求失败（HTTP ${res.statusCode}）`,
+      res.statusCode === 200 ? '数据格式异常，请稍后重试' : `请求失败（HTTP ${res.statusCode}）`,
       null,
       '',
       res.statusCode,

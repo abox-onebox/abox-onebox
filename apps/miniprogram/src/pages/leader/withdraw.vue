@@ -48,7 +48,7 @@
 
       <view class="amount__ft">
         <text class="amount__all" @tap="fillAll">全部提现</text>
-        <text class="amount__hint">平台代发 · 预计 1–2 个工作日到账（个税已代扣）</text>
+        <text class="amount__hint">平台代发 · 审批通过后 1 个工作日内打款（个税已代扣）</text>
       </view>
       <!--
         ⚠️ 起提门槛为 0（**不限起提**）时**不渲染**「最低提现 ¥0.00」——
@@ -61,6 +61,50 @@
         最低提现 {{ fenToYuanText(minWithdrawFen) }}
       </text>
       <text v-else class="amount__min">不设起提门槛</text>
+    </view>
+
+    <!-- 提现规则（2026-12-05 审核驳回项：本页须清晰展示 可提现额度 / 每日次数 / 提现时间 / 到账时间）
+         ⚠️ 每日笔数与单日上限是**业务硬规则**，真源是生产 `ab_config` 的
+            `commission.withdraw_daily_count` / `commission.withdraw_daily_limit`；
+            端上取不到（L11 只下发 `minWithdrawFen`）⇒ 此处按真值常量写明。
+            **运营改这两项配置后必须同步改 `WITHDRAW_DAILY_*` 并发版**，
+            否则页面承诺与后端校验不一致 —— 用户是照着这段文字做决定，读到假规则比不写更糟。 -->
+    <view class="card">
+      <text class="card__title">提现规则</text>
+
+      <view class="rule">
+        <text class="rule__k">可提现额度</text>
+        <text class="rule__v">{{
+          minWithdrawFen > 0
+            ? `可用余额全部可提，单笔不低于 ${fenToYuanText(minWithdrawFen)}`
+            : '账户可用余额全部可提，不设起提门槛'
+        }}</text>
+      </view>
+      <view class="rule">
+        <text class="rule__k">每日次数</text>
+        <text class="rule__v"
+          >每日最多 {{ WITHDRAW_DAILY_COUNT }} 笔（当日申请被驳回或打款失败后，可重新提交）</text
+        >
+      </view>
+      <view class="rule">
+        <text class="rule__k">单日上限</text>
+        <text class="rule__v">单日累计不超过 {{ fenToYuanText(WITHDRAW_DAILY_LIMIT_FEN) }}</text>
+      </view>
+      <view class="rule">
+        <text class="rule__k">提现时间</text>
+        <text class="rule__v">全天 24 小时可提交，额度按北京时间 0 点重置</text>
+      </view>
+      <view class="rule">
+        <text class="rule__k">到账时间</text>
+        <text class="rule__v"
+          >提交后进入待审批，工作日审批通过后 1
+          个工作日内打款，实际到账以收款账户为准；遇法定节假日顺延</text
+        >
+      </view>
+      <view class="rule">
+        <text class="rule__k">费用</text>
+        <text class="rule__v">平台不收取提现手续费，佣金个人所得税由灵活用工平台代扣代缴</text>
+      </view>
     </view>
 
     <!-- ④ 提现记录 -->
@@ -104,9 +148,7 @@
       <button class="action-text" hover-class="action-text--hover" @tap="goBack">取消</button>
     </view>
 
-    <text class="foot">
-      提交后进入「待审批」并冻结对应金额，运营审批打款后到账；佣金经灵活用工平台代发并代扣个税。
-    </text>
+    <text class="foot"> 提交后金额即时冻结；驳回或打款失败会原路解冻，不影响其他余额。 </text>
     <!-- 一次性订阅授权：点一下才有额度，之后审批 / 打款结果能收到微信通知 -->
     <text class="foot-link" @tap="askWithdrawNotify">开启微信提醒 ›</text>
   </view>
@@ -177,6 +219,27 @@ const amountYuan = computed(() => {
  *    用户会读成「要满 ¥0.00」。见模板里那一处 `v-if` 的注释。
  */
 const minWithdrawFen = computed(() => balance.value?.minWithdrawFen ?? 0);
+
+/**
+ * 每日提现笔数 / 单日累计上限（**整数分**）—— 端上写死的业务真值
+ *
+ * ⚠️ 真源是生产 `ab_config`（2026-12-05 查库核对）：
+ *    `commission.withdraw_daily_count = 1`、`commission.withdraw_daily_limit = 2000.00`。
+ *    L11 余额出参**只下发 `minWithdrawFen`**，这两项取不到 ⇒ 端上只能写常量。
+ *    **运营改这两项配置时必须同步改这里并发版**，否则页面写的规则与后端校验不一致。
+ *
+ * 为什么值得单独写清（2026-12-05 审核驳回）：
+ *    此前本页**只**写了起提门槛与一句「1–2 个工作日到账」，
+ *    单日 ¥2000 与每日 1 笔两条硬规则一个字都没有 —— 用户撞上限才知道，
+ *    审核也据此判定「未清晰展示提现规则」。
+ *
+ * 「每日 1 笔」的业务口径：被 `rejected` / `failed` 的申请**不占当日额度**
+ *    （`withdraw.service.ts` 的 `DAILY_COUNTED_STATUS` 刻意排除这两种终态），
+ *    所以被驳回后当天可以重新提交 —— 这是规则文案里那句括号的依据。
+ */
+const WITHDRAW_DAILY_COUNT = 1;
+/** ¥2,000.00 → 分（写成算式，避免 `200000` 这种一眼看不出单位的字面量） */
+const WITHDRAW_DAILY_LIMIT_FEN = 2000 * 100;
 
 const canSubmit = computed(() => bound.value && amountYuan.value > 0);
 
@@ -425,6 +488,34 @@ onShow(() => {
 
   &__v {
     font-size: $fs-caption;
+    color: $c-text;
+  }
+}
+
+// ---- 提现规则（审核要求逐条可见，故用「标签 + 说明」的两列，不用折叠） ----
+.rule {
+  display: flex;
+  align-items: flex-start;
+  padding: $space-2 0;
+  border-bottom: 1px dashed $c-border;
+
+  &:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  &__k {
+    flex: none;
+    width: 144rpx;
+    font-size: $fs-caption;
+    line-height: 1.7;
+    color: $c-text-weak;
+  }
+
+  &__v {
+    flex: 1;
+    font-size: $fs-caption;
+    line-height: 1.7;
     color: $c-text;
   }
 }

@@ -28,12 +28,6 @@
             >团长佣金入账</text
           >，<text class="tips__strong">不支持充值</text>（避免形成预付资金）；下单时可直接抵扣。
         </text>
-        <text class="tips__text">
-          <text class="abi abi-16">{{ I['warn-tri'] }}</text>
-          原型文案原写「用户余额仅来自订单退款、团长佣金余额是独立账户」，与实装不符：
-          用户与团长<text class="tips__strong">共用同一账户</text>，佣金入账也进这里
-          （同一条余额链路）—— 故本页按全部流水列出，不做类型过滤。
-        </text>
       </view>
 
       <!-- 流水记录 -->
