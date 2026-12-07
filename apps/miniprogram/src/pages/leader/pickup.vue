@@ -118,7 +118,9 @@
             {{ allSelected ? '取消全选' : '全选' }}
           </text>
         </view>
-        <text class="card__sub">退款订单系统自动跳过，无需分发</text>
+        <text class="card__sub"
+          >交付日当天即可勾选分发；退款订单自动跳过；当日未确认的订单 14:00 自动确认</text
+        >
 
         <ab-empty-state
           v-if="!today.members.length"
@@ -178,11 +180,11 @@
           >
         </button>
         <text class="submit__hint">
-          佣金按「实发件数」计佣、次日入账；重复提交不会重复计佣（幂等）
+          佣金按「实发件数」计佣、次日入账；同一笔重复提交不会重复计佣
         </text>
         <text class="submit__hint">
           <text class="abi abi-16">{{ I.clock }}</text> 超时未操作 →
-          由系统自动确认（口径同上，仍按实发件数计佣）
+          由系统自动确认（仍按实发件数计佣）
         </text>
       </view>
     </template>
@@ -240,11 +242,20 @@ const subscribe = useSubscribeMessage();
 /** 当前「提交意图」的幂等键（失败重试沿用；成功后作废） */
 let pendingKey = '';
 
-/** 可分发：已送达 / 配送中（服务端只推进这两态） */
+/**
+ * 可确认（分发）的订单状态 —— ⚠️ 与后端 `leader-confirm-gate.ts` 的
+ * `CONFIRMABLE_FROM_STATUSES` **同源**，改一处必改两处。
+ *
+ * 2026-12-07 修正：原判据只认 `delivered / delivering`（2026-12-03 之前的旧口径），
+ * 而后端已把确认门槛放宽为「交付日已到即可」（含 `paid / cut_off / cooked`）。
+ * 两份口径不一致的实际后果：订单停在「已截单」时，页面显示「待分发 N 份」，
+ * 但成员一个都勾不上、主按钮恒灰 —— 团长**根本点不了确认**，只能等 14:00 兜底；
+ * 而「配送中 / 已送达」又只有后台点配送单才能到达 ⇒ 两边互等，形成死锁。
+ */
+const CONFIRMABLE_STATUSES = ['paid', 'cut_off', 'cooked', 'delivering', 'delivered'];
+
 const pendingList = computed(() =>
-  (today.value?.members ?? []).filter((m) =>
-    ['delivered', 'delivering'].includes(String(m.status)),
-  ),
+  (today.value?.members ?? []).filter((m) => CONFIRMABLE_STATUSES.includes(String(m.status))),
 );
 
 const allSelected = computed(
@@ -308,7 +319,7 @@ function isPending(orderNo: string): boolean {
 function statusTone(status: unknown): string {
   const s = String(status);
   if (s === 'completed') return 'is-done';
-  if (s === 'delivered' || s === 'delivering') return 'is-pending';
+  if (CONFIRMABLE_STATUSES.includes(s)) return 'is-pending';
   return '';
 }
 
