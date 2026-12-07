@@ -130,6 +130,44 @@ export interface DailyNodeResult {
 const SESSION_TTL_MS = 10 * 60 * 1000;
 
 /**
+ * D65 · 「货已到楼」的识别式（覆盖口语，刻意识别得**窄**）
+ *
+ * 现场的人说的是人话，不是指令：「今天的货到了」「货到了」「送到了」「配送已到」。
+ * ⚠️ 必须配 `DELIVERY_ASK_RE` 排掉问句：「今天货到了吗」不是宣告，是询问进度 ——
+ *    把它当成宣告，就会在员工只是问一句的时候弹一张待确认卡。
+ * ⚠️ 即便误命中，代价也只是多一张卡：**必须回「1」才执行**，不会一句话改库。
+ */
+const DELIVERY_DONE_RE =
+  /(?=.*(货|配送|送货|送到|送达))(?=.*(到楼|抵达|已到|送到了|送达了|到了|到齐))/;
+const DELIVERY_ASK_RE = /[?？]|吗|没$|没有$|了没|没到|到没|几点/;
+
+/**
+ * ⛔ **D65 企微送达入口 · 已停用**（2026-12-07，用户裁决）
+ *
+ * 停用原因不是「体验差」这类偏好问题，是一个**会写错数据的缺陷**：
+ * `execDeliveryConfirm` 执行的是 `dc.rows` —— 当天**全部**未送达配送单
+ * （`listByDate` 不带 `buildingGroupId` 筛选）。多楼群分批到货时，员工回一句「1」，
+ * 会把还在路上的楼群一并推成「已送达」，订单随 T8/T9 联动，事后无法分辨哪张是误推。
+ *
+ * 生产入口已改为后台手机版交付页（`admin-web/views/order/delivery.vue` ·
+ * 「货已到楼，完成」整宽按钮），那条路径是**一张单一次点击**，没有「一句话批量」的歧义。
+ *
+ * ## 恢复条件（两条都做完才可置 true）
+ * 1. `DELIVERY_DONE_RE` 命中后先走 `resolveGroupFromSentence`：带楼名直达、认不准出候选；
+ * 2. `execDeliveryConfirm` 改成只执行**选中下标**，且裸数字只表示「第 N 张」，
+ *    「全部」必须是文字 —— 现在的 `isConfirm` 把任何裸数字当确认。
+ *
+ * ## 关闭期间的行为
+ * 命中这句话时回一句**指路**，而不是让 `matchCatalogEntry` 回「没找到」——
+ * 「没找到」会让员工以为功能坏了，然后开始在群里反复试。
+ */
+const DELIVERY_INTENT_ON: boolean = false;
+
+/** 关闭期间的回复（只在命中「货到了」这类宣告时出现） */
+const DELIVERY_INTENT_OFF_REPLY =
+  '收货请点这里确认：https://admin.xunlizhinian.cn/order/delivery （一单一按「货已到楼，完成」）。\n其它事直接说就行。';
+
+/**
  * 每日编排的节点 key → AI 台账的 kind。
  *
  * ⚠️ **两处必须用同一套 kind**：企微里说「生成选品提案」走 `reply()` 的 switch，
@@ -276,6 +314,21 @@ export class WecomChatService {
   private readonly sessions = new Map<string, Session>();
 
   /**
+   * D65 · 待确认的「今日送达」（按企微 userid 一槽）
+   *
+   * ⚠️ 为什么不塞进 `Session`：`putSession()` 每次都会整体覆盖（`{at, draft}`），
+   *    而排套餐草稿与开放货草稿是**两条独立的事**，共用一个槽会互相清掉。
+   *    单独一张表 + 自己的 TTL，互不干扰。
+   *
+   * ⚠️ 与开团草稿同样的代价（如实登记）：**进程重启会丢**。表现是「回 1 说没有待确认的事」，
+   *    重新说一句「今天的货到了」即可，不会静默排错。
+   */
+  private readonly deliveryConfirm = new Map<
+    string,
+    { at: number; mealDate: string; rows: Array<{ id: number; label: string }> }
+  >();
+
+  /**
    * 每日编排封面用的健康度徽标（如「经营健康度：72/100 黄色 · 需关注（较上次 +4）」）。
    *
    * 为什么用实例字段而不是把 `composeDigest` 改成 async：
@@ -353,6 +406,20 @@ export class WecomChatService {
     // ⚠️ 例外：正在等某个参数值时，纯数字是**值**不是取消 ——
     //    楼群 id 完全可能就是 2，若被当成取消，他永远填不进去这个 2。
     //    此时只认文字型取消（「取消」「算了」「不用了」）。
+    // ── D65 送达确认：有待确认草稿时，这一句就是「确认 / 取消」──────────
+    // 必须排在「回数字挑候选」之前：两边都认 1，撞车时会去挑套餐候选而不是送货。
+    const dc = this.deliveryConfirm.get(userId);
+    if (dc && Date.now() - dc.at <= SESSION_TTL_MS) {
+      if (isConfirm(text)) {
+        this.deliveryConfirm.delete(userId);
+        return this.execDeliveryConfirm(dc, binding);
+      }
+      if (isCancel(text)) {
+        this.deliveryConfirm.delete(userId);
+        return '好，什么都没动。';
+      }
+    }
+
     const numericParamValue = Boolean(session?.op?.asking) && /^\d+$/.test(text);
     if (isCancel(text) && !numericParamValue) {
       this.sessions.delete(userId);
@@ -376,6 +443,15 @@ export class WecomChatService {
     // 而目录里没有这个模块 ⇒ 回「没找到」。顺序错了的现象是「这个功能做了但用不出来」。
     const stats = parseStatsIntent(text);
     if (stats) return this.replyStats(stats, binding, now);
+
+    // ── D65 送达宣告：「今天的货到了」────────────────────────────
+    // 位置讲究：必须早于 `matchCatalogEntry` —— 它的 `/^看(.+)$/` 会把这句话
+    // 当成「搜端点：今天的货到了」，回一句「没找到」。
+    if (DELIVERY_DONE_RE.test(text) && !DELIVERY_ASK_RE.test(text)) {
+      // ⛔ 入口已停用（见 `DELIVERY_INTENT_ON` 注释）：回一句指路，不弹卡、不改库。
+      if (!DELIVERY_INTENT_ON) return DELIVERY_INTENT_OFF_REPLY;
+      return this.startDeliveryConfirm(userId, binding, now);
+    }
 
     const cat = this.matchCatalogEntry(text, tier, granted);
     if (cat) return this.openCatalog(userId, cat, tier, granted);
@@ -5017,6 +5093,94 @@ export class WecomChatService {
    */
   private summarizeResult(data: unknown, code?: string): string {
     return summarizeData(data, code);
+  }
+
+  // ---------------------------------------------------------------- D65 送达
+
+  /**
+   * 「今天的货到了」→ 查今日配送单 → 出一张**待确认卡**（不直接改库）
+   *
+   * ## 为什么走代理而不是注入 `DeliveryService`
+   * `wecom-kb.module` 的设计前提是「无跨模块依赖」。而通用操作通道
+   * （`OpProxyService.execCatalog`）已经能打到后台**全部**端点，其中就包含
+   * `PATCH /admin/deliveries/:id/status` 与 D65 的 `POST :id/complete` ——
+   * 再拉一个 Service 进来，等于为了省一次 HTTP 而破坏模块边界，且要同步维护 DI 登记。
+   *
+   * ## 权限
+   * `deliveries` 不在高危模块清单、`complete` 也不匹配高危动作词 ⇒ 风险等级「改数据」，
+   * **同事（staff）默认就能做**。真正的闸门在 `execCatalog`：它按 tier × risk × @Roles
+   * 三重交集再判一次，收回权限立刻失效。
+   *
+   * ## 为什么不直接执行
+   * 「送达」会联动订单状态（T8/T9）并补记备货，属于**动作**而非查询。
+   * 与开团草稿同一纪律：**先出卡、回 1 才执行**。
+   */
+  private async startDeliveryConfirm(userId: string, binding: Binding, now: Date): Promise<string> {
+    const today = bjYmdPlus(now, 0);
+    const r = await this.proxy.execCatalog(
+      'get_admin_deliveries',
+      { date: today },
+      binding,
+      '查今日配送单',
+    );
+    if (r.code !== 0) return `查今日配送单失败：${r.message}`;
+
+    const data = r.data as { date?: string | null; list?: Array<Record<string, unknown>> } | null;
+    const list = data?.list ?? [];
+    const mealDate = data?.date ?? today;
+    if (!list.length) {
+      return `${mealDate} 还没有配送单（截单后 00:30 才生成）。`;
+    }
+
+    const pending = list.filter((x) => String(x.status) !== 'arrived');
+    if (!pending.length) {
+      return `${mealDate} 的 ${list.length} 张配送单都已标记「已送达」，不用再操作。`;
+    }
+
+    const rows = pending.map((x) => ({
+      id: Number(x.id),
+      label:
+        `${String(x.buildingGroupName ?? `楼群 #${String(x.buildingGroupId)}`)}` +
+        ` · ${Number(x.totalQuantity ?? 0)} 份（${String(x.statusText ?? x.status)}）`,
+    }));
+    this.deliveryConfirm.set(userId, { at: Date.now(), mealDate, rows });
+
+    return [
+      `${mealDate} 还有 ${rows.length} 张配送单没走到「已送达」：`,
+      ...rows.map((x, i) => `${i + 1}. ${x.label}`),
+      '',
+      '回「1」我就按「叫车 → 在途 → 到达」逐跳补记（每跳留一条操作日志），',
+      '该楼群当天仍停在「已截单」的订单，会同时补记为「已备货」。',
+      '回「2」取消。',
+    ].join('\n');
+  }
+
+  /**
+   * 执行上一张卡：逐张「一键完成」，并把每张的结果**逐行如实**回出来
+   *
+   * ⚠️ 部分成功必须逐行呈现（与开团草稿同一纪律）：只回一句「完成」会让
+   *    没成功的那张继续躺在后台，而现场的人以为都处理了。
+   */
+  private async execDeliveryConfirm(
+    dc: { mealDate: string; rows: Array<{ id: number; label: string }> },
+    binding: Binding,
+  ): Promise<string> {
+    const lines: string[] = [];
+    for (const row of dc.rows) {
+      const res = await this.proxy.execCatalog(
+        'post_admin_deliveries_id_complete',
+        { id: String(row.id), note: '企微一句话：货已到楼（运营确认）' },
+        binding,
+        '一键完成配送',
+      );
+      if (res.code !== 0) {
+        lines.push(`· ${row.label} → 失败：${res.message}`);
+        continue;
+      }
+      const d = res.data as { note?: string } | null;
+      lines.push(`· ${row.label} → ${d?.note ?? '已标记送达'}`);
+    }
+    return [`处理完成（${dc.mealDate}）：`, ...lines].join('\n');
   }
 
   // ---------------------------------------------------------------- 排套餐

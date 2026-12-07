@@ -11,19 +11,26 @@ import { BizException } from '../exceptions/biz.exception';
  *   默认所有接口都需要登录；用 @Public() 放行（登录、健康检查、支付回调等）
  *
  * ⚠️ **双主体隔离（M3 引入）** —— 本守卫是唯一的隔离点，理由见 auth.decorator.ts：
- *    · `/admin/*`、`/supplier/*` → 只接受 `typ='admin'` 的 token
+ *    · `/admin/*`、`/supplier/*`、`/staff/*` → 只接受 `typ='admin'` 的 token
  *    · 其余全部端点（小程序 U/L 系列） → 只接受 `typ!=='admin'` 的 token
  *
  *    为什么不写成常量集合/装饰器：**漏写即越权**。此处按路径前缀判定，
- *    `/supplier/*` 与 `/admin/*` 任一新控制器自动被覆盖，不需要任何人记得加注解。
+ *    `/supplier/*`、`/admin/*`、`/staff/*` 任一新控制器自动被覆盖，不需要任何人记得加注解。
  *    （代价：路径样式变了要同步改 `ADMIN_SCOPE`，已在 e2e 中双向断言。）
  *
  *    另外 `rt=true` 的刷新令牌**不可用于业务端点**，只能走 `/auth/refresh`。
  */
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
-  /** 后台作用域路径：`/api/v1/admin/…` 或 `/api/v1/supplier/…` */
-  private static readonly ADMIN_SCOPE = /^\/(?:api\/v\d+\/)?(?:admin|supplier)(?:\/|$)/;
+  /**
+   * 后台作用域路径：`/api/v1/admin/…`、`/api/v1/supplier/…`、`/api/v1/staff/…`
+   *
+   * ⚠️ `staff`（2026-12-07 新增 · 现场员工端）**必须**在这里：漏了不会报错，
+   *    而是被 `scopeOf()` 判成 `user` 作用域 ⇒ 员工端的 admin 令牌撞上
+   *    「小程序接口请使用用户令牌」→ 401。表现是「登录成功、页面空白、每个接口都 401」，
+   *    极易误判成前端问题。e2e 需双向断言 `/staff/*` 拒 user token、收 admin token。
+   */
+  private static readonly ADMIN_SCOPE = /^\/(?:api\/v\d+\/)?(?:admin|supplier|staff)(?:\/|$)/;
 
   /**
    * **主体无关**端点：两种 token 都收，由 controller 按 `typ` 分流。

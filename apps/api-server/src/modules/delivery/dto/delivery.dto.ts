@@ -249,3 +249,40 @@ export class DeliveryProofListQueryDto {
   @IsIn([...DELIVERY_PROOF_SCOPES], { message: 'scope 不在允许范围内' })
   scope?: string;
 }
+
+/**
+ * D65 · 一键完成配送（「货已到楼」的一次性宣告）
+ *
+ * ## 为什么需要它（而不是让人连点三次）
+ * 实物履约里，运营/驻场员工真正掌握的事实只有一个：**货到没到楼**。
+ * 「叫车 / 在途 / 到达」三个中间态对他们是不可观测的（他们不跟车）。
+ * 逼他们为每个中间态点一次，结果不是更准确，而是**没人点** ——
+ * 生产实证：`ab_delivery_record` 7 张全停在 `pending`，最早一张 10-28。
+ *
+ * ## ⚠️ 服务端仍然**逐步**推进，不是跳级
+ * 本 DTO 只是把「三次点击」合并成「一次意图」，服务端内部按
+ * `pending → called → en_route → arrived` 逐跳调用 `advanceStatus`
+ * （每跳各写一条操作日志、各联动一次订单）。原因见 `advanceStatus` 的注释：
+ * 跳级会让 T8/T9 的条件更新不命中而**一单都不动、且不报错**（#79 的形状）。
+ */
+export class DeliveryCompleteDto {
+  @ApiPropertyOptional({
+    description:
+      '乐观锁版本号（可选 · 后台页原样回传列表里的 `version`）。' +
+      '⚠️ 与 D62/D63 不同，本参数**可省略**：一键完成不携带任何「用户看到的旧值」' +
+      '（不改份数 / 司机 / 车牌），只做单向推进，重复调用幂等 —— 没有可被旧快照覆盖的字段。' +
+      '省略时以服务端读到的最新版本为准（企微这类拿不到 version 的通道用此形态）。',
+  })
+  @IsOptional()
+  @IsInt({ message: 'version 必须是整数' })
+  @Min(0, { message: 'version 不能为负' })
+  version?: number;
+
+  @ApiPropertyOptional({
+    description: '补充说明（可选，会写进本次每一跳的操作日志，如「一楼前台代收」）',
+  })
+  @IsOptional()
+  @IsString({ message: 'note 必须是字符串' })
+  @MaxLength(REASON_MAX, { message: `note 最多 ${REASON_MAX} 字` })
+  note?: string;
+}

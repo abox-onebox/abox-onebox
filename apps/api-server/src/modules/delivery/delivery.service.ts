@@ -19,12 +19,13 @@ import {
   proofKindText,
 } from '../../common/constants/delivery-proof';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { arrivalAtOf, toBjIso } from '../../common/utils/time';
+import { arrivalAtOf, toBizDateStr, toBjIso } from '../../common/utils/time';
 import { BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
 import { DeliveryProof, DeliveryRecord, Order } from '../../database/entities/order.entity';
 import { OperationLog } from '../../database/entities/system.entity';
 import {
+  DeliveryCompleteDto,
   DeliveryListQueryDto,
   DeliveryPatchDto,
   DeliveryProofCreateDto,
@@ -202,6 +203,48 @@ export interface DeliveryListResult {
   statusOptions: Array<{ value: string; label: string }>;
 }
 
+/**
+ * 楼群订单明细 · 单行（员工端 · 第三批）
+ *
+ * ## 刻意**不给**的字段
+ * · **手机号 / 金额 / 支付信息** —— 员工现场只需要「送到哪、给谁、几份」，
+ *   多给一项就多一份泄露面（这是内部账号，不是外部商户）；
+ * · **订单 `remark`** —— 本业务下单表单只收「份数 + 称呼 + 工位」，禁口味/备注，
+ *   该列是历史占位。将来若真开始收过敏信息，得先裁定「现场员工该不该看到别人的健康信息」；
+ * · **`blind_box_name`** —— 那是给用户的惊喜，提前落到现场屏幕上会剧透，且容易被拿错。
+ */
+export interface DeliveryOrderItem {
+  id: number;
+  orderNo: string;
+  recipientName: string | null;
+  workstation: string | null;
+  quantity: number;
+  status: string;
+  /** 中文状态名（`admin` 视角，与配送页口径一致） */
+  statusText: string;
+}
+
+/** 楼群订单明细 · 出参（员工端点开一张配送单卡时看） */
+export interface DeliveryOrderListResult {
+  deliveryId: number;
+  mealDate: string;
+  buildingGroupId: number;
+  buildingGroupName: string | null;
+  /** 明细行数 */
+  orderCount: number;
+  /**
+   * 明细份数加总
+   *
+   * ⭐ 应**恒等于** `listByDate` 里该行的 `orderQuantity` —— 两者用同一份 `WHERE`
+   * （见 `aggregateOrderQuantity` 与本方法注释）。端上可以据此自证「卡片份数 = 明细加总」，
+   * 不必自己再加一遍（自己加会引入第二份口径）。
+   */
+  totalQuantity: number;
+  list: DeliveryOrderItem[];
+  /** 口径说明（随出参下发 · 端上不复制第二份文案） */
+  note: string;
+}
+
 /** D62 出参（`before` / `after` 随响应体被操作日志整体落库 → 审计可回放） */
 export interface DeliveryPatchResult {
   id: number;
@@ -262,6 +305,58 @@ export interface DeliveryAdvanceResult {
 }
 
 /**
+ * D65 · 一键完成配送的出参
+ *
+ * 语义与 D63 单步推进保持一致：**每一步都是一次真实的迁移**，只是把三次点击
+ * 合并成一个意图。故 `steps` 里逐跳列出（每跳带自己的订单联动数与分布），
+ * 而不是只回一个终态 —— 否则「跳到送达」与「逐步走到送达」在出参上无法区分，
+ * 事后追责时看不出系统到底补记了什么。
+ */
+export interface DeliveryCompleteResult {
+  id: number;
+  mealDate: string;
+  buildingGroupId: number;
+  buildingGroupName: string | null;
+  /** 本次从哪个状态开始 */
+  from: string;
+  fromText: string;
+  /** 结束状态（正常情况下恒为 `arrived`） */
+  to: string;
+  toText: string;
+  version: number;
+  actualAt: string | null;
+  /** 逐跳明细（顺序即履约流顺序） */
+  steps: DeliveryAdvanceResult[];
+  /** 本次由「货已到楼」这一事实反推、补记为「已备货」的订单数 */
+  cookedBackfilled: number;
+  /** 已经是终态、本次什么都没做（幂等） */
+  noop: boolean;
+  note: string;
+}
+
+/**
+ * 员工端「已备货，可发车」的出参（`POST /staff/deliveries/:id/prepared`）
+ *
+ * 刻意**不**回一个 `done: boolean` 之类的结论：端上已经有一份判据
+ * （`pendingCooked()` 从 `orderStatusBreakdown` 里筛 `cut_off`），服务端再给一个
+ * 布尔就成了**两份口径** —— 将来只改一处，页面与接口会各说各话而都不报错
+ * （同 D61 份数口径的教训）。故只回事实，判断留给同一份 `breakdown`。
+ */
+export interface DeliveryPreparedResult {
+  id: number;
+  mealDate: string;
+  buildingGroupId: number;
+  buildingGroupName: string | null;
+  /** 本次真正由 `cut_off` 推成 `cooked` 的订单数 */
+  preparedCount: number;
+  /** 当日该楼群的订单状态分布（全量）—— 用来区分「已经备过」与「这天本来没单」 */
+  breakdown: OrderStatusBreakdown;
+  /** 本次什么都没改（幂等重复点击，或没有停在「已截单」的单） */
+  noop: boolean;
+  note: string;
+}
+
+/**
  * D61 口径说明（随出参下发）
  *
  * ⚠️ 这段话是**产品口径**的一部分，不是注释 —— 端上原样展示，不复制第二份。
@@ -273,6 +368,34 @@ export const DELIVERY_LIST_NOTE =
   '若某行份数与订单不符，有两种成因：① 有人在本页做过人工修正 —— 谁改的、改成多少，' +
   '去「系统管理 · 操作日志」按模块 `delivery` 查该单 id；' +
   '② 截单之后订单侧发生了退款 / 取消，而配送单份数不会跟着降。本页不区分这两者。';
+
+/**
+ * 楼群订单明细的口径说明
+ *
+ * ⭐ 必须与卡片份数**同一口径**：现场最伤人的不是「数字不准」，而是
+ *    「卡片说 23 份，点开数一遍是 21 份」—— 一旦发生，之后每个数字都会被重新数一遍。
+ *    故列出被排除的两种状态，让员工看到「少了几单」时能自己对上。
+ */
+export const DELIVERY_ORDERS_NOTE =
+  '明细与卡片份数同源：只统计该楼群当日**已支付、未取消**的订单' +
+  '（待支付 / 已取消不算），加总等于卡片份数。' +
+  '按工位排序（空工位排最后）便于一次发完同一工位，但它是**文本顺序**、不是真实楼层路线。';
+
+/**
+ * 按工位把同一工位的订单聚在一起（员工可以一次拿走）
+ *
+ * ⚠️ 是**字典序，不是路线顺序**：`workstation` 是自由文本（表单只校验必填），
+ *    同一栋楼里「A座12层」「12A」「12-03」会散在三处。真路线得先把工位结构化
+ *    （楼 / 层 / 房）才谈得上 —— 现在没有那三列，不要假装排出了路线。
+ */
+function compareByWorkstation(a: DeliveryOrderItem, b: DeliveryOrderItem): number {
+  const wa = (a.workstation ?? '').trim();
+  const wb = (b.workstation ?? '').trim();
+  // 有工位的在前，空工位的沉底（空工位无法投递，必须被看见，但不该打断分组）
+  if (Boolean(wa) !== Boolean(wb)) return wa ? -1 : 1;
+  if (wa !== wb) return wa < wb ? -1 : 1;
+  return a.id - b.id;
+}
 
 // ==========================================================================
 // Q3 送达凭证（`ab_delivery_proof`）· 出参
@@ -597,6 +720,68 @@ export class DeliveryService {
     };
   }
 
+  /**
+   * 某张配送单对应的**楼群订单明细**（员工端 · 第三批）
+   *
+   * ## 入参刻意**只收配送单 id**
+   *
+   * 日期与楼群由服务端从这张单里读出来。若让前端传 `date` + `buildingGroupId`，
+   * 就会出现「A 楼的单配了 B 楼的日期」这种**查得到、不报错、份数还差不多**的错配 ——
+   * 它不会以异常形式暴露，只会在现场变成「这单我们不认识」。
+   *
+   * ## 份数口径
+   *
+   * `WHERE` 与 `aggregateOrderQuantity()`（卡片份数）**逐字一致**；
+   * 谁改了这里、忘了那里，`orderQuantity` 与 `totalQuantity` 就会在列表页与详情页
+   * 各说一套。**改一处时必须同时看另一处**。
+   */
+  async listOrdersOfRecord(recordId: number): Promise<DeliveryOrderListResult> {
+    const record = await this.deliveryRepo.findOne({ where: { id: recordId } });
+    if (!record) {
+      throw new BizException(ErrorCode.DELIVERY_NOT_FOUND, `配送单 #${recordId} 不存在`);
+    }
+
+    // ⚠️ `meal_date` 是 DATE 列 ⇒ mysql2 读出来是 **Date 对象**（实体声明是 string，
+    //    tsc 拦不住）。直接绑进 `meal_date = :date` 会带时间部分，跨零点就查到隔壁那天，
+    //    而且**不报错**（同 `backfillCookedOnDelivery` 的教训）。
+    const date = toBizDateStr(record.mealDate);
+
+    const [group, orders] = await Promise.all([
+      this.groupRepo.findOne({ where: { id: record.buildingGroupId } }),
+      this.orderRepo.find({
+        where: {
+          mealDate: date,
+          buildingGroupId: record.buildingGroupId,
+          // ⭐ 与 `aggregateOrderQuantity()` 同一口径：待支付 / 已取消不计份数
+          status: Not(In([OrderStatus.PENDING_PAY, OrderStatus.CANCELLED])),
+        },
+      }),
+    ]);
+
+    const list = orders
+      .map((o) => ({
+        id: o.id,
+        orderNo: o.orderNo,
+        recipientName: o.recipientName ?? null,
+        workstation: o.workstation ?? null,
+        quantity: Number(o.quantity),
+        status: o.status,
+        statusText: ORDER_STATUS_VIEW[o.status as OrderStatus]?.admin ?? o.status,
+      }))
+      .sort(compareByWorkstation);
+
+    return {
+      deliveryId: record.id,
+      mealDate: date,
+      buildingGroupId: Number(record.buildingGroupId),
+      buildingGroupName: group?.name ?? null,
+      orderCount: list.length,
+      totalQuantity: list.reduce((s, x) => s + x.quantity, 0),
+      list,
+      note: DELIVERY_ORDERS_NOTE,
+    };
+  }
+
   /** 组装一行为出参（份数差异与人工痕迹在此判定） */
   private toRow(
     r: DeliveryRecord,
@@ -907,6 +1092,286 @@ export class DeliveryService {
             '订阅消息渠道属二期（缺微信模板 ID）。'
           : ''),
     };
+  }
+
+  // =====================================================================
+  // D65：一键完成配送（「货已到楼」这一次宣告 → 逐跳补记）
+  // =====================================================================
+
+  /**
+   * 一键完成配送（`pending → arrived`，服务端**逐跳**推进）
+   *
+   * ## 为什么要有这个方法
+   * 实物履约里，运营/驻场员工真正掌握的事实只有一个：**货到没到楼**。
+   * 「叫车 / 在途」他们两个中间态对不跟车的人是**不可观测**的，逼他们各点一次，
+   * 结果不是更准，而是**没人点** —— 生产实证：`ab_delivery_record` 7 张全停在
+   * `pending`（最早 10-28），后台每天 11:30 后挂着一条「逾期未送达」假警。
+   *
+   * ## 语义边界：合并的是**点击**，不是**迁移**
+   * 内部逐跳调用 `advanceStatus`，每跳各自：写一条操作日志、各联动一次订单
+   * （T8 `cooked → delivering`、T9 `delivering → delivered`）。
+   * ⛔ 不能一步改到 `arrived`：那会跳过 T8，T9 的条件更新（`delivering → delivered`）
+   * 全部不命中 ⇒ **一单不动、且不报错**（#79 的形状），订单永远停在上游。
+   *
+   * ## 订单还停在「已截单」时，为什么由**送达事实**反推「已备货」
+   * 出餐确认（`cut_off → cooked`）一期挂在供应商账号上，而多数供货方**没有账号**
+   * （生产 `ab_admin_user` 只绑了 4 家，模板供货方有 8 家）。若不处理，
+   * 配送单走到 `arrived` 时订单还在 `cut_off`，T9 空转，整条链路等于白推。
+   * 物理上「货没做出来不可能送到」⇒ 送达这一事实**必然蕴含**备货已完成，
+   * 故在推进到「配送中」之前补记 `cooked`，并**逐单写日志**（`source: 'delivery_complete'`），
+   * 让「谁在什么时候代供应商确认了备货」可追。这不是伪造：它记录的是**推定**，
+   * 且推定的依据（送达）同样留痕。
+   *
+   * ## 幂等
+   * 已是 `arrived` 时直接返回 `noop=true`，不改库、不写日志（重复点击不产生假变更）。
+   *
+   * ## 部分成功怎么办
+   * 任一跳抛错（乐观锁冲突等）都会中断循环，已完成的跳**保持已生效**
+   * （每跳各自事务）—— 物理事实已经发生，不能因为后一跳失败就回滚前一跳。
+   * 调用方拿到的 `steps` 如实反映走到了哪一步，重试会从当前态继续。
+   */
+  async completeAll(
+    id: number,
+    dto: DeliveryCompleteDto,
+    operatorId?: number | null,
+  ): Promise<DeliveryCompleteResult> {
+    const before = await this.deliveryRepo.findOne({ where: { id } });
+    if (!before) {
+      throw new BizException(ErrorCode.DELIVERY_NOT_FOUND, `配送单 #${id} 不存在`);
+    }
+    // 乐观锁只校验**入口**那一次：循环内每跳都用刚读到的最新 version（与单步推进同机制）
+    //
+    // ⚠️ `dto.version` 可省略（见 DTO 注释）：本方法不携带任何「用户看到的旧值」
+    //    （不改份数 / 司机 / 车牌），只是一次单向推进 + 幂等重复调用 ——
+    //    没有可被旧快照覆盖的字段，故不强制。后台页仍会传，用来提示「你看的是旧数据」。
+    if (dto.version != null && before.version !== dto.version) {
+      throw new BizException(
+        ErrorCode.DELIVERY_CONFLICT,
+        '这张配送单已被他人修改，请刷新后重试',
+        undefined,
+        { current: { ...this.snapshotOf(before), status: before.status, version: before.version } },
+      );
+    }
+
+    const steps: DeliveryAdvanceResult[] = [];
+    let cookedBackfilled = 0;
+
+    // 最多 3 跳（pending→called→en_route→arrived）；用长度兜底，永不空转
+    for (let guard = 0; guard < DELIVERY_STATUS_ORDER.length; guard += 1) {
+      const rec = await this.deliveryRepo.findOne({ where: { id } });
+      if (!rec) break;
+      if (rec.status === DeliveryStatus.ARRIVED) break;
+
+      const idx = DELIVERY_STATUS_ORDER.indexOf(rec.status as DeliveryStatus);
+      if (idx < 0 || idx >= DELIVERY_STATUS_ORDER.length - 1) break;
+      const next = DELIVERY_STATUS_ORDER[idx + 1] as DeliveryStatus;
+
+      // 走到「发出」之前：订单不能还停在「已截单」，否则 T8 条件更新全部落空
+      if (next === DeliveryStatus.EN_ROUTE) {
+        cookedBackfilled += await this.backfillCookedOnDelivery(rec, operatorId, dto.note);
+      }
+
+      steps.push(
+        await this.advanceStatus(
+          id,
+          {
+            to: next,
+            version: rec.version,
+            note: dto.note ?? '一键完成配送（逐跳补记）',
+          },
+          operatorId,
+        ),
+      );
+    }
+
+    const after = await this.deliveryRepo.findOne({ where: { id } });
+    const group =
+      after?.buildingGroupId != null
+        ? await this.groupRepo.findOne({ where: { id: Number(after.buildingGroupId) } })
+        : null;
+
+    return {
+      id,
+      mealDate: before.mealDate,
+      buildingGroupId: Number(before.buildingGroupId),
+      buildingGroupName: group?.name ?? null,
+      from: before.status,
+      fromText: DELIVERY_STATUS_LABEL[before.status] ?? before.status,
+      to: after?.status ?? before.status,
+      toText:
+        DELIVERY_STATUS_LABEL[after?.status ?? before.status] ?? after?.status ?? before.status,
+      version: after?.version ?? before.version,
+      actualAt: after?.actualAt ? toBjIso(after.actualAt) : null,
+      steps,
+      cookedBackfilled,
+      noop: steps.length === 0,
+      note:
+        steps.length === 0
+          ? '这张配送单已是「已送达」，本次未做任何改动。'
+          : `已逐跳补记 ${steps.length} 步（${steps.map((s) => s.toText).join(' → ')}）` +
+            (cookedBackfilled
+              ? `；其中 ${cookedBackfilled} 单原先停在「已截单」，已按「货已到楼」这一事实补记为「已备货」（逐单留痕）。`
+              : '。'),
+    };
+  }
+
+  /**
+   * 员工端「已备货，可发车」（`POST /staff/deliveries/:id/prepared`）
+   *
+   * ## 它做什么 / 不做什么（边界必须写死）
+   * **做**：把该楼群当日仍停在 `cut_off` 的订单推成 `cooked`，**逐单**写操作日志
+   *        （`source: staff_prepared`，`adminUserId` = 点按钮的那个人）。
+   * **不做**：⛔ **绝不写 `ab_supplier_item_daily` / `..._center_daily`**。
+   *
+   * ## 为什么不能碰那两张供应商日表（最容易踩错的一脚）
+   * `finance/supplier-share.service.ts` 生成应付单时，读的正是
+   * `SupplierItemDaily.planQuantity / actualQuantity`；而 `supplier.service.cookConfirm`
+   * 写的也是它们。员工在这里替供货方填一个「实际到货数」，等于**直接改供应商货款**，
+   * 而员工在现场并不掌握「这批申报几份、短送几份」——他只掌握「我这批货备好了」。
+   * ⇒ 员工的确认是**履约事实**，供应商的确认是**计费声明**，两者不能共用一个写入口。
+   * 将来若要以员工确认为计费依据，须先另立口径（谁申报、谁复核），而不是在此加字段。
+   *
+   * ## 与 D65「货已到楼」的关系（同一条链的上一跳，互不替代）
+   * · 先点「已备货」再点「货已到楼」⇒ complete 时 `cut_off` 已清空，`cookedBackfilled = 0`；
+   * · 直接点「货已到楼」⇒ complete 自己按到楼事实补记，结果等价（`delivery_complete`）。
+   * 两个入口都走 `backfillCookedOnDelivery` 的逐单条件更新，故重复点、乱序点都安全。
+   *
+   * ## 为什么不限「必须是当天」
+   * 与 `completeAll` 同口径：补记历史是**事实修正**，硬拦会让卡在历史态的单永远出不来。
+   * 防误点靠前端（只列当前出餐日），不靠这里加日期闸门 —— 加了就会出现
+   * 「昨天那张单今天才有人报备好，系统偏不收」的荒唐事。
+   */
+  async confirmPrepared(
+    id: number,
+    dto: DeliveryCompleteDto,
+    operatorId?: number | null,
+  ): Promise<DeliveryPreparedResult> {
+    const before = await this.deliveryRepo.findOne({ where: { id } });
+    if (!before) {
+      throw new BizException(ErrorCode.DELIVERY_NOT_FOUND, `配送单 #${id} 不存在`);
+    }
+    // `version` 可省略，理由与 `completeAll` 逐字相同：本动作不改任何人工填过的字段
+    // （份数 / 司机 / 车牌），只做单向推进 + 幂等重复调用，没有旧快照覆盖新值的风险。
+    if (dto.version != null && before.version !== dto.version) {
+      throw new BizException(
+        ErrorCode.DELIVERY_CONFLICT,
+        '这张配送单已被他人修改，请刷新后重试',
+        undefined,
+        { current: { ...this.snapshotOf(before), status: before.status, version: before.version } },
+      );
+    }
+
+    const mealDate = toBizDateStr(before.mealDate);
+    const buildingGroupId = Number(before.buildingGroupId);
+
+    const preparedCount = await this.backfillCookedOnDelivery(
+      before,
+      operatorId,
+      dto.note,
+      'staff_prepared',
+    );
+
+    const [breakdown, group] = await Promise.all([
+      this.breakdownOf(this.dataSource.manager, mealDate, buildingGroupId),
+      this.groupRepo.findOne({ where: { id: buildingGroupId } }),
+    ]);
+
+    return {
+      id,
+      mealDate,
+      buildingGroupId,
+      buildingGroupName: group?.name ?? null,
+      preparedCount,
+      breakdown,
+      noop: preparedCount === 0,
+      note:
+        preparedCount > 0
+          ? `已登记「已备货」，${preparedCount} 单从「已截单」推进为「已备货」（逐单留痕）。`
+          : breakdown.length === 0
+            ? '这天该楼群没有订单，无需登记。'
+            : '该楼群的订单都已越过「已截单」，本次无需补记（重复点击是安全的）。',
+    };
+  }
+
+  /**
+   * 由「送达」这一事实反推「已备货」（`cut_off → cooked`，逐单条件更新 + 留痕）
+   *
+   * ⛔ 只吃 `cut_off`：`cooked` 及更后面的状态各自由上游负责，
+   * 这里若"顺手也吃"就会把已推进过的单再推一次（重复计佣的入口）。
+   *
+   * ## `source` 为什么必须由调用方给（两个入口共用一段逻辑）
+   * 同一动作有两个触发点，**事实依据不同、追责对象也不同**：
+   *   · `delivery_complete` —— 货已到楼，**事后推定**（后台 D65 / 员工端一键完成）
+   *   · `staff_prepared` —— 现场员工在发车前**主动登记**「已备货」
+   * 若写死一个值，日志里就分不出「谁先说的」，而这个区别正是事后核对
+   * 「到底是货真做好了、还是到了楼才回头补一笔」的唯一依据。
+   *
+   * 返回真的被补记的单数（供出参如实告知，不静默）。
+   */
+  private async backfillCookedOnDelivery(
+    record: DeliveryRecord,
+    operatorId: number | null | undefined,
+    note?: string,
+    source: 'delivery_complete' | 'staff_prepared' = 'delivery_complete',
+  ): Promise<number> {
+    // ⚠️ 先归一到 `YYYY-MM-DD`：`meal_date` 是 DATE 列，mysql2 读出来是 **Date 对象**
+    //    （实体类型声明是 string，tsc 拦不住）。直接把 Date 绑进 `meal_date = :date`
+    //    会带上连接时区，跨零点那一刻能差一天 —— 一差就是「补记到隔壁那天」或
+    //    「一单都没补」，而这两种**都不会报错**。
+    const mealDate = toBizDateStr(record.mealDate);
+    const orders = await this.orderRepo.find({
+      where: {
+        mealDate,
+        buildingGroupId: record.buildingGroupId,
+        status: OrderStatus.CUT_OFF,
+      },
+      order: { id: 'ASC' },
+    });
+    if (!orders.length) return 0;
+
+    const logs: QueryDeepPartialEntity<OperationLog>[] = [];
+    let backfilled = 0;
+    const at = new Date();
+
+    for (const o of orders) {
+      const u = await this.orderRepo
+        .createQueryBuilder()
+        .update(Order)
+        .set({ status: OrderStatus.COOKED, version: () => 'version + 1', updatedAt: at })
+        .where('id = :id', { id: o.id })
+        .andWhere('status = :st', { st: OrderStatus.CUT_OFF })
+        .execute();
+      if ((u.affected ?? 0) === 0) continue;
+
+      backfilled += 1;
+      logs.push({
+        adminUserId: operatorId ?? null,
+        module: 'order',
+        action: '备货补记',
+        targetId: String(o.id),
+        requestData: { orderNo: o.orderNo, mealDate, note: note ?? null },
+        snapshot: {
+          fromStatus: OrderStatus.CUT_OFF,
+          toStatus: OrderStatus.COOKED,
+          // ⭐ 与 `supplier` 路径可区分：这条不是供应商点的，是按现场事实推定的
+          source,
+          reason:
+            source === 'staff_prepared'
+              ? '现场员工在发车前登记「已备货」，按该事实补记备货完成（供货方无账号/未点确认）'
+              : '配送单宣告「已到楼」，按该事实补记备货完成（供货方无账号/未点确认）',
+        },
+      });
+    }
+
+    if (logs.length) {
+      await this.dataSource.getRepository(OperationLog).insert(logs);
+    }
+
+    this.logger.log(
+      `备货补记 delivery=${record.id}（${mealDate} / 楼群 ${record.buildingGroupId}）` +
+        `${backfilled} 单 cut_off → cooked（依据：${source === 'staff_prepared' ? '员工登记已备货' : '货已到楼'}）`,
+    );
+    return backfilled;
   }
 
   /** 事务内取「某楼群当日订单状态分布」（D63 出参用 · 与 D61 同口径） */

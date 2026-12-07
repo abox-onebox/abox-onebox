@@ -21,6 +21,7 @@ import { AdminGuard } from '../../common/guards/admin.guard';
 import { IdempotentInterceptor } from '../../common/interceptors/idempotent.interceptor';
 import { DeliveryService } from './delivery.service';
 import {
+  DeliveryCompleteDto,
   DeliveryListQueryDto,
   DeliveryPatchDto,
   DeliveryProofCreateDto,
@@ -149,6 +150,36 @@ export class DeliveryController {
     @CurrentAdmin('sub') operatorId: number,
   ) {
     return this.delivery.advanceStatus(id, dto, operatorId);
+  }
+
+  // ------------------------------------------------- D65 一键完成（员工/现场）
+
+  @Post(':id/complete')
+  @UseInterceptors(IdempotentInterceptor)
+  @Idempotent({ scope: 'delivery-complete', required: false })
+  @OperationLog({ module: 'delivery', action: '一键完成配送', targetParam: 'id' })
+  @ApiOperation({
+    summary: 'D65 一键完成配送（「货已到楼」一次宣告 → 服务端逐跳补记）',
+    description:
+      '现场的人（运营 / 驻场员工）真正掌握的事实只有一个：**货到没到楼**。' +
+      '「叫车 / 在途」对不跟车的人不可观测，因此把三次点击合并成一次意图 —— ' +
+      '**但合并的是点击，不是状态迁移**：服务端仍按 `pending → called → en_route → arrived` ' +
+      '逐跳调用 D63 的推进逻辑，每跳各写一条操作日志、各联动一次订单（T8 / T9）。\n\n' +
+      '⛔ 为什么不能一步改到 `arrived`：会跳过 T8，T9 的条件更新（`delivering → delivered`）' +
+      '全部不命中 ⇒ 一单不动且不报错（#79 的形状）。\n\n' +
+      '⭐ **订单还停在「已截单」时会先补记「已备货」**：一期出餐确认挂在供应商账号上，' +
+      '而多数供货方没有账号，若不补记，配送单走到送达时订单仍在上游、T9 空转。' +
+      '物理上「货没做出来不可能送到」，故按送达事实推定备货已完成，**逐单写日志**' +
+      '（`source: delivery_complete`）以便追责。出参 `cookedBackfilled` 如实给出补记单数。\n\n' +
+      '幂等：已是「已送达」时返回 `noop=true`，不改库、不写日志。' +
+      '`version` 与 D62 / D63 同机制（`30016` 附 `current`）；不存在 → `30017`。',
+  })
+  complete(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DeliveryCompleteDto,
+    @CurrentAdmin('sub') operatorId: number,
+  ) {
+    return this.delivery.completeAll(id, dto, operatorId);
   }
 
   // ------------------------------------------------- Q3 送达凭证（子资源）

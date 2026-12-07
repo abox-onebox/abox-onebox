@@ -2,7 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository, SelectQueryBuilder } from 'typeorm';
 
-import { DELIVERY_STATUS_LABEL, ORDER_STATUS_VIEW, OrderStatus } from '@abox/shared-types';
+import {
+  DELIVERY_STATUS_LABEL,
+  DeliveryStatus,
+  ORDER_STATUS_VIEW,
+  OrderStatus,
+} from '@abox/shared-types';
 
 import { maskPhone } from '../../common/utils/crypto';
 import { toFen } from '../../common/utils/money';
@@ -394,6 +399,23 @@ export class LeaderOrderService {
         (skippedFutureCount ? ` · 未到交付日 ${skippedFutureCount} 单` : ''),
     );
 
+    /**
+     * ⭐ D64（2026-12-07）：确认成功后**顺带收口当天的配送单**
+     *
+     * 背景：配送单四态（pending → called → en_route → arrived）是为「有司机、要叫车」设计的，
+     * 而当前业务是「一栋楼、团长自己送」—— 三个中间态全空转，生产实证 7 张单全停在 pending
+     * （最早 10-28），后台看板长期挂着一排「待叫车」。
+     *
+     * 为什么不要求运营在后台点三次：①订单量少，没有专人盯；②供应商账号开不出来。
+     * 为什么不在 `DeliveryService.advance` 里放行跳级：那条注释是对的 —— 跳级会静默跳过
+     * 订单联动（`pending → arrived` 只跑 T9，命中不了 `cooked` 的单）。**本方法不走那条路**，
+     * 它是另一件事：不是「补记过程」，而是**由唯一可信的交付事件（团长确认）直接宣告已送达**。
+     *
+     * 放置位置：事务**外**、确认日志之后。失败只告警不回滚 —— 单一事由是「团长确认」，
+     * 配送单收口是附带的账面对齐，把它做成强一致会让「确认」因配送单缺行而整体失败。
+     */
+    await this.settleDeliveryAfterConfirm(leader, confirmed, now);
+
     // C2 晋级审计（M2-2.9）：计佣即改变「月单」，故在事务**外**重算并落表。
     // ⚠️ 放事务外是刻意的 —— 审计失败不该把「已确认分发 + 已计佣」整体回滚
     //    （钱已经进账了），故此处只记日志、不抛错。
@@ -432,6 +454,108 @@ export class LeaderOrderService {
       skippedFutureCount,
       confirmedAt: now,
     };
+  }
+
+  /**
+   * D64：由「团长确认交付」收口当天的配送单（`pending / called / en_route → arrived`）
+   *
+   * ## 收口判据：该**楼群**当天已无「待交付」订单（不是「我确认的这几单都完成了」）
+   *
+   * 配送单是**楼群 × 交付日**维度（`uk_delivery_date_group`），一张单代表一车货。
+   * 故判据必须按楼群算，而不是按「本次请求涉及的单」算 —— 否则一栋楼有两位团长
+   * （或存在无归属孤儿单）时，第一位团长一点就把整车的配送单提前收口，
+   * 剩下那位的用户还没拿到货，后台却显示「已送达」。
+   *
+   * `CONFIRMABLE_FROM_STATUSES` 里不含 `pending_pay`，未付款的单不阻塞收口（它本来就不发车）。
+   *
+   * ## 为什么允许「跳级」而 `DeliveryService.advance` 不允许
+   * 那条禁令针对的是**人工补记过程**：`pending → arrived` 只跑 T9（`delivering → delivered`），
+   * 命中不了还在 `cooked` 的单 ⇒ 一单不动且不报错。而这里订单侧**已经**由确认动作推到
+   * `completed`（本方法在事务之后调用），配送单只是账面对齐，不存在「订单联动被跳过」的风险。
+   *
+   * ## 幂等与并发
+   * 带 `version` 做 CAS；已是 `arrived` 直接跳过。多团长并发确认时，后到的那次
+   * `affected=0`，只记一条 warn，不抛错。
+   */
+  private async settleDeliveryAfterConfirm(
+    leader: TeamLeader,
+    confirmed: Order[],
+    now: Date,
+  ): Promise<void> {
+    if (!confirmed.length) return;
+
+    // 本次涉及到的「交付日 × 楼群」去重（数据来自订单本身，不做 building→group 反查）
+    const keys = new Map<string, { mealDate: string; buildingGroupId: number }>();
+    for (const o of confirmed) {
+      const gid = Number(o.buildingGroupId);
+      if (!gid) continue; // 孤儿/脏数据：没有楼群就无从收口，跳过而不是猜
+      keys.set(`${o.mealDate}#${gid}`, { mealDate: o.mealDate, buildingGroupId: gid });
+    }
+
+    for (const { mealDate, buildingGroupId } of keys.values()) {
+      try {
+        const remaining = await this.orderRepo
+          .createQueryBuilder('o')
+          .where('o.mealDate = :mealDate', { mealDate })
+          .andWhere('o.buildingGroupId = :gid', { gid: buildingGroupId })
+          .andWhere('o.status IN (:...st)', { st: CONFIRMABLE_FROM_STATUSES })
+          .getCount();
+        if (remaining > 0) continue; // 该楼群当天还有待交付的单，一车货没送完
+
+        const rec = await this.deliveryRepo.findOne({
+          where: { mealDate, buildingGroupId },
+        });
+        if (!rec) continue; // 没生成过配送单（如当日无排期），不是本次范围
+        if (rec.status === DeliveryStatus.ARRIVED) continue; // 幂等：已收口
+
+        const from = rec.status;
+        const upd = await this.deliveryRepo
+          .createQueryBuilder()
+          .update(DeliveryRecord)
+          .set({
+            status: DeliveryStatus.ARRIVED,
+            actualAt: now,
+            version: rec.version + 1,
+            updatedAt: now,
+            remark: `团长确认交付联动收口（原状态 ${DELIVERY_STATUS_LABEL[from] ?? from}）`,
+          })
+          .where('id = :id AND version = :version', { id: rec.id, version: rec.version })
+          .execute();
+
+        if (!(upd.affected ?? 0)) {
+          this.logger.warn(
+            `配送单联动收口跳过：单#${rec.id} 版本已变（${mealDate} 楼群${buildingGroupId}）`,
+          );
+          continue;
+        }
+
+        await this.opLogRepo.save(
+          this.opLogRepo.create({
+            adminUserId: null,
+            module: 'delivery',
+            action: 'leader_confirm_settle',
+            targetId: String(rec.id),
+            requestIp: null,
+            requestData: { leaderId: Number(leader.id), mealDate, buildingGroupId },
+            responseData: { from, to: DeliveryStatus.ARRIVED },
+            snapshot: {
+              reason: '团长确认交付，该楼群当日已无待交付订单',
+              leaderName: leader.realName,
+              remainingOrders: 0,
+            },
+          }),
+        );
+        this.logger.log(
+          `配送单#${rec.id} 由团长#${leader.id} 确认交付联动收口：${from} → arrived（${mealDate}）`,
+        );
+      } catch (e) {
+        // 账面对齐失败不该让「确认 + 计佣」整体报错（那是已经发生的事实）
+        this.logger.warn(
+          `配送单联动收口失败（不影响确认与计佣）：${mealDate} 楼群${buildingGroupId} ` +
+            `${(e as Error).message}`,
+        );
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------

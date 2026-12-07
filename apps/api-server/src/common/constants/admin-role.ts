@@ -231,6 +231,35 @@ export const SUPPLIER_MENU_KEYS = [
   '/supplier/settlement',
 ] as const;
 
+/**
+ * 现场员工端菜单 key（`/staff/*` 命名空间 · 2026-12-07 新增）
+ *
+ * ## 为什么要独立一个角色，而不是复用 `operator`
+ *
+ * `operator` 的菜单是「所有非 `/system/` 的菜单」—— 那是约 50 项，含财务全套
+ * （团长余额 / 佣金结算 / 提现审批 / 退款 / 对账 / 发票）。把这个账号交给现场员工
+ * 或合伙人的员工，等于连带交出公司账本与全部用户手机号。
+ * 「只让他点货已到楼」必须是**结构**上的，不是「告诉他别点别的」。
+ *
+ * ## 为什么菜单 key 走 `/staff/` 前缀，而不是复用 `/order/delivery`
+ *
+ * 员工端是**独立布局**（底部 tab，无后台侧栏）。若复用后台 path，同一 path 会同时
+ * 落在 `default-layout` 与 `staff-layout` 两棵树上，路由只能命中一个 ——
+ * 表现为「员工端打开是后台页」或反之。前缀隔离后两套入口互不干扰。
+ *
+ * ⚠️ **服务端权限不靠本数组**：菜单只是视觉（见文件头注）。员工端接口在
+ *    `modules/staff/staff-*.controller.ts` 上以 `@Roles('staff')` 独立声明，
+ *    **不要把 `staff` 加进任何 `/admin/*` 控制器的 `@Roles`**（那等于把后台全量端点
+ *    对员工令牌开放，菜单隐藏拦不住 curl）。
+ *
+ * ⚠️ 与前端 `constants/index.ts` 的 `STAFF_NAV` 必须逐项一致，
+ *    否则命中 `scripts/check-nav-consistency.mjs`（授权了但侧栏没入口，或反之）。
+ */
+export const STAFF_MENU_KEYS = [
+  // 今日交付：一楼群一卡 + 整宽「货已到楼，完成」
+  '/staff/delivery',
+] as const;
+
 /** 角色 → 菜单 key */
 export const ROLE_MENUS: Record<string, readonly string[]> = {
   super_admin: [MENU_WILDCARD],
@@ -279,6 +308,17 @@ export const ROLE_MENUS: Record<string, readonly string[]> = {
     '/stats/retention',
     '/stats/page-duration',
   ],
+  /**
+   * 现场员工：只有员工端（`/staff/*`），不含任何后台菜单
+   *
+   * 与 `supplier` 同构：都是一条独立的产品线，不是后台的窄化版本。
+   * 差异在于 `supplier` 走 `SUPPLIER_NAV`（他自己的经营数据），
+   * `staff` 走 `STAFF_NAV`（我方的现场作业：交付 / 出餐 / 异常）。
+   *
+   * ⚠️ 刻意**不**混入 `ADMIN_MENU_KEYS`，否则 `super_admin` / `admin` 的侧栏里
+   *    会多出一套员工端入口，与 `/order/delivery` 重复且语义含混。
+   */
+  staff: [...STAFF_MENU_KEYS],
   /** 供应商：仅自己的 P21–P26 */
   supplier: SUPPLIER_MENU_KEYS,
 };
@@ -290,6 +330,7 @@ export const ROLE_LABEL: Record<string, string> = {
   operator: '运营专员',
   finance: '财务',
   viewer: '只读观察者',
+  staff: '现场员工',
   supplier: '供应商',
 };
 

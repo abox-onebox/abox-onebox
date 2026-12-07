@@ -19,6 +19,7 @@ import { TraceabilityModule } from './modules/traceability/traceability.module';
 import { OrderModule } from './modules/order/order.module';
 import { CouponModule } from './modules/coupon/coupon.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
+import { StaffModule } from './modules/staff/staff.module';
 import { TeamLeaderModule } from './modules/team-leader/team-leader.module';
 import { PaymentModule } from './modules/payment/payment.module';
 import { FinanceModule } from './modules/finance/finance.module';
@@ -65,6 +66,9 @@ import { HealthController } from './health/health.controller';
     // 代金券（用户端 / 后台端控制器就近放在本模块，路径统一 admin/coupon 前缀）
     CouponModule,
     DeliveryModule,
+    // 现场员工端（`/staff/*`）—— 2026-12-07：给员工一个手机能点的交付入口。
+    // 依赖 DeliveryModule 导出的 DeliveryService，不重写业务。
+    StaffModule,
     TeamLeaderModule,
     PaymentModule,
     FinanceModule,
