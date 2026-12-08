@@ -9,6 +9,7 @@ import {
   DeliveryRecord,
   Order,
 } from '../../database/entities/order.entity';
+import { AdminUser, MessageTemplate } from '../../database/entities/system.entity';
 import { DeliveryIncidentController } from './delivery-incident.controller';
 import { DeliveryIncidentService } from './delivery-incident.service';
 import { DeliveryController } from './delivery.controller';
@@ -33,6 +34,10 @@ import { DeliveryService } from './delivery.service';
       Order,
       BuildingGroup,
       MealAssignment,
+      /** 送达群通知要读 `group_content`（文案真源），只读不写 */
+      MessageTemplate,
+      /** 异常推群要显示真人名，只读 */
+      AdminUser,
     ]),
   ],
   controllers: [DeliveryController, DeliveryIncidentController],

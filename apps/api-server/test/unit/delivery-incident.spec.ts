@@ -100,6 +100,9 @@ function makeSvc(opts: FakeOpts = {}) {
     incidentRepo as never,
     deliveryRepo as never,
     groupRepo as never,
+    // 推群要读真人名；本用例不断言群消息，通道也未启用（notify* 首行即返回）
+    { findOne: async () => null } as never,
+    { enabled: false } as never,
   );
 
   return { svc, calls, record };

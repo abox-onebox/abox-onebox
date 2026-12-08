@@ -11,8 +11,10 @@ import {
   normalizeIncidentPhotos,
 } from '../../common/constants/delivery-incident';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { toBizDateStr, toBjIso } from '../../common/utils/time';
+import { bjMinuteText, toBizDateStr, toBjIso } from '../../common/utils/time';
 import { BuildingGroup } from '../../database/entities/building.entity';
+import { AdminUser } from '../../database/entities/system.entity';
+import { WecomGroupService } from '../../providers/wecom-group/wecom-group.service';
 import { DeliveryIncident, DeliveryRecord } from '../../database/entities/order.entity';
 import {
   DeliveryIncidentCreateDto,
@@ -107,6 +109,10 @@ export class DeliveryIncidentService {
     private readonly deliveryRepo: Repository<DeliveryRecord>,
     @InjectRepository(BuildingGroup)
     private readonly groupRepo: Repository<BuildingGroup>,
+    /** 群里要显示真人名（`ab_admin_user.real_name`），显示 id 没人看得懂 */
+    @InjectRepository(AdminUser)
+    private readonly adminRepo: Repository<AdminUser>,
+    private readonly wecomGroup: WecomGroupService,
   ) {}
 
   /**
@@ -156,6 +162,10 @@ export class DeliveryIncidentService {
       `异常上报 delivery=${record.id}（${mealDate} / 楼群 ${record.buildingGroupId}）` +
         `type=${dto.type} quantity=${dto.quantity ?? '-'} photos=${photoResult.photos.length}`,
     );
+
+    // 报到群里 —— 「报了没人知道」是这个功能最大的失败形态：员工报过一次没人管，
+    // 之后就再也不报了，整张异常表会退化成废数据。
+    await this.notifyReported(saved, group?.name ?? null, operatorId);
 
     return this.toItem(saved, group?.name ?? null, operatorId);
   }
@@ -266,7 +276,101 @@ export class DeliveryIncidentService {
 
     const group = await this.groupRepo.findOne({ where: { id: row.buildingGroupId } });
     this.logger.log(`异常处理 id=${id} → ${dto.status}（操作人 ${operatorId}）`);
+
+    // 回执同样要发：员工在群里看到「这条被处理了、结论是这样」，
+    // 才算这件事闭合。只上报不回执，等于让现场一直悬着。
+    await this.notifyHandled(saved, group?.name ?? null, operatorId);
     return this.toItem(saved, group?.name ?? null, operatorId);
+  }
+
+  /** 上报人/处理人的显示名（取不到就退回 `#id`，绝不显示空串） */
+  private async nameOf(adminId: number | null | undefined): Promise<string> {
+    if (adminId == null) return '未知';
+    const u = await this.adminRepo.findOne({ where: { id: adminId } });
+    return u?.realName?.trim() || u?.username || `#${adminId}`;
+  }
+
+  /**
+   * 上报 → 推群
+   *
+   * ## 为什么这条比「送达通知」更要紧
+   *
+   * 送达通知漏发，用户最多是自己下楼看一眼；异常上报没人看到，是**员工第一次
+   * 反馈现场问题时石沉大海** —— 之后他不会再报第二次，`ab_delivery_incident`
+   * 就会退化成一张只有第一周数据的表。所以这条通知承担的是「让反馈通道可信」。
+   *
+   * ## 失败不影响上报
+   * 异常记录已经落库（`saved`）。群发不出去只是没人看见，**不能因此拒收这条记录**
+   * —— 否则现场遇到网络抖动就再也报不上来了。
+   */
+  private async notifyReported(
+    row: DeliveryIncident,
+    groupName: string | null,
+    operatorId: number,
+  ): Promise<void> {
+    if (!this.wecomGroup.enabled) return;
+    try {
+      const who = await this.nameOf(operatorId);
+      const lines = [
+        `**现场异常 · ${incidentTypeText(row.type)}**`,
+        `> 楼群：${groupName ?? '本楼'}`,
+        `> 交付日：${toBizDateStr(row.mealDate)}`,
+      ];
+      // 可空 ≠ 0：`absent` / `wrong` 这类本来就没有份数，不写「0 份」
+      if (row.quantity != null) lines.push(`> 涉及份数：${row.quantity} 份`);
+      if (row.note) lines.push(`> 说明：${row.note}`);
+      lines.push(`> 照片：${photosOf(row.photos).length} 张`);
+      lines.push(`> 上报：${who} · ${bjMinuteText(row.createdAt)}`);
+      lines.push(`> 处理入口：后台 → 交付 → 异常 #${row.id}`);
+
+      const r = await this.wecomGroup.sendMarkdown(lines.join('\n'));
+      if (!r.ok && !r.skipped) {
+        this.logger.warn(`异常上报通知未发出 incident=${row.id} err=${r.errMsg ?? '-'}`);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `异常上报通知组装失败 incident=${row.id} ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  /**
+   * 处理 → 回执推群（含「退回待处理」）
+   *
+   * 退回也要发：员工先前在群里看到过处理结论，若被悄悄改回「待处理」，
+   * 他下次打开页面会看到一个与自己记忆冲突的状态。这类不一致比没通知更伤信任。
+   */
+  private async notifyHandled(
+    row: DeliveryIncident,
+    groupName: string | null,
+    operatorId: number,
+  ): Promise<void> {
+    if (!this.wecomGroup.enabled) return;
+    try {
+      const who = await this.nameOf(operatorId);
+      const isHandled = row.status === 'handled';
+      const lines = [
+        `**${isHandled ? '异常已处理' : '异常被退回待处理'} · ${incidentTypeText(row.type)}**`,
+        `> 楼群：${groupName ?? '本楼'}`,
+        `> 交付日：${toBizDateStr(row.mealDate)}`,
+      ];
+      if (row.quantity != null) lines.push(`> 涉及份数：${row.quantity} 份`);
+      if (isHandled) {
+        if (row.handleNote) lines.push(`> 结论：${row.handleNote}`);
+        lines.push(`> 处理人：${who} · ${row.handledAt ? bjMinuteText(row.handledAt) : '刚刚'}`);
+      } else {
+        lines.push(`> 操作：${who} 把它退回了「待处理」`);
+      }
+
+      const r = await this.wecomGroup.sendMarkdown(lines.join('\n'));
+      if (!r.ok && !r.skipped) {
+        this.logger.warn(`异常处理回执未发出 incident=${row.id} err=${r.errMsg ?? '-'}`);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `异常处理回执组装失败 incident=${row.id} ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   /** 最近一条异常的出餐日（`list` 的 `date` 缺省） */

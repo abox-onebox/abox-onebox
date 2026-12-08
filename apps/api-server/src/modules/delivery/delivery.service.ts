@@ -19,11 +19,15 @@ import {
   proofKindText,
 } from '../../common/constants/delivery-proof';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { arrivalAtOf, toBizDateStr, toBjIso } from '../../common/utils/time';
+import { arrivalAtOf, bjMinuteText, toBizDateStr, toBjIso } from '../../common/utils/time';
 import { BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
 import { DeliveryProof, DeliveryRecord, Order } from '../../database/entities/order.entity';
-import { OperationLog } from '../../database/entities/system.entity';
+import { MessageTemplate, OperationLog } from '../../database/entities/system.entity';
+import {
+  WecomGroupService,
+  renderGroupTemplate,
+} from '../../providers/wecom-group/wecom-group.service';
 import {
   DeliveryCompleteDto,
   DeliveryListQueryDto,
@@ -377,9 +381,9 @@ export const DELIVERY_LIST_NOTE =
  *    故列出被排除的两种状态，让员工看到「少了几单」时能自己对上。
  */
 export const DELIVERY_ORDERS_NOTE =
-  '明细与卡片份数同源：只统计该楼群当日**已支付、未取消**的订单' +
-  '（待支付 / 已取消不算），加总等于卡片份数。' +
-  '按工位排序（空工位排最后）便于一次发完同一工位，但它是**文本顺序**、不是真实楼层路线。';
+  '只列已付款、未取消的订单，合计正好等于卡片上的份数。' +
+  '按工位排序，同一工位的会挨在一起，方便一次拿走；' +
+  '它只是文字顺序，不是楼层路线，别照着这个顺序爬楼。';
 
 /**
  * 按工位把同一工位的订单聚在一起（员工可以一次拿走）
@@ -487,6 +491,10 @@ export class DeliveryService {
     private readonly assignmentRepo: Repository<MealAssignment>,
     @InjectRepository(DeliveryProof)
     private readonly proofRepo: Repository<DeliveryProof>,
+    /** 送达群通知的文案真源（`ab_message_template.group_content`，不是代码常量） */
+    @InjectRepository(MessageTemplate)
+    private readonly templateRepo: Repository<MessageTemplate>,
+    private readonly wecomGroup: WecomGroupService,
   ) {}
 
   /**
@@ -1190,6 +1198,12 @@ export class DeliveryService {
         ? await this.groupRepo.findOne({ where: { id: Number(after.buildingGroupId) } })
         : null;
 
+    // 群通知只在**真的推进了**才发：幂等重放（连点两次「货已到楼」）不该让群里
+    // 收到两条「已送达」。失败不影响结果 —— 送达这个事实已经落库。
+    if (steps.length > 0) {
+      await this.notifyArrived(after ?? before, group?.name ?? null);
+    }
+
     return {
       id,
       mealDate: before.mealDate,
@@ -1213,6 +1227,50 @@ export class DeliveryService {
               ? `；其中 ${cookedBackfilled} 单原先停在「已截单」，已按「货已到楼」这一事实补记为「已备货」（逐单留痕）。`
               : '。'),
     };
+  }
+
+  /**
+   * 送达群通知 —— `leader_delivery` 场景的**唯一投递点**
+   *
+   * ## 为什么文案从库里读，而不是在这里写常量
+   *
+   * `ab_message_template.group_content` 是运营可编辑的文案真源
+   * （场景声明见 `message-template.specs.ts` 的 `leader_delivery`，
+   *  变量白名单：`buildingName` / `mealDate` / `arriveTime` / `quantity`）。
+   * 若在这里再写一份常量，就会出现「后台改了文案、群里发的还是旧的」——
+   * 正是本项目反复踩的「两个真相」。
+   *
+   * ## 三种「不发」，含义各不相同（都不算业务失败）
+   *
+   * · 通道没配（`WECOM_GROUP_WEBHOOK` 为空）⇒ `skipped`，**不是错误**；
+   * · 该场景 `enabled=0` 或文案为空 ⇒ 运营明确关掉了，静默跳过；
+   * · 发送失败 / 读模板抛错 ⇒ 只记 warn。⛔ **绝不因此回滚「已送达」**——
+   *   拿次要事实（通知）否定主要事实（货确实到了）是最不能犯的错。
+   */
+  private async notifyArrived(rec: DeliveryRecord, groupName: string | null): Promise<void> {
+    if (!this.wecomGroup.enabled) return;
+    try {
+      const tpl = await this.templateRepo.findOne({ where: { scene: 'leader_delivery' } });
+      if (!tpl || Number(tpl.enabled) !== 1) return;
+      const body = (tpl.groupContent ?? '').trim();
+      if (!body) return;
+
+      const content = renderGroupTemplate(body, {
+        buildingName: groupName ?? '本楼',
+        mealDate: toBizDateStr(rec.mealDate),
+        // `bjMinuteText` 产出 `YYYY-MM-DD HH:mm`；群消息里带日期更利于事后翻记录
+        arriveTime: rec.actualAt ? bjMinuteText(rec.actualAt) : '刚刚',
+        quantity: Number(rec.totalQuantity ?? 0),
+      });
+      const r = await this.wecomGroup.sendMarkdown(content);
+      if (!r.ok && !r.skipped) {
+        this.logger.warn(`送达通知未发出 delivery=${rec.id} err=${r.errMsg ?? '-'}`);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `送达通知组装失败 delivery=${rec.id} ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   /**

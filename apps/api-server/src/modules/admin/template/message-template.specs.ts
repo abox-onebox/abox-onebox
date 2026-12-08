@@ -289,12 +289,13 @@ export const MESSAGE_TEMPLATE_SPECS: MessageTemplateSpec[] = [
     variables: ['buildingName', 'mealDate', 'arriveTime', 'quantity'],
     // 微信群人工通知：不经过微信订阅消息，无需授权
     requestSubscribe: false,
-    consumedBy: '—（一期无投递点，靠人工发群）',
-    wiring: 'pending',
-    pendingReason:
-      '一期**以微信群人工通知兜底**（原型原文），尚无代码在送达时自动推送；' +
-      '文案本身可用（`record_only`），由运营/团长复制粘贴发群。',
-    note: '类似瑞幸送达提醒。二期以「服务通知」（订阅消息）替代人工发群时，再往本场景加渠道与投递点。',
+    consumedBy: 'delivery.service.ts::notifyArrived()（员工/后台「货已到楼」完成配送时投递）',
+    wiring: 'live',
+    note:
+      '2026-12-08 接线：`completeAll` 在配送单真正推进到 `arrived` 后，读本场景的 ' +
+      '`groupContent`、按 `variables` 渲染后推企微群机器人（`WecomGroupService`）。' +
+      '⚠️ 与二期「服务通知」的区别仍在：这里发的是**群消息**，不是给订餐人的订阅消息；' +
+      '要让 23 个订餐人各自收到，得另申请订阅模板（额度 10 次/月），不属本场景。',
     seed: {
       // ⭐ 唯一在种子里**允许启用**的场景：微信群渠道只需文案（人工发群），
       //    不依赖尚未申请的微信模板 ID。这正对应原型「初期采用微信群人工通知兜底」。
@@ -572,7 +573,10 @@ export const MESSAGE_TEMPLATE_SPECS: MessageTemplateSpec[] = [
      * 勾选「总是保持以上选择」只是免弹窗、**不增加额度**（额度不过期，可以攒）。
      * ⇒ 只靠订阅消息做「每天一场」的开团通知，团长两天不进小程序就静默收不到，
      * 而且我们侧**收不到任何报错**。故必须配微信群兜底（团长人数少，成本近似为零）。
-     * 兜底是人工复制 `groupContent`，**不受 `enabled` 限制**（与 `leader_delivery` 同）。
+     * 兜底是人工复制 `groupContent`，**不受 `enabled` 限制**。
+     * ⚠️ 别拿 `leader_delivery` 当同类：那个场景自 2026-12-08 起已由
+     *    `DeliveryService.notifyArrived` **自动投群**，`enabled=0` 就真的不发了；
+     *    本场景仍是人工复制，两者在「开关是否生效」上不同。
      *
      * ## ⚠️ 关键词只选 2 个，且日期+套餐名合进 `thing1`
      *

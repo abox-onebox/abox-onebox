@@ -135,6 +135,9 @@ function makeSvc(opts: FakeOpts = {}) {
     groupRepo as never,
     null as never,
     null as never,
+    null as never,
+    // 送达群通知：模板仓储与通道都不参与本用例（`notifyArrived` 见通道未启用即返回）
+    { enabled: false } as never,
   );
 
   const prepared = (version?: number) =>

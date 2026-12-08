@@ -103,11 +103,21 @@ describe('通知场景声明 · 结构自检（D60++）', () => {
       }
     });
 
-    it('必不报样本：leader_delivery（pending 但仅微信群）不能被误伤', () => {
+    /**
+     * 必不报样本：**live 且只走微信群** ⇒ 不该被「缺模板 ID」误伤
+     *
+     * ⚠️ 2026-12-08 改写。原用例是「`leader_delivery`（pending 但仅微信群）不能被误伤」，
+     *    它守的是「人工复制发群的 pending 场景也要允许启用」。当天 `leader_delivery`
+     *    接线（`DeliveryService.notifyArrived` 真的投群）后变成 `live`，那条判据的
+     *    前提就不存在了 —— 实测全量 14 个场景里，`wechat_group` 单渠道**只剩它一个**，
+     *    再找不到第二个 pending 样本。故改为用**当前真实存在的形态**（live + 仅群）
+     *    作必不报样本：它验证的仍是「群渠道不需要微信模板 ID 才能启用」。
+     */
+    it('必不报样本：leader_delivery（live 且仅微信群）不能被误伤', () => {
       const spec = MESSAGE_TEMPLATE_SPECS.find((s) => s.scene === 'leader_delivery')!;
-      expect(spec.wiring).toBe('pending');
+      expect(spec.wiring).toBe('live');
       expect(spec.channels).not.toContain('wechat_subscribe');
-      // 人工复制文案发群，不依赖代码投递点 ⇒ 允许启用（种子本身就是 enabled=1）
+      // 群渠道不依赖微信模板 ID ⇒ 文案齐备即可启用（种子本身就是 enabled=1）
       expect(missingForEnable(spec, fullyConfigured)).toEqual([]);
     });
 

@@ -22,6 +22,7 @@ import {
 } from './wx-notify/wx-notify.provider';
 import { RealWxNotifyProvider } from './wx-notify/real-wx-notify.provider';
 import { WxAccessTokenService } from './wx-access-token.service';
+import { WecomGroupService } from './wecom-group/wecom-group.service';
 
 /**
  * 外部依赖模块（全局）
@@ -91,6 +92,7 @@ import { WxAccessTokenService } from './wx-access-token.service';
           : new PendingCloudStorageProvider(driver as 'cos' | 'minio');
       },
     },
+    WecomGroupService,
   ],
   exports: [
     /** 让 `admin/template` 等模块能注入同一个 token 实例（模板校验要用） */
@@ -100,6 +102,7 @@ import { WxAccessTokenService } from './wx-access-token.service';
     WX_NOTIFY_PROVIDER,
     FLEX_PAYOUT_PROVIDER,
     STORAGE_PROVIDER,
+    WecomGroupService,
   ],
 })
 export class ProvidersModule {}

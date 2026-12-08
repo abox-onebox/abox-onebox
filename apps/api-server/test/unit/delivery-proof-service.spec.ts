@@ -96,6 +96,9 @@ const makeSvc = (proofs = new FakeProofRepo(), deliveries = new FakeDeliveryRepo
     null as never,
     null as never,
     proofs as never,
+    null as never,
+    // 送达群通知：模板仓储与通道都不参与本用例（`notifyArrived` 见通道未启用即返回）
+    { enabled: false } as never,
   );
 
 const expectBiz = async (fn: () => Promise<unknown>, code: ErrorCode) => {
