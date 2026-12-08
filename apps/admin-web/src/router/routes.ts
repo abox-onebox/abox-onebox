@@ -7,6 +7,23 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/layouts/login-layout.vue'),
   },
   /**
+   * 企微授权回调 / 首次绑定（2026-12-08）
+   *
+   * 这两页在守卫白名单里：它们**就是**拿令牌的过程，不能要求先进来才有令牌。
+   * 回调地址必须与企业的 `WECOM_STAFF_REDIRECT_URI` 逐字一致（企微后台的
+   * 「网页授权及 JS-SDK → 可信域名」也要覆盖它），改这里的 path 等于同时改部署配置。
+   */
+  {
+    path: '/wecom-callback',
+    name: 'WecomCallback',
+    component: () => import('@/views/auth/wecom-callback.vue'),
+  },
+  {
+    path: '/wecom-bind',
+    name: 'WecomBind',
+    component: () => import('@/views/auth/wecom-bind.vue'),
+  },
+  /**
    * 现场员工端（`/staff/*` · 2026-12-07）
    *
    * ## 为什么是**平级**的父路由，不是 `/` 下面的一级子路由

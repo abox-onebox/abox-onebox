@@ -41,8 +41,37 @@
           <button type="button" class="card__tool" @click="openIncident(r)">报异常</button>
         </div>
 
-        <!-- 报过的异常要留在卡面上：现场最怕「我明明报过，怎么没人管」 -->
-        <p v-if="incidentNote(r.id)" class="card__incident">{{ incidentNote(r.id) }}</p>
+        <!-- 报过的异常要留在卡面上：现场最怕「我明明报过，怎么没人管」。
+             可点开看每一条的**处理结论** —— 只显示「已处理」不足以让人相信
+             这件事真的有人接手了，他要看到「谁、什么结论、什么时候」。 -->
+        <button
+          v-if="incidentNote(r.id)"
+          type="button"
+          class="card__incident"
+          :class="{ 'card__incident--open': expandedIncidentId !== r.id }"
+          :aria-expanded="expandedIncidentId === r.id"
+          @click="toggleIncidents(r)"
+        >
+          {{ incidentNote(r.id) }}
+          <span class="card__incident-caret">{{ expandedIncidentId === r.id ? '▴' : '▾' }}</span>
+        </button>
+
+        <div v-if="expandedIncidentId === r.id" class="incidents">
+          <div v-for="i in incidentsOf[r.id] ?? []" :key="i.id" class="incidents__row">
+            <p class="incidents__head">
+              <span class="incidents__type">{{ i.typeText }}</span>
+              <span v-if="i.quantity != null" class="incidents__qty">{{ i.quantity }} 份</span>
+              <span class="incidents__st" :class="{ 'incidents__st--open': i.status === 'open' }">
+                {{ i.statusText }}
+              </span>
+            </p>
+            <p v-if="i.note" class="incidents__note">{{ i.note }}</p>
+            <p v-if="i.handledAt" class="incidents__handled">
+              处理：{{ i.handleNote || '已处理（未写说明）' }} · {{ hhmm(i.handledAt) }}
+            </p>
+            <p class="incidents__time">{{ hhmm(i.createdAt) }} 上报</p>
+          </div>
+        </div>
 
         <div v-if="expandedId === r.id" class="orders">
           <p v-if="ordersLoading" class="orders__hint">加载中…</p>
@@ -83,7 +112,16 @@
           {{ busyId === r.id ? '提交中…' : '货已到楼，完成' }}
         </button>
         <!-- 已送达的卡置灰但**不移除**：点完一张，下一张不会顶到他刚才的位置上 -->
-        <p v-else class="card__done">已送达{{ r.actualAt ? ` · ${hhmm(r.actualAt)}` : '' }}</p>
+        <template v-else>
+          <p class="card__done">已送达{{ r.actualAt ? ` · ${hhmm(r.actualAt)}` : '' }}</p>
+          <!-- 误点的补救口。
+               点「完成」前已有一道确认框（`onComplete` 里的 ElMessageBox），但现场
+               单手、戴手套、赶时间，仍会点错。不给入口的后果是他只能打电话找人，
+               而对方还要先问清是哪张单、哪个楼群。走这条口子，纠错就和异常同一条流水。 -->
+          <button type="button" class="card__tool" @click="openMisclick(r)">
+            点错了？报一条纠错
+          </button>
+        </template>
 
         <!-- 次要动作，**刻意排在主按钮之后**。
              主流程只有「货已到楼」一步；把「已备货」放在主按钮前面或与之并列，
@@ -271,6 +309,8 @@ let ordersSeq = 0;
  * 「今天有哪些货要送」比「异常数准不准」重要。
  */
 const incidentsOf = ref<Record<number, DeliveryIncidentItem[]>>({});
+/** 展开着异常清单的那张卡（与订单明细的 `expandedId` 各自独立：两个都能同时开） */
+const expandedIncidentId = ref<number | null>(null);
 const incidentVisible = ref(false);
 const incidentTarget = ref<DeliveryRow | null>(null);
 /** 份数用**字符串**承接：`el-input` 清空时给空串，直接绑 number 会变成 0（而 0 是错的） */
@@ -467,6 +507,28 @@ function incidentNote(id: number): string {
   return open > 0
     ? `已报 ${list.length} 条异常 · ${open} 条待处理`
     : `已报 ${list.length} 条异常 · 均已处理`;
+}
+
+/** 展开/收起某张卡的异常清单 */
+function toggleIncidents(r: DeliveryRow): void {
+  expandedIncidentId.value = expandedIncidentId.value === r.id ? null : r.id;
+}
+
+/**
+ * 已送达卡的「点错了」—— 走**异常**这条路，不新造一条状态回退
+ *
+ * 为什么不直接做「撤回」：撤回要把配送单从 `arrived` 退回去，还要把订单从
+ * `delivered` 退回 `delivering`（或多跳）。那是订单状态机的新边，牵动
+ * `ORDER_TRANSITIONS` 与 `order:edges` 对账，而且撤回可能与「团长已确认」撞车
+ * （已计佣的单被退回，钱和状态就对不上了）。
+ *
+ * 本项目的口径是「事实留痕优先于状态反演」：员工报一条纠错，运营在后台用
+ * 已有的 `PATCH /admin/deliveries/:id/status` 处理 —— 那条路本来就有审计。
+ */
+function openMisclick(r: DeliveryRow): void {
+  openIncident(r);
+  incForm.type = 'other';
+  incForm.note = '误点「货已到楼」，实际未送达（或送错了楼）。请运营把这张配送单改回未送达。';
 }
 
 function openIncident(r: DeliveryRow): void {
@@ -689,9 +751,83 @@ onMounted(load);
    与上面的 `.card__warn`（备货提醒）区分开 —— 那条是**可选的下一步**，
    这条是**已经发生的事实**。 */
 .card__incident {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  /* 从 <p> 改成 <button> 之后必须自己 reset：默认会带上边框、底色与内边距 */
   margin: $space-1 0 0;
+  padding: 0;
+  font-family: inherit;
   font-size: $fs-caption;
   color: $c-warn-fg;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+
+.card__incident-caret {
+  opacity: 0.7;
+}
+
+/* ---------------- 异常清单（点开「已报 N 条」） ---------------- */
+.incidents {
+  margin-top: $space-2;
+  padding-top: $space-2;
+  border-top: 1px dashed $c-border;
+}
+
+.incidents__row {
+  padding-bottom: $space-2;
+}
+
+.incidents__row + .incidents__row {
+  padding-top: $space-2;
+  border-top: 1px solid $c-border;
+}
+
+.incidents__head {
+  display: flex;
+  align-items: baseline;
+  gap: $space-2;
+  margin: 0;
+  font-size: $fs-caption;
+  color: $c-text;
+}
+
+.incidents__qty {
+  font-weight: bold;
+}
+
+/* 待处理用 warn 色，已处理用弱化色 —— 只靠文字「已处理」不够显眼 */
+.incidents__st {
+  margin-left: auto;
+  color: $c-text-weak;
+}
+
+.incidents__st--open {
+  color: $c-warn-fg;
+  font-weight: bold;
+}
+
+.incidents__note {
+  margin: $space-1 0 0;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+  word-break: break-all;
+}
+
+.incidents__handled {
+  margin: $space-1 0 0;
+  font-size: $fs-caption;
+  color: $c-ok-fg;
+  word-break: break-all;
+}
+
+.incidents__time {
+  margin: $space-1 0 0;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+  opacity: 0.8;
 }
 
 .orders {
