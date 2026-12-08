@@ -1079,9 +1079,17 @@ async function main() {
   const roles = await call('GET', '/admin/system/roles', { token: adminToken });
   const roleList = roles.body?.data?.list ?? [];
   assert(
-    roles.body?.code === 0 && roleList.length === 6,
-    'D54 角色矩阵返回 6 个内置角色（super_admin/admin/operator/finance/viewer/supplier）',
+    roles.body?.code === 0 && roleList.length === 7,
+    'D54 角色矩阵返回 7 个内置角色（super_admin/admin/operator/finance/viewer/supplier/staff）',
     `count=${roleList.length}`,
+  );
+  // ⭐ 2026-12-08：`staff`（现场员工）是新增角色，断言必须跟着枚举走 ——
+  //    只改数量不改内容的话，等哪天 staff 被误塞进一个后台菜单，这条仍然全绿。
+  const staffMenus = roleList.find((r) => r.role === 'staff')?.menus ?? [];
+  assert(
+    staffMenus.length === 1 && staffMenus[0] === '/staff/delivery',
+    'D54 现场员工只有 `/staff/delivery` 一项（多一项就等于把后台页面给了他）',
+    `staffMenus=${JSON.stringify(staffMenus)}`,
   );
   const supplierMenus = roleList.find((r) => r.role === 'supplier')?.menus ?? [];
   assert(
@@ -8887,7 +8895,7 @@ async function main() {
     const deliveryTpl = pick(list0?.list, 'leader_delivery');
     assert(
       deliveryTpl?.channels?.length === 1 && deliveryTpl.channels[0].key === 'wechat_group',
-      '⭐「团长送达通知」一期渠道**只有微信群**（人工发群兜底）；原型的「服务通知」属二期替代方案 —— 若声明成双渠道，本场景在种子里启用后必然缺订阅消息模板 ID，「已启用」与「启用闸门」就会互相矛盾',
+      '⭐「团长送达通知」渠道**只有微信群**（2026-12-08 起由群机器人自动投递，不再是人工复制）；原型的「服务通知」属二期替代方案 —— 若声明成双渠道，本场景在种子里启用后必然缺订阅消息模板 ID，「已启用」与「启用闸门」就会互相矛盾',
       `channels=${deliveryTpl?.channels?.map((c) => c.key).join('+')}`,
     );
 
@@ -8899,20 +8907,22 @@ async function main() {
       .sort()
       .join(',');
     assert(
-      liveTpl.length === 11 &&
+      liveTpl.length === 12 &&
         liveScenes ===
-          'building_suspend_fulfill,building_suspend_refund,commission_settled,cutoff_remind,group_open,leader_apply,leader_promoted,leader_suspended,refund_result,trainee_expiring,withdraw_result' &&
+          'building_suspend_fulfill,building_suspend_refund,commission_settled,cutoff_remind,group_open,leader_apply,leader_delivery,leader_promoted,leader_suspended,refund_result,trainee_expiring,withdraw_result' &&
         liveTpl.every((t) => String(t.consumedBy).includes('.service')),
-      '⭐⭐ **接线状态如实**：**11 个场景**有真实投递点 —— `refund_result`（M3-12）·' +
+      '⭐⭐ **接线状态如实**：**12 个场景**有真实投递点 —— `refund_result`（M3-12）·' +
         '`leader_apply`（M4-3）· `commission_settled`（M4-3）· `cutoff_remind`（F5 ——' +
         '执行口是编排端点 `POST /admin/messages/orchestrate`，与未来的「截单提醒自动跑批」' +
         '**共用同一服务方法**）· `building_suspend_fulfill` / `building_suspend_refund`' +
         '（N2 —— 执行口是 `building-admin.service.ts::notifySuspendAffected()`）·' +
+        '`leader_delivery`（2026-12-08 —— 执行口是 `delivery.service.ts::notifyArrived()`，' +
+        '配送单推进到 `arrived` 后按 `group_content` 渲染推企微群）·' +
         '`group_open` / `leader_promoted` / `trainee_expiring` / `leader_suspended` / `withdraw_result`' +
-        '（2026-11-18 团长激活三件套，执行口在 `meal-admin.service.ts` / `promotion.service.ts` / `withdraw-admin.service.ts`）；其余 3 个仍标 `pending`。' +
+        '（2026-11-18 团长激活三件套，执行口在 `meal-admin.service.ts` / `promotion.service.ts` / `withdraw-admin.service.ts`）；其余 2 个仍标 `pending`。' +
         '⚠️ 里程碑 4.10 原文列的是「支付成功 / 出餐提醒 / 取餐通知 / 退款结果」，本批**刻意收窄**：' +
-        '`user_order_status` 按原型「简化原则」不推、`leader_delivery` 一期走微信群人工、' +
-        '`merchant_cook` 收件人是供应商（非用户小程序身份）—— 三者「接了也没有真实收件人」，' +
+        '`user_order_status` 按原型「简化原则」不推、' +
+        '`merchant_cook` 收件人是供应商（非用户小程序身份）—— 二者「接了也没有真实收件人」，' +
         '接了反而是假绿。**宁可如实标 pending，也不假装已贯通**',
       `live=${liveScenes || '无'} pending=${pendingTpl.length}`,
     );
@@ -8938,7 +8948,7 @@ async function main() {
     // ---------------------------------------------------------- C. 种子状态与闸门现状
     assert(
       deliveryTpl?.enabled === true && (deliveryTpl?.blockers ?? []).length === 0,
-      '⭐ 种子里**只有「团长送达通知」启用**：它含微信群渠道（人工发群只需文案），不依赖尚未申请的微信模板 ID —— 正对应原型「初期采用微信群人工通知兜底」',
+      '⭐ 种子里**只有「团长送达通知」启用**：它只有微信群渠道（群机器人只需文案，不依赖尚未申请的微信模板 ID）—— 2026-12-08 起由 `notifyArrived` 自动投递，同样不需要订阅模板',
       `enabled=${deliveryTpl?.enabled} blockers=${deliveryTpl?.blockers?.length}`,
     );
     assert(

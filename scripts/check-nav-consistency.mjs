@@ -179,7 +179,7 @@ const ADMIN_EXEMPT = [
   },
 
   // ============================================================ kind: 'non-page'
-  // 以下 4 条**不是页面**，只是路由基础设施 —— 它们不进菜单、不进授权，
+  // 以下 6 条**不是页面**，只是路由基础设施 —— 它们不进菜单、不进授权，
   // 但 `routes.ts` 里确实有这些 path 字面量，故按判据 ⑦ 的口径必须被解释。
   // ⚠️ 不解释它们，门禁首跑就会红 4 条噪声；而噪声比漏报更快把人训练成忽略告警
   //    （本项目在 `doc:tables` 的注释里已立过这条）。
@@ -213,6 +213,22 @@ const ADMIN_EXEMPT = [
       + '只提供 48px 顶栏与 `redirect: /staff/delivery`，本身没有可渲染的业务页面。'
       + '与上一条 `/` 完全同构：**员工端的菜单 key 是它的子路径** `/staff/delivery`'
       + '（登记在 `STAFF_MENU_KEYS` 与 `STAFF_NAV`），父路径不进任何清单是正确的。',
+  },
+  {
+    key: '/wecom-callback',
+    kind: 'non-page',
+    why: '企业微信授权回调页（`views/auth/wecom-callback.vue` · 2026-12-08 员工端免登）—— '
+      + '它是「取得令牌」的那一步本身：没令牌才需要它，有令牌就不该来。'
+      + '故它既不该进任何角色菜单，也不该进授权清单，而必须进 `router/guards.ts` 的 '
+      + '`WHITE_LIST`（否则守卫会在门口把人拦回登录页，员工永远换不到令牌）。'
+      + '⚠️ 顺带一条：它的 path 必须与部署配置 `WECOM_STAFF_REDIRECT_URI` 逐字一致。',
+  },
+  {
+    key: '/wecom-bind',
+    kind: 'non-page',
+    why: '企微首次绑定页（`views/auth/wecom-bind.vue`）—— 与上一条同一条链路的后半段，'
+      + '同样在 `WHITE_LIST` 里。未授权的人打开它也拿不到东西：服务端只认 '
+      + '`/auth/wecom/login` 签发的 `bindTicket`（签名 + 10 分钟），页面上没有任何可绕过的判据。',
   },
 ];
 
