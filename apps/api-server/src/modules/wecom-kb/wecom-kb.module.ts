@@ -5,7 +5,7 @@ import { StatsModule } from '../stats/stats.module';
 import { WecomKbController } from './wecom-kb.controller';
 import { WecomKbService } from './wecom-kb.service';
 import { WecomCryptoService } from './wecom-crypto.service';
-import { WecomTokenService } from './wecom-token.service';
+import { WecomTokenModule } from './wecom-token.module';
 import { OpProxyService } from './op-proxy.service';
 import { WecomBindingService } from './wecom-binding.service';
 import { WecomSvcTokenService } from './wecom-svc-token.service';
@@ -39,7 +39,18 @@ import { AiInsight } from '../../database/entities';
  * 不阻塞启动（与「生产禁 mock」等硬闸解耦，因为这是功能模块不是安全模型开关）。
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([WecomBinding, AiInsight]), CouponModule, StatsModule],
+  imports: [
+    TypeOrmModule.forFeature([WecomBinding, AiInsight]),
+    CouponModule,
+    StatsModule,
+    /**
+     * ⚠️ `WecomTokenService` 已移到 `WecomTokenModule`（2026-12-08）：企业微信的
+     *    `gettoken` 每调一次就签发新 token、旧 token 5 分钟后失效，两处各自缓存会
+     *    互相顶掉（现象是随机 42001 且两边日志都说自己刚刷新过）。
+     *    免登（`AuthModule`）与消息下发必须共用**同一份**缓存，故统一由此模块持有。
+     */
+    WecomTokenModule,
+  ],
   controllers: [
     WecomKbController,
     WecomBindingAdminController,
@@ -65,7 +76,6 @@ import { AiInsight } from '../../database/entities';
   providers: [
     WecomKbService,
     WecomCryptoService,
-    WecomTokenService,
     OpProxyService,
     WecomBindingService,
     WecomSvcTokenService,

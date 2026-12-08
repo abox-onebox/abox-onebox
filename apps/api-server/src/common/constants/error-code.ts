@@ -343,6 +343,44 @@ export enum ErrorCode {
    */
   DELIVERY_INCIDENT_NOT_FOUND = 30027,
 
+  /**
+   * 企微免登：这个企微成员**还没绑定**任何后台账号（2026-12-08 · 员工端改版）
+   *
+   * ⚠️ 这是**正常流程的第一跳**，不是异常：员工第一次从企微工作台点进应用时，
+   *    服务端拿得到 `UserId`、但库里还没有对应的 `wecom_userid` —— 端上据此渲染
+   *    「绑定一次」表单（账号密码只出现这一次）。若把它做成通用失败页，
+   *    员工会以为是「登不进去」，而实际只需要输一次。
+   *    ⇒ 端上判据必须比 `code`，**不要**靠 message 猜（文案会被覆写）。
+   */
+  WECOM_NOT_BOUND = 30028,
+
+  /**
+   * 企微授权失败 / code 已失效（一次性的、5 分钟就作废）
+   *
+   * 与 `WX_CODE_INVALID`（20003，小程序 code 失效）刻意分开：两者的**补救动作不同** ——
+   * 小程序的 code 是端上 `wx.login()` 现取的，重试即可；企微的 code 由**页面跳转**带回，
+   * 失效意味着「这个链接是旧的」，唯一出路是**重新从工作台进入应用**。
+   * 合成一码时端上只能给「请重试」—— 而原地重试永远不会成功。
+   */
+  WECOM_AUTH_FAILED = 30029,
+
+  /**
+   * 绑定时账号角色不对（不是 `staff`）
+   *
+   * ⚠️ 绝不能停在「登录成功但什么也看不到」：`/staff/*` 全部 `@Roles('staff')`，
+   *    运营账号绑上去只会得到 403。所以在**写入绑定之前**就拒掉，
+   *    并明确告诉员工「找管理员把账号角色改成现场员工」。
+   */
+  WECOM_ACCOUNT_NOT_STAFF = 30030,
+
+  /**
+   * 这个企微成员已经绑在**另一台**账号上
+   *
+   * 唯一索引 `uk_admin_wecom_userid` 会拦，但那是个 1062 原始错误；
+   * 本码的作用是把「换个账号绑」这件事说清楚，而不是吐一句数据库错误。
+   */
+  WECOM_ALREADY_BOUND = 30031,
+
   /** ---- 4xxxx 支付 / 退款 / 出款 ---- */
   PAY_CREATE_FAILED = 40001,
   BALANCE_NOT_ENOUGH = 40002,
@@ -704,6 +742,11 @@ export const ERROR_MESSAGE: Record<number, string> = {
    */
   [ErrorCode.LEADER_REQUIRED]: '请先选择你认识的团长，或自己申请成为团长后再下单',
   [ErrorCode.DELIVERY_INCIDENT_NOT_FOUND]: '这条交付异常不存在或已被删除，请刷新后重试',
+  [ErrorCode.WECOM_NOT_BOUND]: '这个企业微信还没绑定员工账号，绑定一次后就不用再登了',
+  [ErrorCode.WECOM_AUTH_FAILED]: '企业微信授权已失效，请回到工作台重新打开「ABox 现场作业」',
+  [ErrorCode.WECOM_ACCOUNT_NOT_STAFF]:
+    '这个账号不是现场员工角色，请让管理员把它改成「现场员工」后再绑定',
+  [ErrorCode.WECOM_ALREADY_BOUND]: '这个企业微信已绑定在另一个账号上，请先让管理员解绑',
   [ErrorCode.MEAL_TEMPLATE_IN_USE]:
     '该套餐已排进某天的出餐计划，商品与售价不能再改（可改名称，或另存为新模板）',
   [ErrorCode.BALANCE_AMOUNT_INVALID]: '余额抵扣金额不合法',

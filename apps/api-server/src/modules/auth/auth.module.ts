@@ -9,8 +9,10 @@ import { TeamLeader } from '../../database/entities/leader.entity';
 import { AdminUser } from '../../database/entities/system.entity';
 import { User } from '../../database/entities/user.entity';
 import { TeamLeaderModule } from '../team-leader/team-leader.module';
+import { WecomTokenModule } from '../wecom-kb/wecom-token.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { WecomStaffAuthService } from './wecom-staff-auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 
 /** 鉴权模块 · 见《接口规范 v1.0》§二（A1–A5）与《目录结构 v2.0》 */
@@ -27,6 +29,13 @@ import { JwtStrategy } from './strategies/jwt.strategy';
      *    `CommonModule` 并已 exports，全局可直接注入。
      */
     TeamLeaderModule,
+    /**
+     * ⭐ 2026-12-08 员工端企微免登：**只取 `WecomTokenService` 这一把钥匙**，
+     *    不 import 整个 `WecomKbModule`（那会把十几个 controller 与业务依赖拖进来，
+     *    且极易与本模块成环）。企业的 `access_token` 也必须全仓共用一份缓存，
+     *    否则两处各自 `gettoken` 会互相顶掉（随机 42001）。
+     */
+    WecomTokenModule,
     PassportModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
@@ -37,7 +46,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, WecomStaffAuthService, JwtStrategy],
   exports: [AuthService],
 })
 export class AuthModule {}

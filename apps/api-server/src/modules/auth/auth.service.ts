@@ -30,6 +30,8 @@ import { WX_MINI_PROVIDER, WxMiniProvider } from '../../providers/wx-mini/wx-min
 import { LeaderInviteService } from '../team-leader/invite.service';
 import { AdminLoginDto, RefreshTokenDto } from './dto/admin-login.dto';
 import { LoginDto } from './dto/login.dto';
+import { WecomBindDto } from './dto/wecom-staff.dto';
+import { WecomStaffAuthService } from './wecom-staff-auth.service';
 
 /**
  * 登录服务
@@ -62,6 +64,12 @@ export class AuthService {
     private readonly leaderLookup: LeaderLookupService,
     /** M5-11：邀请关系落表（`bindOnInvite` · 「何时落表 ①」的那条路径） */
     private readonly inviteService: LeaderInviteService,
+    /**
+     * 员工端企微免登（2026-12-08）：`code → UserId` 与 `bindTicket` 的唯一实现。
+     * ⚠️ 它**只负责认人**，令牌签发仍在 `issueAdminTokens` 一处 ——
+     *    若让两边各签一次，`typ` / `role` / 吊销策略迟早走偏。
+     */
+    private readonly wecomAuth: WecomStaffAuthService,
   ) {}
 
   /** 微信登录：code → openid → 查/建用户 → （可选）绑定邀请团长 → 签发 JWT */
@@ -518,6 +526,154 @@ export class AuthService {
     const tokens = await this.issueAdminTokens(admin);
     this.logger.log(`后台登录成功 id=${admin.id} role=${admin.role}`);
 
+    return {
+      ...tokens,
+      account: this.buildAccount(admin),
+      mustChangePassword: admin.mustChangePassword ?? 0,
+    };
+  }
+
+  // ==========================================================================
+  // 员工端 · 企微免登（2026-12-08）
+  // ==========================================================================
+
+  /**
+   * 员工端第零步：给出企微静默授权地址
+   *
+   * 之所以由服务端拼而不是前端拼：`redirect_uri` 必须是**配置里那一个**，
+   * 前端一旦能指定，本接口就变成开放重定向（授权码可被送到任意域名换走）。
+   */
+  wecomAuthorizeUrl(state: string = ''): { url: string } {
+    return { url: this.wecomAuth.buildAuthorizeUrl(state) };
+  }
+
+  /**
+   * 员工端第一步：企微 `code` → `UserId` → 已绑定就直发令牌，未绑定只发 `bindTicket`
+   *
+   * ## 出参两种形态，端上靠 `bound` 分流
+   *
+   * · `bound: true`  → 与后台登录同一套令牌 + `account`（含 `menus`），直接进员工页；
+   * · `bound: false` → 只给 `bindTicket`。**不给令牌** —— 未认人的请求不该拿到任何权限，
+   *   否则「拿到链接就能进」。
+   *
+   * ## 已绑定但角色不是 `staff` 时为什么报错而不是当作未绑定
+   *
+   * 若返回「未绑定」，员工会反复输账号密码、反复失败，却永远看不到真正的原因
+   * （管理员把角色改成了运营/管理员）。这里直接 30030 说清「让管理员改角色」。
+   */
+  async wecomLogin(code: string) {
+    const wecomUserId = await this.wecomAuth.resolveUserId(code);
+    const admin = await this.adminRepo.findOne({ where: { wecomUserId } });
+
+    if (!admin) {
+      return {
+        bound: false as const,
+        bindTicket: await this.wecomAuth.issueBindTicket(wecomUserId),
+      };
+    }
+    if (admin.status !== 1) {
+      throw new BizException(ErrorCode.USER_DISABLED, '该员工账号已被停用，请联系管理员');
+    }
+    if (admin.role !== 'staff') {
+      throw new BizException(ErrorCode.WECOM_ACCOUNT_NOT_STAFF);
+    }
+
+    /**
+     * ⚠️ `must_change_password` **不拦免登**：那是为「网页登录后能进后台」设的闸门，
+     *    而员工端只有 `/staff/delivery` 一个入口、没有任何后台菜单可点。
+     *    在这里拦一次，现场就会多一个「明明绑好了却进不去」的账号。
+     *    标志位照常返回给端上，端上可以提示、但不作为准入条件。
+     */
+    admin.lastLoginAt = new Date();
+    await this.adminRepo.save(admin);
+
+    const tokens = await this.issueAdminTokens(admin);
+    this.logger.log(`员工免登成功 id=${admin.id}（企微 ${wecomUserId}）`);
+
+    return {
+      bound: true as const,
+      ...tokens,
+      account: this.buildAccount(admin),
+      mustChangePassword: admin.mustChangePassword ?? 0,
+    };
+  }
+
+  /**
+   * 员工端第二步（**只发生一次**）：凭 `bindTicket` + 账号密码把企微身份挂到账号上
+   *
+   * ## 三条硬校验，顺序有意为之
+   *
+   * ① **口令失败计数与网页登录共用同一 key**：否则绑定接口就是一条绕过锁定的旁路 ——
+   *    攻击者在网页上被锁了，换这里继续猜。
+   * ② **角色必须是 `staff`**：`/staff/*` 全部 `@Roles('staff')`，把运营账号绑上去
+   *    只会得到 403，且现象是「登录成功、页面空白」，最难自查。
+   * ③ **一对一双向唯一**：账号已绑别人的企微、或这个企微已绑别的账号，都拒。
+   *    唯一索引兜底，本方法负责把它翻译成人话（30031），而不是吐 1062。
+   */
+  async wecomBind(dto: WecomBindDto) {
+    const wecomUserId = await this.wecomAuth.verifyBindTicket(dto.bindTicket);
+    const username = dto.username.trim();
+    const failKey = AuthService.failKey(username);
+    const maxAttempts = this.config.get<number>('app.adminLoginMaxAttempts') ?? 5;
+    const lockSec = this.config.get<number>('app.adminLoginLockSeconds') ?? 900;
+
+    // ① 锁定闸门最先（与 adminLogin 同序：先判锁定，避免拿响应差异当口令 oracle）
+    const lockedFails = Number((await this.kv.get(failKey)) ?? 0);
+    if (lockedFails >= maxAttempts) {
+      throw new BizException(ErrorCode.ADMIN_LOGIN_LOCKED, '账号或密码错误，已锁定 15 分钟');
+    }
+
+    const admin = await this.adminRepo.findOne({ where: { username } });
+    const passwordOk = !!admin && verifyPassword(dto.password, admin.passwordHash);
+
+    if (!admin || !passwordOk) {
+      let n: number;
+      try {
+        n = await this.kv.incr(failKey, lockSec);
+      } catch (e) {
+        this.logger.error(
+          `绑定失败计数不可用，拒绝绑定（fail-closed）username=${username}：` +
+            `${(e as Error)?.message ?? e}`,
+        );
+        throw new BizException(ErrorCode.ADMIN_LOGIN_LOCKED, '登录校验暂不可用，请稍后重试');
+      }
+      this.logger.warn(`企微绑定口令失败 username=${username}（第 ${n}/${maxAttempts} 次）`);
+      throw new BizException(
+        ErrorCode.ADMIN_LOGIN_LOCKED,
+        n >= maxAttempts
+          ? '账号或密码错误，已锁定 15 分钟'
+          : `账号或密码错误（还可尝试 ${maxAttempts - n} 次）`,
+      );
+    }
+
+    await this.kv.del(failKey);
+
+    if (admin.status !== 1) {
+      throw new BizException(ErrorCode.USER_DISABLED, '该员工账号已被停用，请联系管理员');
+    }
+    // ② 角色闸门
+    if (admin.role !== 'staff') {
+      throw new BizException(ErrorCode.WECOM_ACCOUNT_NOT_STAFF);
+    }
+    // ③ 双向唯一
+    if (admin.wecomUserId && admin.wecomUserId !== wecomUserId) {
+      throw new BizException(
+        ErrorCode.WECOM_ALREADY_BOUND,
+        '这个账号已经绑过另一个企业微信，请让管理员先解绑',
+      );
+    }
+    const occupied = await this.adminRepo.findOne({ where: { wecomUserId } });
+    if (occupied && occupied.id !== admin.id) {
+      throw new BizException(ErrorCode.WECOM_ALREADY_BOUND);
+    }
+
+    admin.wecomUserId = wecomUserId;
+    admin.wecomBoundAt = new Date();
+    admin.lastLoginAt = new Date();
+    await this.adminRepo.save(admin);
+    this.logger.log(`员工绑定成功 id=${admin.id}（企微 ${wecomUserId}）`);
+
+    const tokens = await this.issueAdminTokens(admin);
     return {
       ...tokens,
       account: this.buildAccount(admin),

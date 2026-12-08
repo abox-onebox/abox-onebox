@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { CurrentUser, JwtPayload, Public } from '../../common/decorators/auth.decorator';
@@ -6,6 +6,7 @@ import { AuthService } from './auth.service';
 import { AdminLoginDto, RefreshTokenDto } from './dto/admin-login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
+import { WecomBindDto, WecomLoginDto } from './dto/wecom-staff.dto';
 
 /** 鉴权模块 · A1–A5，见《接口规范 v1.0》§二 */
 @ApiTags('认证')
@@ -30,6 +31,43 @@ export class AuthController {
   @ApiOperation({ summary: '当前登录用户资料（含团长身份）—— 小程序端便捷别名' })
   me(@CurrentUser() user: JwtPayload) {
     return this.authService.profile(user.sub);
+  }
+
+  // ---------------------------------------------------------------- 员工端 · 企微免登
+
+  @Public()
+  @Get('wecom/authorize-url')
+  @ApiOperation({
+    summary: 'E0 企微网页授权地址（员工端入口的第一跳）',
+    description:
+      '返回 open.weixin.qq.com 的静默授权地址（snsapi_base）。redirect_uri 只取服务端配置 ' +
+      'WECOM_STAFF_REDIRECT_URI —— 不接受调用方传入，避免变成开放重定向。',
+  })
+  wecomAuthorizeUrl(@Query('state') state?: string) {
+    return this.authService.wecomAuthorizeUrl(state ?? '');
+  }
+
+  @Public()
+  @Post('wecom/login')
+  @ApiOperation({
+    summary: 'E1 企微免登：code → 员工令牌（未绑定时返回 bindTicket）',
+    description:
+      '已绑定 → 与后台登录同一套令牌；未绑定 → { bound:false, bindTicket }，端上据此渲染绑定表单。',
+  })
+  wecomLogin(@Body() dto: WecomLoginDto) {
+    return this.authService.wecomLogin(dto.code);
+  }
+
+  @Public()
+  @Post('wecom/bind')
+  @ApiOperation({
+    summary: 'E2 企微首次绑定（账号密码只此一次）',
+    description:
+      'bindTicket 为 E1 签发的一次性签名票据（10 分钟），内含服务端已核实的 UserId。' +
+      '不接受前端直传 UserId；账号必须是 staff 角色，且一对一唯一。',
+  })
+  wecomBind(@Body() dto: WecomBindDto) {
+    return this.authService.wecomBind(dto);
   }
 
   // ---------------------------------------------------------------- 后台侧

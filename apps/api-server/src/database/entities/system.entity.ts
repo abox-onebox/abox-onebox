@@ -36,6 +36,27 @@ export class AdminUser {
   @Column({ type: 'varchar', length: 20, nullable: true })
   phone?: string | null;
 
+  /**
+   * 企业微信 UserId（企微通讯录里那个成员 ID）—— 现场员工免登的身份锚点
+   *
+   * ⚠️ 与 `ab_wecom_binding.userid` 是**两张不同的东西**，别看名字像就合并：
+   *   · `ab_wecom_binding` = 「企微聊天机器人以哪个后台身份说话」（owner/staff 分层 + granted_ops），
+   *     那是**一个应用令牌的分发表**；
+   *   · 本列 = 「这个企微成员就是这台后台账号本人」，用于**网页免登**（企微 OAuth 拿到的 UserId 直接查这一列）。
+   * 两者语义不同：前者可以有多个企微成员共用一个后台身份（客服轮值），后者是一对一认人。
+   *
+   * **唯一索引但允许 NULL**：MySQL 的唯一索引对多行 NULL 不冲突，所以
+   * 「还没绑定的运营账号」可以全是 NULL；一旦绑定就保证一个企微成员只对应一个账号
+   * （否则免登时查到两行，登进谁全看 `ORDER BY`，是最难查的一类错乱）。
+   */
+  @Index('uk_admin_wecom_userid', { unique: true })
+  @Column({ name: 'wecom_userid', type: 'varchar', length: 64, nullable: true })
+  wecomUserId?: string | null;
+
+  /** 企微身份绑定时刻（审计用：谁什么时候把这个微信号挂到账号上的） */
+  @Column({ name: 'wecom_bound_at', type: 'datetime', precision: 3, nullable: true })
+  wecomBoundAt?: Date | null;
+
   @Column({ type: 'tinyint', default: 1 })
   status!: number;
 
@@ -221,7 +242,14 @@ export class MessageTemplate {
   @Column({ name: 'wechat_template_id', type: 'varchar', length: 64, nullable: true })
   wechatTemplateId?: string | null;
 
-  /** 微信群人工通知文案（含 `{{变量}}`，变量须在该场景白名单内；**存档用途**） */
+  /**
+   * 群通知文案（含 `{{变量}}`，变量须在该场景白名单内）
+   *
+   * ⚠️ 2026-12-08 起 `leader_delivery` **已接线**：送达时由
+   *    `DeliveryService.notifyArrived` 读本字段、渲染后推到企微群机器人。
+   *    改前这里写的是「**存档用途**」（只供人工复制发群），那句话现在是错的 ——
+   *    改文案真的会改群里收到什么，别再当成纯存档。
+   */
   @Column({ name: 'group_content', type: 'text', nullable: true })
   groupContent?: string | null;
 

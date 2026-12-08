@@ -8,11 +8,18 @@ import { Injectable, Logger } from '@nestjs/common';
  * 凭据：WECOM_CORP_ID / WECOM_AGENT_ID / WECOM_SECRET。
  *
  * access_token 按 expires_in 缓存，提前 5 分钟刷新，避免临界失效。
+ *
+ * ⚠️ **按应用分别缓存**（2026-12-08）：不同自建应用的 `corpsecret` 换来的 token
+ *    彼此不可通用，混用会得到 `errcode 60020`（不合法的 access_token）。故 `getAccessToken`
+ *    接受一个「承载 secret 的环境变量名」，每个应用各存一份。
+ *    同一个应用**只能有一个缓存**：`gettoken` 每次都会签发新 token 且旧 token 5 分钟后失效，
+ *    两处各自缓存会互相顶掉（随机 42001，双方日志都显示「刚刷新过」）。
  */
 @Injectable()
 export class WecomTokenService {
   private readonly logger = new Logger(WecomTokenService.name);
-  private cache: { token: string; expireAt: number } | null = null;
+  /** key = 承载 corpsecret 的环境变量名（如 `WECOM_SECRET` / `WECOM_STAFF_SECRET`） */
+  private readonly caches = new Map<string, { token: string; expireAt: number }>();
 
   private need(name: string): string {
     const v = process.env[name];
@@ -21,10 +28,11 @@ export class WecomTokenService {
     return v;
   }
 
-  async getAccessToken(): Promise<string> {
-    if (this.cache && this.cache.expireAt > Date.now()) return this.cache.token;
+  async getAccessToken(secretEnv: string = 'WECOM_SECRET'): Promise<string> {
+    const cached = this.caches.get(secretEnv);
+    if (cached && cached.expireAt > Date.now()) return cached.token;
     const corpid = this.need('WECOM_CORP_ID');
-    const corpsecret = this.need('WECOM_SECRET');
+    const corpsecret = this.need(secretEnv);
     const url =
       `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpid)}` +
       `&corpsecret=${encodeURIComponent(corpsecret)}`;
@@ -42,8 +50,8 @@ export class WecomTokenService {
     }
     const token = json.access_token as string;
     const expire = (json.expires_in as number) || 7200;
-    this.cache = { token, expireAt: Date.now() + (expire - 300) * 1000 };
-    this.logger.log('企业微信 access_token 已刷新');
+    this.caches.set(secretEnv, { token, expireAt: Date.now() + (expire - 300) * 1000 });
+    this.logger.log(`企业微信 access_token 已刷新（${secretEnv}）`);
     return token;
   }
 
