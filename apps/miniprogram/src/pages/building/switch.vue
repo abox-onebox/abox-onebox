@@ -43,7 +43,7 @@
 
     <view class="tip">
       <text class="tip__text">
-        换楼会按新办公楼重新匹配跟随团长（佣金归属随之改变）。在职团长不能自助换楼，需运营审核。
+        换楼后跟随团长会被清空，需在新楼重新选一位（佣金归属随之改变）；新楼暂无在职团长时，可在首页「申请成为团长」自己上岗。在职团长不能自助换楼，需运营审核。
       </text>
     </view>
   </view>
@@ -156,9 +156,11 @@ async function pick(b: BuildingOptionItem): Promise<void> {
   if (submitting.value || b.id === currentId.value) return;
 
   const noLeader = !b.leaderName;
+  // 2026-12-08：无团长的楼不再隐藏（原来列表里根本看不到它）。
+  // 文案必须如实说「选完也下不了单、但你可以自己当团长」，否则用户选完才发现是死路。
   const content = noLeader
-    ? `「${b.name}」当前暂未开放预订，确定选择？`
-    : `确定把办公楼切换为「${b.name}」？跟随团长会按新楼重新匹配。`;
+    ? `「${b.name}」暂无在职团长。选定后可在首页「申请成为团长」自己上岗，之后即可下单。确定切换？`
+    : `确定把办公楼切换为「${b.name}」？跟随团长会被清空，需在新楼重新选一位。`;
 
   try {
     await new Promise<void>((resolve, reject) => {

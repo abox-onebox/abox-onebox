@@ -67,6 +67,11 @@ function make(over: Over = {}) {
     {} as never,
     leaderLookup as never,
     inviteService as never,
+    /**
+     * 员工端企微免登（2026-12-08）：本套用例只覆盖「邀请归属」，不走免登，
+     * 故传空实现 —— 但**参数位必须占住**，否则后续再插依赖时这里会静默错位。
+     */
+    {} as never,
   );
 
   const user = {

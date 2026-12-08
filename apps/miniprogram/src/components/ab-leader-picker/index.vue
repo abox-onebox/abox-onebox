@@ -57,6 +57,17 @@
           团长只服务本楼；之后下单的佣金归 TA，已成交订单的归属不变。
         </text>
       </view>
+
+      <!-- 出口（2026-12-08）：本楼没有他认识的人时，这里必须有路可走。
+           旧版只在「本楼没有团长」的空态文案里提过「你也可以申请本楼团长」，
+           那句话**不可点**；而已经跟随某位团长的用户，首页只渲染「跟随团长卡 /
+           更换 ›」，连申请入口都没有（其余两支都被 v-else 挡住）。
+           所以出口挂在本弹层里 —— 对两种人都成立：有人可选但都不认识，或本楼一个人都没有。 -->
+      <view class="lp__apply" hover-class="lp__apply--hover" @tap="onApply">
+        <text class="lp__apply-text"
+          >本楼没有你认识的团长？<text class="lp__apply-link">自己申请当团长</text></text
+        >
+      </view>
     </view>
   </view>
 </template>
@@ -113,6 +124,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'pick', leaderId: number): void;
+  /** 出口：本楼没有他认识的人 → 由父级关弹层并跳申请页（组件不自己路由） */
+  (e: 'apply'): void;
 }>();
 
 /** 团长等级 → 中文（与团长端 `LEADER_LEVEL_META` 保持同一套词，未收录的原样显示） */
@@ -195,6 +208,16 @@ function onPick(leaderId: number): void {
     return;
   }
   emit('pick', leaderId);
+}
+
+/**
+ * 出口：本楼没有认识的人 → 自己申请当团长（2026-12-08）
+ *
+ * ⚠️ 不在组件里 `navigateTo`：弹层必须由父级先 `close`，否则申请页返回时
+ *    弹层还压在页面上（用户以为「没进去」）。路由归属也属于页面。
+ */
+function onApply(): void {
+  emit('apply');
 }
 </script>
 
@@ -408,5 +431,30 @@ function onPick(leaderId: number): void {
     font-weight: bold;
     color: $c-text;
   }
+}
+
+/* 出口行：视觉上比「选择」轻（它是备选，不是主推荐），但热区必须够大。
+   放在最底部、与 foot 之间留一条分隔线 —— 用户读完「请选你认识的」正好看到它。 */
+.lp__apply {
+  min-height: 88rpx;
+  padding: 20rpx $space-4 calc(#{$space-2} + env(safe-area-inset-bottom));
+  text-align: center;
+  border-top: 1rpx solid $c-border;
+
+  &--hover {
+    opacity: 0.7;
+  }
+}
+
+.lp__apply-text {
+  font-size: $fs-caption;
+  line-height: 48rpx;
+  color: $c-text-weak;
+}
+
+/* 同首页 card3 的链接口径：$c-gold-fg 在浅底上对比度 4.63 ≥ 4.5:1，不另造一套 */
+.lp__apply-link {
+  color: $c-gold-fg;
+  text-decoration: underline;
 }
 </style>

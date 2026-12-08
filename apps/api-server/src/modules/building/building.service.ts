@@ -101,24 +101,26 @@ export class BuildingService {
     }
 
     return {
-      // ⭐ 2026-11-11 提审前收口（P0-5）：只开放「有在职团长」的楼。
-      //    `canOrder` 只判排期不判团长，无团长楼里的用户点「立即预订」必失败；
-      //    展示无团长楼等于把用户引到一个必然失败的按钮上。
-      //    修复方向由祝总拍板为「只开放有团长的 4 栋」，绑楼口 `bindBuilding` 同步校验。
+      // ⭐⭐ 2026-12-08 放开（推翻 11-11 的 P0-5「只开放有在职团长的楼」）：
+      //    原裁定按「业务已铺开、每栋楼都有团长」设计；实际生产 12 栋里只有 1 栋有在职团长
+      //    ⇒ 其余楼的人**根本进不来**（列表里看不见自己的楼），表现出来就是「办公楼不可选」。
+      //    代价（明知而取）：选到无团长的楼会停在「能看不能买」。兜底必须同时成立：
+      //    ① 端上如实标「该楼暂无在职团长」（`leaderText`），不美化；
+      //    ② 首页 card3「所在办公楼没有团长？→ 申请成为团长」是这条链路的出口；
+      //    ③ `bindBuilding` 必须同批放开，否则列表给得出、点下去绑不上。
+      //    真正的收口不是「藏掉失败的选项」，而是「让用户能自己把团长补上」。
       //
       // ⚠️ 2026-11-29 订正一处**曾经写在这里的假话**：注释原文说选楼后
       //    「系统按楼匹配团长」，那正是被删掉的猜测逻辑。现在选楼**不产生**任何
       //    团长归属，归属只能由用户在首页「选择团长」里自己定。
-      list: rows
-        .filter((b) => countOf.has(Number(b.id)))
-        .map((b) => ({
-          id: Number(b.id),
-          name: b.name,
-          address: b.address,
-          district: b.district ?? null,
-          leaderName: leaderOf.get(Number(b.id)) ?? null,
-          leaderCount: countOf.get(Number(b.id)) ?? 0,
-        })),
+      list: rows.map((b) => ({
+        id: Number(b.id),
+        name: b.name,
+        address: b.address,
+        district: b.district ?? null,
+        leaderName: leaderOf.get(Number(b.id)) ?? null,
+        leaderCount: countOf.get(Number(b.id)) ?? 0,
+      })),
       /**
        * 口径说明由**服务端下发**（端上不复制一份文案）
        *

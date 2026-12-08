@@ -27,11 +27,13 @@
       </view>
 
       <!-- 团长邀请提示条（⭐ 2026-12-01：分享卡片与海报二维码都落首页）
-           只做提示、不静默改归属 —— 点「跟随」才写 `PUT /me/leader`。
-           ⚠️ 2026-12-03 订正：此处原写「不点也能下单：归属为空不计佣，订单仍由本楼团长
-           送到工位」。那是**下单强制二选一之前**的口径 —— 现在不点「跟随」= `daily.leader`
-           为空 ⇒ 普通用户提交直接被 `30026` 拒（在职团长除外，他走自购）。
-           即：这条提示条不是可选装饰，它就是邀请场景里「能不能下单」的那一步。 -->
+           ⭐⭐ 2026-12-08：**落地即自动跟随**。原口径「只做提示、点「跟随」才写归属」
+             已被推翻 —— 真实场景是同事点开卡片就想跟着订，再让他点一下只是多一步流失。
+             自动调用不会越过归身边界：`bindLeaderByInvite` 仍是「同楼才绑、跨楼只记推荐，
+             归属由用户自己决定」的唯一判据，端上不重写第二份。
+           ⚠️ 提示条保留，但它现在的职责变了 —— 它是**自动跟随失败时的重试入口**
+             （跨楼 / 网络失败 / 团长刚停职）：成功即隐藏，失败留在页面上，
+             点「跟随」才看到具体原因。 -->
       <view v-if="inviteVisible && inviteLanding" class="invite">
         <view class="invite__main">
           <text class="invite__title">{{ inviteLanding.leaderName }} 邀请你一起订</text>
@@ -39,7 +41,7 @@
             {{ inviteLanding.building || '本楼' }} · {{ inviteLanding.deliverAt }} 送到工位
           </text>
         </view>
-        <view class="invite__btn" hover-class="invite__btn--hover" @tap.stop="joinInvite">
+        <view class="invite__btn" hover-class="invite__btn--hover" @tap.stop="joinInvite()">
           <text class="invite__btn-text">{{ inviteJoining ? '处理中' : '跟随' }}</text>
         </view>
         <text class="abi abi-16 invite__close" @tap.stop="dismissInvite">{{ I.close }}</text>
@@ -304,6 +306,7 @@
       :building-name="currentBuildingName"
       @close="closeLeaderPicker"
       @pick="pickLeader"
+      @apply="onPickerApply"
     />
   </view>
 </template>
@@ -809,6 +812,20 @@ function goLeaderApply(): void {
 }
 
 /**
+ * 选团长弹层里的出口：「本楼没有你认识的团长 → 自己申请当团长」（2026-12-08）
+ *
+ * ⚠️ 必须先关弹层再跳：弹层是 fixed 全屏覆盖层，不关就 navigateTo，
+ *    申请页返回时它仍压在上面（用户会以为「点了没反应」）。
+ * ⚠️ 这条入口不能只在「本楼 0 个团长」时出现：已跟随某位团长的用户，
+ *    首页只渲染「跟随团长卡 / 更换 ›」，另外两支被 v-else 挡住 ⇒ 若不放在弹层里，
+ *    他就没有任何可见的申请入口。
+ */
+function onPickerApply(): void {
+  closeLeaderPicker();
+  navigateTo('/pages/leader-apply/leader-apply');
+}
+
+/**
  * 自助切换办公楼
  *
  * ⚠️ 此前这里只有一句 toast「请通过该楼团长邀请链接进入」——
@@ -906,6 +923,9 @@ async function loadInviteBanner(leaderCode: string): Promise<void> {
     if (leaderStore.isLeader && Number(leaderStore.info?.id ?? 0) === landing.leaderId) return;
     inviteLanding.value = landing;
     inviteVisible.value = true;
+    // ⭐⭐ 2026-12-08：**接受邀请即跟随** —— 不再要求他再点一次「跟随」。
+    //     不等它（`void`）：跟随是旁路，失败不能挡住首页渲染（提示条会留着当重试入口）。
+    void joinInvite(true);
   } catch {
     // 邀请码无效 / 网络失败：静默降级为普通首页，不阻断浏览与下单
   }
@@ -916,26 +936,36 @@ function dismissInvite(): void {
 }
 
 /**
- * 「跟随」→ 登录 + 写归属（同一趟）
+ * 跟随邀请团长 —— 自动（落地即调用）与手动（点「跟随」重试）共用这一条
  *
  * 复用 `bindLeaderByInvite` 而不是 `PUT /me/leader`：后者要求用户**已有办公楼**，
  * 而点分享卡片进来的新同事多半还没选楼；服务端 `bindInvite` 在「同楼」前提下
  * 会顺带把楼补上。`self` / 跨楼的判定仍在服务端，端上不重写第二份。
+ *
+ * ⚠️ `auto` 只决定**失败时要不要弹窗**，不决定写不写 —— 写归属这件事两者完全一样。
+ *    自动路径失败（跨楼 / 团长刚停职 / 网络）时弹「邀请未生效」会打断他看菜单，
+ *    所以自动失败只把提示条留在页面上；手动点击才需要看到原因。
+ * ⚠️ 模板必须写 `joinInvite()`（带括号）：写成 `@tap="joinInvite"` 会把 Event
+ *    当第一个参数传进来，`auto` 恒为 truthy ⇒ 手动点也永远看不到失败原因。
  */
-async function joinInvite(): Promise<void> {
+async function joinInvite(auto = false): Promise<void> {
   const landing = inviteLanding.value;
   if (!landing || inviteJoining.value) return;
   inviteJoining.value = true;
   try {
     const { bound, message } = await bindLeaderByInvite(landing.leaderCode);
-    inviteVisible.value = false;
     if (bound) {
+      inviteVisible.value = false;
       uni.showToast({
         title: landing.leaderName ? `已跟随 ${landing.leaderName}` : '已跟随该团长',
         icon: 'none',
       });
       await load();
-    } else {
+      return;
+    }
+    // 未绑定（跨楼 / 已停职 / 自己的码）：提示条留在页面上当重试出口
+    inviteVisible.value = true;
+    if (!auto) {
       uni.showModal({
         title: '邀请未生效',
         content: message || '可直接在本楼选择团长',

@@ -136,6 +136,7 @@
  */
 import { ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useShareHome } from '@/composables/use-share-home';
 
 import { BALANCE_LOG_TABS, fetchBalanceLogs } from '@/api/balance';
 import type { BalanceLogItem, BalanceLogSummary } from '@/api/balance';
@@ -198,6 +199,9 @@ function goWithdraw(): void {
 onShow(() => {
   void reload();
 });
+
+/* 团长在哪一页转发，卡片都落首页并带上自己的邀请码（2026-12-08） */
+useShareHome();
 </script>
 
 <style lang="scss" scoped>

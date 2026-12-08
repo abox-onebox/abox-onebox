@@ -172,6 +172,7 @@
  */
 import { computed, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
+import { useShareHome } from '@/composables/use-share-home';
 
 import { fetchLeaderProfile } from '@/api/leader';
 import type { LeaderProfile } from '@/api/leader';
@@ -390,6 +391,9 @@ onShow(() => {
   void subscribe.preload();
   void loadAll();
 });
+
+/* 团长在哪一页转发，卡片都落首页并带上自己的邀请码（2026-12-08） */
+useShareHome();
 </script>
 
 <style lang="scss" scoped>

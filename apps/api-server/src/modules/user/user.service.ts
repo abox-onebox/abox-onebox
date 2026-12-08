@@ -126,19 +126,12 @@ export class UserService {
       );
     }
 
-    // ⭐ 2026-11-11 提审前收口（P0-5）：`GET /building` 已只开放有在职团长的楼，
-    //    绑楼口必须同判据，否则绕过列表直接调接口仍能绑到「能看不能买」的楼。
-    const activeLeader = await this.leaderRepo.findOne({
-      where: { buildingId: dto.buildingId, status: LeaderStatus.ACTIVE },
-      order: { id: 'ASC' },
-    });
-    if (!activeLeader) {
-      throw new BizException(
-        ErrorCode.BUILDING_NOT_FOUND,
-        // ⚠️ 与 `orderability.ts` 的 `leader_unavailable` 同一句（同一处境：这栋楼没团长）
-        `「${building.name}」暂未开放预订，请选择其他办公楼，或自己申请成为团长`,
-      );
-    }
+    // ⭐⭐ 2026-12-08 同步放开（与 `BuildingService.listSelectable` 同批）：
+    //    原 P0-5 要求「列表与绑楼口同判据」；现在两处一起放开，判据仍然同一份
+    //    （都只要求楼自身营业中）。若只放开列表、这里继续拒，形态是「列表给得出、
+    //    点下去报 BUILDING_NOT_FOUND」，比藏掉更难理解。
+    //    无团长的楼不拒绑：绑进去后首页 card3 给「申请成为团长」出口，
+    //    他申请后即为本楼团长、自购可下单 —— 这条链必须能走通。
 
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new BizException(ErrorCode.USER_NOT_FOUND);
