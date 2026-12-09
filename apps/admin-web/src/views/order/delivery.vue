@@ -10,6 +10,7 @@ import {
   advanceDeliveryStatus,
   completeDelivery,
   fetchDeliveries,
+  fetchLeaderCopy,
   patchDelivery,
   type DeliveryAdvanceResult,
   type DeliveryListResult,
@@ -284,6 +285,81 @@ const proofSubtitle = computed(() => {
   if (!r) return '';
   return `${r.buildingGroupName ?? `楼群 #${r.buildingGroupId}`} · 发货日 ${r.mealDate}`;
 });
+
+// ------------------------------------------------ 团长群文案（人工转发到客户群）
+
+/**
+ * 为什么是「复制」而不是「直接推送到群」
+ *
+ * 团长是微信用户、不在企微通讯录；而企微**外部群没有任何自动推送通道**——
+ * 群机器人仅限内部群，客户群群发（`add_msg_template`）每群每天 1 条、且要成员
+ * 手动确认，还受企业外部联系人规模约束（线上实测 `610023 customer limit exhausted`）。
+ * 所以当下唯一合规通路就是「人转发一次」：本弹窗把文案准备好，运营只需粘贴。
+ */
+const copyVisible = ref(false);
+const copyText = ref('');
+const copyNote = ref('');
+const copyLoading = ref(false);
+
+async function openLeaderCopy(row: DeliveryRow) {
+  copyVisible.value = true;
+  copyLoading.value = true;
+  copyText.value = '';
+  copyNote.value = '';
+  try {
+    const r = await fetchLeaderCopy(row.id);
+    if (r.enabled && r.text) {
+      copyText.value = r.text;
+      await copyToClipboard(r.text);
+    } else {
+      copyNote.value = r.note || '暂时没有可用的送达文案';
+    }
+  } catch (e) {
+    copyNote.value = e instanceof Error ? e.message : '取文案失败，请重试';
+  } finally {
+    copyLoading.value = false;
+  }
+}
+
+/**
+ * 复制到剪贴板（**两级兜底，不是冗余**）
+ *
+ * ⛔ 后台入口是 `http://154.8.164.180:8080`，**非安全上下文** ⇒ `navigator.clipboard`
+ *    在那里压根不存在。只写 clipboard API 的版本，线上点下去毫无反应，
+ *    还会被当成「按钮坏了」。
+ * ⇒ 退回 `execCommand('copy')` + 隐藏 textarea；再失败就明确让人手动全选复制。
+ */
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (window.isSecureContext && navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      ElMessage.success('已复制，去团长群粘贴');
+      return true;
+    } catch {
+      // 落到下面的兜底
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok) {
+      ElMessage.success('已复制，去团长群粘贴');
+      return true;
+    }
+  } catch {
+    // 忽略，走最后的提示
+  }
+  ElMessage.warning('浏览器不允许自动复制，请在弹窗里全选后手动复制');
+  return false;
+}
 
 function openProof(row: DeliveryRow) {
   proofTarget.value = row;
@@ -560,10 +636,26 @@ onMounted(load);
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="248" fixed="right">
+        <el-table-column label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <el-button link type="info" @click="openProof(row as DeliveryRow)">凭证</el-button>
             <el-button link type="primary" @click="openEdit(row as DeliveryRow)">修正</el-button>
+            <el-tooltip
+              :disabled="!nextOf((row as DeliveryRow).status)"
+              content="还没送达，暂时没有可转发的文案"
+              placement="top"
+            >
+              <span>
+                <el-button
+                  link
+                  type="success"
+                  :disabled="!!nextOf((row as DeliveryRow).status)"
+                  @click="openLeaderCopy(row as DeliveryRow)"
+                >
+                  复制文案
+                </el-button>
+              </span>
+            </el-tooltip>
             <el-tooltip
               :disabled="!!nextOf((row as DeliveryRow).status)"
               content="已是终态（已送达），履约流到此为止"
@@ -674,10 +766,33 @@ onMounted(load);
           <div class="mcard__ops">
             <el-button link type="info" @click="openProof(row)">送达凭证</el-button>
             <el-button link type="primary" @click="openEdit(row)">修正件数 / 司机</el-button>
+            <!-- 只在已送达出现：还没到货就没有「已到达」文案可转发 -->
+            <el-button v-if="!nextOf(row.status)" link type="success" @click="openLeaderCopy(row)">
+              复制团长群文案
+            </el-button>
           </div>
         </div>
       </div>
     </el-card>
+
+    <!-- 团长群转发文案：企微**外部群没有自动推送通道**（群机器人仅限内部群、
+         客户群群发每天 1 条且需手动确认），所以只能「人转发一次」。
+         文案由服务端按 leader_delivery 模板渲染（真源在库），前端不拼第二份。 -->
+    <el-dialog v-model="copyVisible" title="团长群送达文案" width="560px" class="copy__dlg">
+      <div v-loading="copyLoading">
+        <p v-if="copyNote" class="copy__note">{{ copyNote }}</p>
+        <template v-else>
+          <p class="copy__hint">已尝试复制到剪贴板，去团长群粘贴发送即可。</p>
+          <el-input v-model="copyText" type="textarea" :rows="4" readonly />
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="copyVisible = false">关闭</el-button>
+        <el-button v-if="copyText" type="primary" @click="copyToClipboard(copyText)">
+          再复制一次
+        </el-button>
+      </template>
+    </el-dialog>
 
     <!-- 交付异常（第四批）：员工在现场报的「少送 / 破损 / 送错 / 收货人不在」。
          ⚠️ 异常与「送达凭证」是两件事：这里报的异常**不会**让「还缺几个楼群凭证」变少，
@@ -1266,5 +1381,22 @@ onMounted(load);
 .inc-row__ops {
   margin-top: $space-2;
   text-align: right;
+}
+
+/* 团长群文案弹窗 */
+.copy__note {
+  margin: 0;
+  padding: $space-2 $space-3;
+  border: 1px solid $c-warn-bd;
+  border-radius: $radius-md;
+  color: $c-warn-fg;
+  font-size: $fs-caption;
+  line-height: 1.6;
+}
+
+.copy__hint {
+  margin: 0 0 $space-2;
+  color: $c-text-weak;
+  font-size: $fs-caption;
 }
 </style>

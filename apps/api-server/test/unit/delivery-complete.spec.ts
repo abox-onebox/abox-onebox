@@ -174,6 +174,8 @@ function makeSvc(opts: FakeOpts = {}) {
     null as never,
     // 送达群通知：模板仓储与通道都不参与本用例（`notifyArrived` 见通道未启用即返回）
     { enabled: false } as never,
+    // 送达通知的收件人仓储：同上，通道未启用时根本走不到查询
+    null as never,
   );
 
   const complete = (version?: number) =>

@@ -182,6 +182,25 @@ export class DeliveryController {
     return this.delivery.completeAll(id, dto, operatorId);
   }
 
+  // ------------------------------------------------- 团长群转发文案（人工转发用）
+
+  @Get(':id/leader-copy')
+  @ApiOperation({
+    summary: '取「团长群送达文案」（后台一键复制 → 人工转发到客户群）',
+    description:
+      '返回按 `leader_delivery` 模板渲染好的文案（`buildingName` / `mealDate` / ' +
+      '`arriveTime` / `quantity` 已替换），供运营复制后粘贴进团长群。\n\n' +
+      '⛔ 为什么不直接推送到群：团长是微信用户、不在企微通讯录；而企微**外部群**没有任何' +
+      '自动推送通道 —— 群机器人仅限内部群，客户群群发（`add_msg_template`）每群每天 1 条、' +
+      '需成员手动确认，且受企业外部联系人规模约束（线上实测 `610023 customer limit exhausted`）。' +
+      '当下唯一合规通路就是「人转发一次」，本端点把文案准备这一段自动化。\n\n' +
+      '`enabled=false` 表示**合法不可用**，`note` 说明原因（未送达 / 模板未启用 / 模板为空）。' +
+      '未送达时刻意不返回文案：硬凑一个「刚刚到达」会让团长以为货已经到了。',
+  })
+  leaderCopy(@Param('id', ParseIntPipe) id: number) {
+    return this.delivery.leaderCopy(id);
+  }
+
   // ------------------------------------------------- Q3 送达凭证（子资源）
 
   @Get(':id/proofs')

@@ -23,7 +23,7 @@ import { arrivalAtOf, bjMinuteText, toBizDateStr, toBjIso } from '../../common/u
 import { BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
 import { DeliveryProof, DeliveryRecord, Order } from '../../database/entities/order.entity';
-import { MessageTemplate, OperationLog } from '../../database/entities/system.entity';
+import { AdminUser, MessageTemplate, OperationLog } from '../../database/entities/system.entity';
 import { renderGroupTemplate } from '../../providers/wecom-group/wecom-group.service';
 import { DeliveryNotifyService } from './delivery-notify.service';
 import {
@@ -494,6 +494,15 @@ export class DeliveryService {
     private readonly templateRepo: Repository<MessageTemplate>,
     /** 送达通知：通道由 DeliveryNotifyService 一处决定（应用消息优先，群机器人兜底） */
     private readonly notify: DeliveryNotifyService,
+    /**
+     * 送达通知的**收件人来源**：绑了企微身份的运营账号
+     *
+     * ⛔ 刻意放在构造函数**最后**：加在中间会挪动前面 `@InjectRepository` 的注入位置，
+     *    现有单测按位置 new 出来的实例会静默错位（`notify` 收到一个 `{enabled:false}`、
+     *    真正的通道变成 undefined，运行期才炸）。
+     */
+    @InjectRepository(AdminUser)
+    private readonly adminRepo: Repository<AdminUser>,
   ) {}
 
   /**
@@ -1200,7 +1209,7 @@ export class DeliveryService {
     // 群通知只在**真的推进了**才发：幂等重放（连点两次「货已到楼」）不该让群里
     // 收到两条「已送达」。失败不影响结果 —— 送达这个事实已经落库。
     if (steps.length > 0) {
-      await this.notifyArrived(after ?? before, group?.name ?? null);
+      await this.notifyArrived(after ?? before, group?.name ?? null, operatorId);
     }
 
     return {
@@ -1229,39 +1238,60 @@ export class DeliveryService {
   }
 
   /**
-   * 送达群通知 —— `leader_delivery` 场景的**唯一投递点**
+   * 送达后提醒**内部运营**（「货到了，请把文案转到团长群」）
    *
-   * ## 为什么文案从库里读，而不是在这里写常量
+   * ## 为什么收件人不是 `@all`（2026-12-09 线上实测后改）
    *
-   * `ab_message_template.group_content` 是运营可编辑的文案真源
-   * （场景声明见 `message-template.specs.ts` 的 `leader_delivery`，
-   *  变量白名单：`buildingName` / `mealDate` / `arriveTime` / `quantity`）。
-   * 若在这里再写一份常量，就会出现「后台改了文案、群里发的还是旧的」——
-   * 正是本项目反复踩的「两个真相」。
+   * 触发人就是点「货已到楼」的现场员工本人。发 `@all`（= 本应用**可见范围内**的成员）
+   * 时，只要可见范围里只有他一人，就变成**自己通知自己**：刚点完按钮，又收到一条
+   * 「已送达」——纯噪音，且会让人怀疑系统出了 bug。
+   *
+   * ⇒ 收件人 = **绑了企微身份的账号，且排除操作人本人**；一个都排不出来就跳过，
+   *    并把「为什么跳过」写进日志。⛔ 跳过原因是**配置后果**（可见范围/绑定没做），
+   *    不是发送故障，别让运维照着「发送失败」去查。
+   *
+   * ## 为什么这里发的是「内部口径」，而不是团长群文案
+   *
+   * 团长是微信用户、不在企微通讯录，而企微**外部群没有任何自动推送通道**：
+   * 群机器人仅限内部群；客户群群发（`add_msg_template`）每群每天 1 条、且要成员
+   * 手动确认，还受企业外部联系人规模约束（线上实测 `610023 customer limit exhausted`）。
+   *
+   * 所以当下唯一合规通路是「人转发一次」：这里叫醒运营，文案由 `leaderCopy()` 给出、
+   * 后台一键复制。⛔ 不要在这里直接把团长群文案发出去 —— 既发不到，又让人以为发了。
    *
    * ## 三种「不发」，含义各不相同（都不算业务失败）
    *
-   * · 两个通道都没配（`WECOM_STAFF_AGENT_ID/SECRET` 与 `WECOM_GROUP_WEBHOOK` 均空）⇒ `skipped`，**不是错误**；
-   * · 该场景 `enabled=0` 或文案为空 ⇒ 运营明确关掉了，静默跳过；
-   * · 发送失败 / 读模板抛错 ⇒ 只记 warn。⛔ **绝不因此回滚「已送达」**——
+   * · 通道未配（`WECOM_STAFF_AGENT_ID/SECRET` 与 `WECOM_GROUP_WEBHOOK` 均空）⇒ `skipped`；
+   * · 除操作人外没有可通知的成员 ⇒ 记原因后跳过（见上）；
+   * · 发送失败 / 抛错 ⇒ 只记 warn。⛔ **绝不因此回滚「已送达」**——
    *   拿次要事实（通知）否定主要事实（货确实到了）是最不能犯的错。
    */
-  private async notifyArrived(rec: DeliveryRecord, groupName: string | null): Promise<void> {
+  private async notifyArrived(
+    rec: DeliveryRecord,
+    groupName: string | null,
+    operatorId?: number | null,
+  ): Promise<void> {
     if (!this.notify.enabled) return;
     try {
-      const tpl = await this.templateRepo.findOne({ where: { scene: 'leader_delivery' } });
-      if (!tpl || Number(tpl.enabled) !== 1) return;
-      const body = (tpl.groupContent ?? '').trim();
-      if (!body) return;
+      const targets = await this.arrivalAudience(operatorId);
+      if (!targets.length) {
+        this.logger.log(
+          `送达通知跳过 delivery=${rec.id}：除操作人 #${operatorId ?? '-'} 外` +
+            '没有绑企微身份的成员（把运营加进应用可见范围并绑定账号即生效）',
+        );
+        return;
+      }
 
-      const content = renderGroupTemplate(body, {
-        buildingName: groupName ?? '本楼',
-        mealDate: toBizDateStr(rec.mealDate),
-        // `bjMinuteText` 产出 `YYYY-MM-DD HH:mm`；群消息里带日期更利于事后翻记录
-        arriveTime: rec.actualAt ? bjMinuteText(rec.actualAt) : '刚刚',
-        quantity: Number(rec.totalQuantity ?? 0),
-      });
-      const r = await this.notify.emit(content);
+      const quantity = Number(rec.totalQuantity ?? 0);
+      const arriveTime = rec.actualAt ? bjMinuteText(rec.actualAt) : '刚刚';
+      const content = [
+        `**送达 · ${groupName ?? '本楼'}**`,
+        `> ${quantity} 份 · ${arriveTime} 到达`,
+        '',
+        '团长群文案已备好：后台「配送」页 → 该楼群「复制团长群文案」→ 粘贴到客户群。',
+      ].join('\n');
+
+      const r = await this.notify.emit(content, targets.join('|'));
       if (!r.ok && !r.skipped) {
         this.logger.warn(`送达通知未发出 delivery=${rec.id} err=${r.errMsg ?? '-'}`);
       }
@@ -1270,6 +1300,76 @@ export class DeliveryService {
         `送达通知组装失败 delivery=${rec.id} ${e instanceof Error ? e.message : String(e)}`,
       );
     }
+  }
+
+  /**
+   * 送达通知的收件人：绑了企微身份的账号，**排除操作人本人**
+   *
+   * 去重是必须的：`wecom_userid` 单列有唯一索引，但历史脏数据（前导空格之类）会让
+   * `a|a` 这种串发出去，企微按两个收件人各投一次 —— 同一个人收到两条一模一样的消息，
+   * 是最容易被当成「系统重复推送」的那类现象。
+   */
+  private async arrivalAudience(operatorId?: number | null): Promise<string[]> {
+    const rows = await this.adminRepo.find({
+      where: { wecomUserId: Not(IsNull()) },
+      select: ['id', 'wecomUserId'],
+    });
+    const ids = new Set<string>();
+    for (const u of rows) {
+      const uid = (u.wecomUserId ?? '').trim();
+      if (!uid) continue;
+      if (operatorId != null && Number(u.id) === Number(operatorId)) continue;
+      ids.add(uid);
+    }
+    return [...ids];
+  }
+
+  /**
+   * 取「团长群送达文案」——供后台一键复制、人工转发到客户群
+   *
+   * ## 为什么做成接口，而不是前端拼字符串
+   *
+   * 文案真源在 `ab_message_template.group_content`（变量白名单
+   * `buildingName` / `mealDate` / `arriveTime` / `quantity`，见 `message-template.specs.ts`）。
+   * 前端自己拼一份，就会出现「后台改了文案、转发出去的还是旧的」——两个真相。
+   *
+   * ## 为什么用 `enabled=false` 而不是抛错
+   *
+   * 模板被运营关掉、或这张单还没送达，都是**合法状态**。前端据此提示原因，
+   * 比弹一个 500 有用。特别是「未送达却复制出『已送达』文案」，会直接误导团长。
+   */
+  async leaderCopy(id: number): Promise<{
+    text: string;
+    enabled: boolean;
+    note: string;
+  }> {
+    const rec = await this.deliveryRepo.findOne({ where: { id } });
+    if (!rec) {
+      throw new BizException(ErrorCode.DELIVERY_NOT_FOUND, `配送单 #${id} 不存在`);
+    }
+    // 未送达就没有「到达时刻」可说，硬凑一个「刚刚」会让团长以为货已经到了
+    if (rec.status !== DeliveryStatus.ARRIVED || !rec.actualAt) {
+      return { text: '', enabled: false, note: '该配送单还未送达，不能转发团长群' };
+    }
+    const group =
+      rec.buildingGroupId != null
+        ? await this.groupRepo.findOne({ where: { id: Number(rec.buildingGroupId) } })
+        : null;
+    const tpl = await this.templateRepo.findOne({ where: { scene: 'leader_delivery' } });
+    if (!tpl || Number(tpl.enabled) !== 1) {
+      return { text: '', enabled: false, note: '送达文案模板（leader_delivery）未启用' };
+    }
+    const body = (tpl.groupContent ?? '').trim();
+    if (!body) {
+      return { text: '', enabled: false, note: '送达文案模板内容为空' };
+    }
+    const text = renderGroupTemplate(body, {
+      buildingName: group?.name ?? '本楼',
+      mealDate: toBizDateStr(rec.mealDate),
+      arriveTime: bjMinuteText(rec.actualAt),
+      quantity: Number(rec.totalQuantity ?? 0),
+    });
+    return { text, enabled: true, note: '' };
   }
 
   /**

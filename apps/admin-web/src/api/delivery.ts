@@ -247,6 +247,24 @@ export interface DeliveryPreparedResult {
 export const completeDelivery = (id: number, body: DeliveryCompleteBody) =>
   http.post<DeliveryCompleteResult>(`/admin/deliveries/${id}/complete`, body);
 
+// ------------------------------------------------------ 团长群转发文案（人工转发）
+
+/**
+ * 团长群送达文案出参（`GET /admin/deliveries/:id/leader-copy`）
+ *
+ * ⚠️ `enabled=false` 是**合法状态**（未送达 / 模板未启用 / 模板为空），不是错误 ——
+ *    前端据 `note` 提示原因。⛔ 未送达时服务端刻意不给文案：硬凑「已到达」会
+ *    让团长跑到楼下白等。
+ */
+export interface DeliveryLeaderCopyResult {
+  text: string;
+  enabled: boolean;
+  note: string;
+}
+
+export const fetchLeaderCopy = (id: number) =>
+  http.get<DeliveryLeaderCopyResult>(`/admin/deliveries/${id}/leader-copy`);
+
 // ============================================================
 // 员工端（`/staff/deliveries` · 2026-12-07）
 // ============================================================
