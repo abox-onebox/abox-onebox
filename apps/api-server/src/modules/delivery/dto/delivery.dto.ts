@@ -285,4 +285,17 @@ export class DeliveryCompleteDto {
   @IsString({ message: 'note 必须是字符串' })
   @MaxLength(REASON_MAX, { message: `note 最多 ${REASON_MAX} 字` })
   note?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '要标记到达的**办公楼** id（可选）。' +
+      '⚠️ 省略 = **整群一次送达**（旧行为，后台「一键完成」与其他调用方仍用这个形态）；' +
+      '传了 = 只把这**一栋楼**记为已到达，只推进该楼的订单 —— ' +
+      '用于「一趟车送多栋楼，到了一栋点一栋」。' +
+      '该楼必须属于本配送单所在的楼群，否则报 30032。',
+  })
+  @IsOptional()
+  @IsInt({ message: 'buildingId 必须是整数' })
+  @Min(1, { message: 'buildingId 必须为正整数' })
+  buildingId?: number;
 }

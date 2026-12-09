@@ -171,6 +171,10 @@ export class DeliveryController {
       '而多数供货方没有账号，若不补记，配送单走到送达时订单仍在上游、T9 空转。' +
       '物理上「货没做出来不可能送到」，故按送达事实推定备货已完成，**逐单写日志**' +
       '（`source: delivery_complete`）以便追责。出参 `cookedBackfilled` 如实给出补记单数。\n\n' +
+      '**两种形态由 `buildingId` 决定**（2026-12-09 楼级送达）：' +
+      '· 省略 ⇒ 整群一次送达（本端点原有行为，后台「一键完成」默认仍用它）；' +
+      '· 传了 ⇒ 只把这**一栋楼**记为到达，只推进该楼订单，' +
+      '「全部有单的楼到齐」才把配送单收口为 `arrived`（否则保持「配送中」并回 `recordClosed=false`）。\n\n' +
       '幂等：已是「已送达」时返回 `noop=true`，不改库、不写日志。' +
       '`version` 与 D62 / D63 同机制（`30016` 附 `current`）；不存在 → `30017`。',
   })
@@ -180,6 +184,22 @@ export class DeliveryController {
     @CurrentAdmin('sub') operatorId: number,
   ) {
     return this.delivery.completeAll(id, dto, operatorId);
+  }
+
+  @Get(':id/buildings')
+  @ApiOperation({
+    summary: '楼级送达明细（后台 · 这张单拆成「哪几栋、各几份、送到没有」）',
+    description:
+      '配送单粒度是「交付日 × 楼群」，一个楼群可含多栋楼。本端点把一张单拆成楼级行，' +
+      '后台据此显示「A 座 12 份 · 已到 10:12 / B 座 8 份 · 在途」。\n\n' +
+      '⛔ 只返回**今天真有订单的楼**（空楼不列出）；`arrived` 直接读' +
+      ' `ab_delivery_building_arrival`，不从配送单状态推 —— 部分送达时配送单仍是「配送中」，' +
+      '但已到的楼在这里是 `true`。\n\n' +
+      '⚠️ 与员工端 `GET /staff/deliveries/:id/buildings` **同一份实现**' +
+      '（`listBuildingsOfRecord`）：两个端看到的「哪栋到了」必须是同一个答案。',
+  })
+  buildingsOfRecord(@Param('id', ParseIntPipe) id: number) {
+    return this.delivery.listBuildingsOfRecord(id);
   }
 
   // ------------------------------------------------- 团长群转发文案（人工转发用）

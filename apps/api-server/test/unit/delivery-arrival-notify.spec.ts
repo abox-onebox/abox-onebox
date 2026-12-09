@@ -58,6 +58,9 @@ function mkSvc(opts: {
     templateRepo as never,
     notify as never,
     adminRepo as never,
+    // 楼级到达仓储 + 楼名：本 spec 只测通知规则，不走楼级送达
+    null as never,
+    null as never,
   );
   return { svc, emitted, notify, deliveryRepo, adminRepo };
 }
@@ -72,8 +75,13 @@ function mkSvc(opts: {
 type SvcInternals = {
   notifyArrived: (
     rec: Record<string, unknown>,
-    groupName: string | null,
-    operatorId?: number | null,
+    opts: {
+      groupName: string | null;
+      buildingName?: string | null;
+      quantity?: number;
+      arrivedAt?: Date | null;
+      operatorId?: number | null;
+    },
   ) => Promise<void>;
   arrivalAudience: (operatorId?: number | null) => Promise<string[]>;
 };
@@ -100,7 +108,7 @@ describe('送达通知收件人：排除操作人本人', () => {
 
   it('收件人为空时**不发**，且不调用通道（不能退化成 @all）', async () => {
     const { svc, emitted, notify } = mkSvc({ admins: [{ id: 28, wecomUserId: 'KeChangXue' }] });
-    await internals(svc).notifyArrived(ARRIVED_REC, '国贸三期 A 座', 28);
+    await internals(svc).notifyArrived(ARRIVED_REC, { groupName: '国贸三期 A 座', operatorId: 28 });
     expect(notify.emit).not.toHaveBeenCalled();
     expect(emitted).toHaveLength(0);
   });
@@ -113,7 +121,7 @@ describe('送达通知收件人：排除操作人本人', () => {
         { id: 31, wecomUserId: ' YunYing01 ' },
       ],
     });
-    await internals(svc).notifyArrived(ARRIVED_REC, '国贸三期 A 座', 28);
+    await internals(svc).notifyArrived(ARRIVED_REC, { groupName: '国贸三期 A 座', operatorId: 28 });
     expect(emitted).toHaveLength(1);
     expect(emitted[0].toUser).toBe('YunYing01');
   });
@@ -134,14 +142,17 @@ describe('送达通知收件人：排除操作人本人', () => {
     const { svc, emitted } = mkSvc({
       admins: [{ id: 30, wecomUserId: 'YunYing01' }],
     });
-    await internals(svc).notifyArrived(ARRIVED_REC, '国贸三期 A 座', null);
+    await internals(svc).notifyArrived(ARRIVED_REC, {
+      groupName: '国贸三期 A 座',
+      operatorId: null,
+    });
     expect(emitted[0].toUser).toBe('YunYing01');
     expect(emitted[0].toUser).not.toBe('@all');
   });
 
   it('文案是**内部口径**：带楼群、份数、到达时刻，并指向「复制团长群文案」', async () => {
     const { svc, emitted } = mkSvc({ admins: [{ id: 30, wecomUserId: 'YunYing01' }] });
-    await internals(svc).notifyArrived(ARRIVED_REC, '国贸三期 A 座', 28);
+    await internals(svc).notifyArrived(ARRIVED_REC, { groupName: '国贸三期 A 座', operatorId: 28 });
     const c = emitted[0].content;
     expect(c).toContain('国贸三期 A 座');
     expect(c).toContain('23 份');
@@ -150,7 +161,7 @@ describe('送达通知收件人：排除操作人本人', () => {
 
   it('通道未配置 ⇒ 直接返回，连收件人都不查', async () => {
     const { svc, adminRepo, notify } = mkSvc({ notifyEnabled: false });
-    await internals(svc).notifyArrived(ARRIVED_REC, '国贸三期 A 座', 28);
+    await internals(svc).notifyArrived(ARRIVED_REC, { groupName: '国贸三期 A 座', operatorId: 28 });
     expect(adminRepo.find).not.toHaveBeenCalled();
     expect(notify.emit).not.toHaveBeenCalled();
   });

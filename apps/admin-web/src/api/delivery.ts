@@ -187,6 +187,14 @@ export interface DeliveryCompleteBody {
   version: number;
   /** 可选补充（如「一楼前台代收」），写进本次每一跳的操作日志 */
   note?: string;
+  /**
+   * 只标记**这一栋楼**到达（楼级送达 · 2026-12-09）
+   *
+   * 省略 = 整群一次送达（旧行为）：配送单的粒度是「交付日 × 楼群」，
+   * 而一个楼群可含多栋楼 —— 一趟车送多栋时，省略本字段会把没送到的楼
+   * 也标成「已送达」，团长据此下楼会跑空。
+   */
+  buildingId?: number;
 }
 
 /**
@@ -218,6 +226,11 @@ export interface DeliveryCompleteResult {
   steps: DeliveryAdvanceResult[];
   /** 由「货已到楼」反推、补记为「已备货」的订单数 */
   cookedBackfilled: number;
+  /** 本次操作的是哪栋楼（楼级送达）；整群送达为 `null` —— 两者刻意可区分 */
+  buildingId: number | null;
+  buildingName: string | null;
+  /** 本次是否让配送单收口为「已送达」（楼级模式下看是否最后一栋到齐） */
+  recordClosed: boolean;
   /** 已是终态、本次什么都没做 */
   noop: boolean;
   note: string;
@@ -329,6 +342,34 @@ export interface DeliveryOrderListResult {
  */
 export const fetchStaffDeliveryOrders = (id: number) =>
   http.get<DeliveryOrderListResult>(`/staff/deliveries/${id}/orders`);
+
+/**
+ * 楼级送达明细 · 单行（`GET /staff|admin/deliveries/:id/buildings`）
+ *
+ * ⛔ 只含**今天真有订单的楼**：楼群里的空楼（无人下单 / 已停用）服务端不返回 ——
+ * 列一排「0 份」的按钮，员工不知道该不该点。
+ */
+export interface DeliveryBuildingRow {
+  buildingId: number;
+  buildingName: string | null;
+  /** 该楼当日订单数（待支付 / 已取消不计） */
+  orderCount: number;
+  /** 该楼当日应交付份数 */
+  quantity: number;
+  /** 该楼是否已记到达 */
+  arrived: boolean;
+  arrivedAt: string | null;
+  /** 该楼还停在「配送中」的订单数（0 = 这栋的订单都已送达） */
+  pendingDelivered: number;
+}
+
+/** 员工端：一张配送单拆成楼级行（送到哪栋点哪栋） */
+export const fetchStaffDeliveryBuildings = (id: number) =>
+  http.get<DeliveryBuildingRow[]>(`/staff/deliveries/${id}/buildings`);
+
+/** 后台：同一份实现（两个端看到的「哪栋到了」必须是同一个答案） */
+export const fetchAdminDeliveryBuildings = (id: number) =>
+  http.get<DeliveryBuildingRow[]>(`/admin/deliveries/${id}/buildings`);
 
 // ============================================================
 // Q3 送达凭证（2026-10-29 补 —— 此前表与接口已上线、两端零引用）

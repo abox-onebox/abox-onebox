@@ -98,6 +98,21 @@ export class StaffDeliveryController {
     return this.delivery.listOrdersOfRecord(id);
   }
 
+  @Get(':id/buildings')
+  @ApiOperation({
+    summary: '楼级送达明细（员工端 · 一张卡展开成「哪几栋、各几份、送到没有」）',
+    description:
+      '配送单的粒度是「交付日 × 楼群」，而一个楼群可含**多栋楼**（线上「国贸三期组」= A/B/C/D）。' +
+      '本端点把这张单拆成楼级行，前端据此渲染「A 座 12 份 · 已到 10:12 / B 座 8 份 · 在途」。\n\n' +
+      '⛔ 只返回**今天真有订单的楼**：楼群里的空楼（无人下单 / 已停用）不列出 —— ' +
+      '列一排「0 份」的按钮，员工不知道该不该点，也点不动（服务端按 0 份直接 noop）。\n\n' +
+      '`arrived` 是**送达事实的唯一真源**（`ab_delivery_building_arrival`），' +
+      '不是从配送单状态推的：部分送达时配送单仍是「配送中」，但已到的楼在这里是 `true`。',
+  })
+  buildingsOfRecord(@Param('id', ParseIntPipe) id: number) {
+    return this.delivery.listBuildingsOfRecord(id);
+  }
+
   @Post(':id/complete')
   @UseInterceptors(IdempotentInterceptor)
   @Idempotent({ scope: 'staff-delivery-complete', required: false })
@@ -105,8 +120,14 @@ export class StaffDeliveryController {
   @ApiOperation({
     summary: '货已到楼（员工端一键完成）',
     description:
-      '与后台 D65 完全同一条链路（`completeAll`）：合并的是**点击**，不是**状态迁移** —— ' +
-      '服务端仍逐跳 `pending → called → en_route → arrived`，每跳各写操作日志、各联动订单。\n\n' +
+      '**两种形态，由 `buildingId` 决定**：\n' +
+      '· 省略 `buildingId` ⇒ **整群一次送达**（旧行为，后台「一键完成」仍是这个形态）；\n' +
+      '· 传 `buildingId` ⇒ **只把这栋楼**记为到达：先把配送单推到 `en_route`（发车是整群事实 —— ' +
+      '货在车上，所有楼的单都该是「配送中」），再把**该楼**的订单推到 `delivered`，' +
+      '最后判断「全部有单的楼是否都到齐」：到齐才收口为 `arrived`，否则保持「配送中」并回 `recordClosed=false`。\n\n' +
+      '⛔ 楼必须属于本单所在楼群（否则 30032）；该楼今天没有订单时回 `noop=true` 并说明 —— ' +
+      '「这栋没人下单」是正常结果，不是错误。\n\n' +
+      '⭐ 合并的是**点击**，不是**状态迁移**：每跳各写操作日志、各联动订单。\n\n' +
       '⭐ 订单仍停在「已截单」时按送达事实补记「已备货」（`source: delivery_complete`），' +
       '否则 T9 条件更新全部落空 ⇒ 一单不动且不报错。\n\n' +
       '幂等：已是「已送达」返回 `noop=true`，不改库不写日志（员工连点两下不会产生两条记录）。' +

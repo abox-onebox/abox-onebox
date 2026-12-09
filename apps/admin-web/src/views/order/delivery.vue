@@ -9,10 +9,12 @@ import DeliveryProofDialog from './components/delivery-proof-dialog.vue';
 import {
   advanceDeliveryStatus,
   completeDelivery,
+  fetchAdminDeliveryBuildings,
   fetchDeliveries,
   fetchLeaderCopy,
   patchDelivery,
   type DeliveryAdvanceResult,
+  type DeliveryBuildingRow,
   type DeliveryListResult,
   type DeliveryPatchBody,
   type DeliveryRow,
@@ -97,11 +99,102 @@ async function load() {
     data.value = r;
     // 服务端 `date` 缺省时自行推导了「最近有单的出餐日」—— 回填选择器，让端上与之一致
     if (r.date) date.value = r.date;
-    await loadIncidents();
+    await Promise.all([loadIncidents(), loadBuildings()]);
   } catch (e) {
     ElMessage.error((e as Error).message || '加载失败');
   } finally {
     loading.value = false;
+  }
+}
+
+// ---------------------------------------------------------------- 楼级送达（2026-12-09）
+
+/**
+ * 每张配送单的楼级到达明细
+ *
+ * 配送单粒度是「交付日 × 楼群」，而一个楼群可含**多栋楼**（线上「国贸三期组」= A/B/C/D）。
+ * 运营必须能看出「A 座到了、B 座还在车上」—— 否则「一键完成」会把整群一起标成
+ * 已送达，团长据此下楼会跑空，且事后从日志里看不出是哪栋。
+ */
+const bldOf = ref<Record<number, DeliveryBuildingRow[] | null>>({});
+const bldVisible = ref(false);
+const bldRow = ref<DeliveryRow | null>(null);
+const bldList = ref<DeliveryBuildingRow[]>([]);
+const bldLoading = ref(false);
+const bldBusyKey = ref<string | null>(null);
+
+async function loadBuildings(): Promise<void> {
+  const ids = rows.value.map((r) => r.id);
+  if (!ids.length) {
+    bldOf.value = {};
+    return;
+  }
+  const pairs = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        return [id, await fetchAdminDeliveryBuildings(id)] as const;
+      } catch {
+        // 拉不到记 null：列上显示 `—`，而不是假装「0/0 栋」
+        return [id, null] as const;
+      }
+    }),
+  );
+  bldOf.value = Object.fromEntries(pairs);
+}
+
+/** 「已到 X / Y 栋」；拉不到明细时显示 `—`（可区分「没数据」与「一栋都没到」） */
+function bldSummary(id: number): string {
+  const list = bldOf.value[id];
+  if (!list) return '—';
+  if (!list.length) return '无楼';
+  return `${list.filter((b) => b.arrived).length}/${list.length} 栋`;
+}
+
+/** 部分到达用橙色：这是最容易被人当成「全送到了」的状态 */
+function bldTone(id: number): 'ok' | 'warn' | 'plain' {
+  const list = bldOf.value[id];
+  if (!list || !list.length) return 'plain';
+  const done = list.filter((b) => b.arrived).length;
+  if (done === 0) return 'plain';
+  return done === list.length ? 'ok' : 'warn';
+}
+
+async function openBuildings(row: DeliveryRow, preloaded?: DeliveryBuildingRow[]): Promise<void> {
+  bldRow.value = row;
+  bldList.value = preloaded ?? bldOf.value[row.id] ?? [];
+  bldVisible.value = true;
+  if (!preloaded && !bldList.value.length) {
+    bldLoading.value = true;
+    try {
+      bldList.value = await fetchAdminDeliveryBuildings(row.id);
+    } catch (e) {
+      ElMessage.error((e as Error).message || '楼级明细加载失败');
+    } finally {
+      bldLoading.value = false;
+    }
+  }
+}
+
+async function completeBuildingInDialog(b: DeliveryBuildingRow): Promise<void> {
+  const row = bldRow.value;
+  if (!row || b.arrived) return;
+  bldBusyKey.value = `${row.id}:${b.buildingId}`;
+  try {
+    const r = await completeDelivery(row.id, {
+      version: row.version,
+      note: '运营按楼标记到达',
+      buildingId: b.buildingId,
+    });
+    ElMessage.success(r.note || '已记为到达');
+    bldList.value = await fetchAdminDeliveryBuildings(row.id);
+    const keepId = row.id;
+    await load();
+    const fresh = rows.value.find((x) => x.id === keepId);
+    if (fresh) bldRow.value = fresh;
+  } catch (e) {
+    ElMessage.error((e as Error).message || '标记失败');
+  } finally {
+    bldBusyKey.value = null;
   }
 }
 
@@ -435,6 +528,23 @@ const completing = ref(false);
  */
 async function completeOne(row: DeliveryRow) {
   const name = row.buildingGroupName ?? `楼群 #${row.buildingGroupId}`;
+
+  // ⭐ 楼级送达：**多栋楼时不允许盲点整群**
+  //
+  // 这张单可能对应一个楼群里的多栋楼（线上国贸三期组 = A/B/C/D）。
+  // 整群一次点击会把还停在车上的那栋也标成「已送达」——团长据此下楼会跑空，
+  // 而事后从操作日志里只看得到「某张单被完成」，看不出是哪栋。
+  // ⇒ 多栋时切到楼级弹窗，一栋一栋点。
+  const list = bldOf.value[row.id];
+  if (list === undefined || list === null) {
+    ElMessage.warning('楼级明细还没加载出来，请刷新页面后再操作');
+    return;
+  }
+  if (list.length > 1) {
+    await openBuildings(row, list);
+    return;
+  }
+
   try {
     await ElMessageBox.confirm(
       `将把「${name}」这张配送单一次性推进到「已送达」：\n` +
@@ -636,6 +746,19 @@ onMounted(load);
             </div>
           </template>
         </el-table-column>
+        <el-table-column label="楼级到达" width="104" align="center">
+          <template #default="{ row }">
+            <!-- 点开看「哪几栋、各几份、送到没有」；部分到达用警告色标出来，
+                 那是最容易被当成「全送到了」的状态 -->
+            <span
+              class="bld"
+              :class="`bld--${bldTone((row as DeliveryRow).id)}`"
+              @click="openBuildings(row as DeliveryRow)"
+            >
+              {{ bldSummary((row as DeliveryRow).id) }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="320" fixed="right">
           <template #default="{ row }">
             <el-button link type="info" @click="openProof(row as DeliveryRow)">凭证</el-button>
@@ -766,6 +889,10 @@ onMounted(load);
           <div class="mcard__ops">
             <el-button link type="info" @click="openProof(row)">送达凭证</el-button>
             <el-button link type="primary" @click="openEdit(row)">修正件数 / 司机</el-button>
+            <!-- 楼级到达：一张单可能对应多栋楼，这里看「哪栋到了」并逐栋标记 -->
+            <el-button link type="primary" @click="openBuildings(row)">
+              楼级 {{ bldSummary(row.id) }}
+            </el-button>
             <!-- 只在已送达出现：还没到货就没有「已到达」文案可转发 -->
             <el-button v-if="!nextOf(row.status)" link type="success" @click="openLeaderCopy(row)">
               复制团长群文案
@@ -997,6 +1124,44 @@ onMounted(load);
         <el-button type="success" :loading="advancing" @click="submitAdvance">
           确认推进到「{{ labelOf(advTo) }}」
         </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 楼级送达：一趟车送多栋楼时，一栋一栋标记。
+         「一键完成」在多栋时会切到这里 —— 整群盲点会把没送到的楼也标成已送达。 -->
+    <el-dialog v-model="bldVisible" title="楼级到达" width="520px">
+      <p v-if="bldRow" class="bld__hd">
+        {{ bldRow.buildingGroupName || `楼群 #${bldRow.buildingGroupId}` }} ·
+        {{ bldRow.mealDate }} · 共 {{ bldRow.totalQuantity }} 份
+      </p>
+      <p class="bld__note">
+        一张配送单对应整个楼群，而楼群里可能有几栋楼。<strong>送到哪栋点哪栋</strong> ——
+        全部有单的楼都到齐，配送单才会自动收口为「已送达」；没到齐时它保持「配送中」。
+      </p>
+      <p v-if="bldLoading" class="bld__empty">加载中…</p>
+      <p v-else-if="!bldList.length" class="bld__empty">这张单当天没有要交付的楼。</p>
+      <ul v-else class="bld__list">
+        <li v-for="b in bldList" :key="b.buildingId" class="bld__item">
+          <span class="bld__bname">{{ b.buildingName || `楼 #${b.buildingId}` }}</span>
+          <span class="bld__meta">
+            {{ b.quantity }} 份
+            <template v-if="b.arrived && b.arrivedAt"> · {{ hhmmOf(b.arrivedAt) }} 到达</template>
+            <template v-else-if="b.pendingDelivered"> · {{ b.pendingDelivered }} 单在途</template>
+          </span>
+          <span v-if="b.arrived" class="bld__ok">✓ 已到</span>
+          <el-button
+            v-else
+            link
+            type="primary"
+            :loading="bldBusyKey === `${bldRow?.id}:${b.buildingId}`"
+            @click="completeBuildingInDialog(b)"
+          >
+            标记到楼
+          </el-button>
+        </li>
+      </ul>
+      <template #footer>
+        <el-button @click="bldVisible = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -1398,5 +1563,78 @@ onMounted(load);
   margin: 0 0 $space-2;
   color: $c-text-weak;
   font-size: $fs-caption;
+}
+
+/* ---------------- 楼级到达（一趟车送多栋 · 2026-12-09） ---------------- */
+
+.bld {
+  font-size: $fs-caption;
+  color: $c-text-weak;
+  cursor: pointer;
+}
+
+.bld--ok {
+  font-weight: 600;
+  color: $c-ok-fg;
+}
+
+/* 部分到达用警告色：这是最容易被当成「全送到了」的状态 */
+.bld--warn {
+  font-weight: 600;
+  color: $c-warn-fg;
+}
+
+.bld__hd {
+  margin: 0 0 $space-2;
+  font-size: $fs-body;
+  color: $c-text;
+}
+
+.bld__note {
+  margin: 0 0 $space-3;
+  font-size: $fs-caption;
+  line-height: 1.6;
+  color: $c-text-weak;
+}
+
+.bld__empty {
+  margin: $space-3 0;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.bld__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bld__item {
+  display: flex;
+  gap: $space-2;
+  align-items: center;
+  padding: $space-2 0;
+  border-bottom: 1px solid $c-border;
+}
+
+.bld__bname {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bld__meta {
+  flex: 0 0 auto;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+.bld__ok {
+  flex: 0 0 auto;
+  font-size: $fs-caption;
+  font-weight: 600;
+  color: $c-ok-fg;
 }
 </style>

@@ -20,9 +20,14 @@ import {
 } from '../../common/constants/delivery-proof';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { arrivalAtOf, bjMinuteText, toBizDateStr, toBjIso } from '../../common/utils/time';
-import { BuildingGroup } from '../../database/entities/building.entity';
+import { Building, BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
-import { DeliveryProof, DeliveryRecord, Order } from '../../database/entities/order.entity';
+import {
+  DeliveryBuildingArrival,
+  DeliveryProof,
+  DeliveryRecord,
+  Order,
+} from '../../database/entities/order.entity';
 import { AdminUser, MessageTemplate, OperationLog } from '../../database/entities/system.entity';
 import { renderGroupTemplate } from '../../providers/wecom-group/wecom-group.service';
 import { DeliveryNotifyService } from './delivery-notify.service';
@@ -331,9 +336,40 @@ export interface DeliveryCompleteResult {
   steps: DeliveryAdvanceResult[];
   /** 本次由「货已到楼」这一事实反推、补记为「已备货」的订单数 */
   cookedBackfilled: number;
+  /**
+   * 本次操作的是哪栋楼（楼级送达）
+   *
+   * 整群送达（后台「一键完成」/ 不传 `buildingId`）时为 `null` —— 两者刻意可区分：
+   * 端上要据此显示「A 座已送达」还是「整群已送达」，不能都写成一句话。
+   */
+  buildingId: number | null;
+  buildingName: string | null;
+  /** 本次是否让配送单收口为「已送达」（楼级模式下看是否最后一栋到齐） */
+  recordClosed: boolean;
   /** 已经是终态、本次什么都没做（幂等） */
   noop: boolean;
   note: string;
+}
+
+/**
+ * 楼级送达明细（`GET /staff|admin/deliveries/:id/buildings`）
+ *
+ * ⛔ 只含**今天真有订单的楼**：楼群里的空楼（无人下单 / 停用）不列出 ——
+ *    列一排「0 份」的按钮会让员工不知道该不该点。
+ */
+export interface DeliveryBuildingRow {
+  buildingId: number;
+  buildingName: string | null;
+  /** 该楼当日订单数（待支付 / 已取消不计） */
+  orderCount: number;
+  /** 该楼当日应交付份数 */
+  quantity: number;
+  /** 该楼是否已记到达 */
+  arrived: boolean;
+  /** 到达时刻（未到达为 null） */
+  arrivedAt: string | null;
+  /** 该楼还停在「配送中」的订单数（0 = 这栋的订单都已送达） */
+  pendingDelivered: number;
 }
 
 /**
@@ -503,6 +539,17 @@ export class DeliveryService {
      */
     @InjectRepository(AdminUser)
     private readonly adminRepo: Repository<AdminUser>,
+    /**
+     * 楼级送达事实（第 41 张表 `ab_delivery_building_arrival`）
+     *
+     * 配送单的粒度是**楼群**，而一个楼群可含多栋楼。这张表把「到达」下沉到楼，
+     * 逐栋写、逐栋推进该楼订单，避免一次点击把整群标成已送达。
+     */
+    @InjectRepository(DeliveryBuildingArrival)
+    private readonly arrivalRepo: Repository<DeliveryBuildingArrival>,
+    /** 楼名（楼级明细与送达通知文案要用：`{{buildingName}}` 现在是楼名，不再是楼群名） */
+    @InjectRepository(Building)
+    private readonly buildingRepo: Repository<Building>,
   ) {}
 
   /**
@@ -1169,6 +1216,16 @@ export class DeliveryService {
       );
     }
 
+    // ⭐ 楼级分支：只把这**一栋楼**记为到达
+    //
+    // 为什么不是「把整群的到达记录里挑一条改」：一张配送单对应一整个楼群，
+    // 而楼群里可能有多栋楼（线上「国贸三期组」= A/B/C/D）。整群一次送达会把
+    // 「B 座的货还在车上」写成「B 座已送达」—— 团长据此下楼会跑空，
+    // 且事后查不出是谁点的（日志里只有一张单，看不出楼）。
+    if (dto.buildingId != null) {
+      return this.completeBuilding(before, dto, operatorId);
+    }
+
     const steps: DeliveryAdvanceResult[] = [];
     let cookedBackfilled = 0;
 
@@ -1206,10 +1263,22 @@ export class DeliveryService {
         ? await this.groupRepo.findOne({ where: { id: Number(after.buildingGroupId) } })
         : null;
 
+    // ⭐ 整群一次送达时，把「每栋楼」的到达事实补齐
+    //
+    // 为什么整群模式也要写楼级表：楼级明细是**送达事实的唯一真源** ——
+    // 后台与员工端的「这栋楼到了没有」都读它。整群模式若只改配送单状态、
+    // 不落楼级行，同一张单会同时存在「已送达」与「四栋楼一条到达记录都没有」两种说法，
+    // 谁先读到谁说了算 —— 这正是本项目反复踩的「两个真相」。
+    let recordClosed = false;
+    if (after?.status === DeliveryStatus.ARRIVED) {
+      await this.fillArrivalsWholeGroup(after, operatorId, dto.note);
+      recordClosed = true;
+    }
+
     // 群通知只在**真的推进了**才发：幂等重放（连点两次「货已到楼」）不该让群里
     // 收到两条「已送达」。失败不影响结果 —— 送达这个事实已经落库。
     if (steps.length > 0) {
-      await this.notifyArrived(after ?? before, group?.name ?? null, operatorId);
+      await this.notifyArrived(after ?? before, { groupName: group?.name ?? null, operatorId });
     }
 
     return {
@@ -1217,6 +1286,8 @@ export class DeliveryService {
       mealDate: before.mealDate,
       buildingGroupId: Number(before.buildingGroupId),
       buildingGroupName: group?.name ?? null,
+      buildingId: null,
+      buildingName: null,
       from: before.status,
       fromText: DELIVERY_STATUS_LABEL[before.status] ?? before.status,
       to: after?.status ?? before.status,
@@ -1226,6 +1297,8 @@ export class DeliveryService {
       actualAt: after?.actualAt ? toBjIso(after.actualAt) : null,
       steps,
       cookedBackfilled,
+      /** 本次是否让配送单收口为「已送达」（整群模式恒真；楼级模式看是否最后一栋） */
+      recordClosed,
       noop: steps.length === 0,
       note:
         steps.length === 0
@@ -1235,6 +1308,435 @@ export class DeliveryService {
               ? `；其中 ${cookedBackfilled} 单原先停在「已截单」，已按「货已到楼」这一事实补记为「已备货」（逐单留痕）。`
               : '。'),
     };
+  }
+
+  /**
+   * 楼级送达：只把**这一栋楼**记为到达，只推进该楼的订单（2026-12-09）
+   *
+   * ## 为什么「发车」仍是整群，只有「到楼」下沉到楼
+   *
+   * 两者是不同的事实，混在一起记就会写出错的事实：
+   *   · **发车**（`en_route`）= 车装满了开出去 ⇒ 所有楼的货**都在车上**，
+   *     全部订单进入「配送中」。这是**整群事实**；按楼拆反而会造出
+   *     「A 座发出了、B 座没发」这种物理上不存在的状态。
+   *   · **到楼**（`arrived`）= 车到了**某一栋**楼下 ⇒ 只有这栋的订单变「已送达」。
+   *     这是**逐栋事实**，一次点击只能代表一个交付点。
+   * ⇒ 本方法先把配送单推到 `en_route`（若还没到），再落该楼的到达事实。
+   *
+   * ## 为什么不新造一个 `partial_arrived` 状态
+   *
+   * `DELIVERY_STATUS_ORDER` 是线性数组，每个状态只有紧邻的下一态。而「部分到达」
+   * 是**自循环**（到一栋、再到一栋），放进线性状态机会让「一次只能一步」失效 ——
+   * 那条规则正是防「跳级导致订单联动静默落空」（#79）的闸门。
+   * ⇒ 配送单状态保持「整趟车」的含义，楼级事实记在 `ab_delivery_building_arrival`。
+   *
+   * ## 幂等
+   * 同一栋楼重复点击：订单条件更新落空（已是 `delivered`）⇒ 不重复写日志、
+   * 不重复推通知；到达记录走 UPDATE 且**不改 `arrived_at`**。
+   */
+  private async completeBuilding(
+    record: DeliveryRecord,
+    dto: DeliveryCompleteDto,
+    operatorId?: number | null,
+  ): Promise<DeliveryCompleteResult> {
+    const buildingId = Number(dto.buildingId);
+    const mealDate = toBizDateStr(record.mealDate);
+    const groupId = Number(record.buildingGroupId);
+    const groupName = await this.nameOfGroup(groupId);
+
+    // ---- ① 楼必须属于本单所在的楼群 ----
+    const building = await this.buildingRepo.findOne({ where: { id: buildingId } });
+    if (!building || Number(building.buildingGroupId) !== groupId) {
+      throw new BizException(
+        ErrorCode.DELIVERY_BUILDING_NOT_IN_GROUP,
+        '这栋楼不属于本配送单的楼群，请刷新后重试',
+        undefined,
+        { buildingId, buildingGroupId: groupId },
+      );
+    }
+
+    // ---- ② 这栋楼今天有没有要送的货 ----
+    //
+    // 「没有单」不是错误：楼群里某栋今天没人下单是正常的。回一个错误码会让员工
+    // 以为系统坏了，而正确行为是**这栋楼根本不该出现在待办里**。
+    const quantity = await this.quantityOfBuildingOn(mealDate, groupId, buildingId);
+    if (quantity === 0) {
+      const now = await this.deliveryRepo.findOne({ where: { id: record.id } });
+      const st = now?.status ?? record.status;
+      return {
+        id: record.id,
+        mealDate,
+        buildingGroupId: groupId,
+        buildingGroupName: groupName,
+        buildingId,
+        buildingName: building.name,
+        from: st,
+        fromText: DELIVERY_STATUS_LABEL[st] ?? st,
+        to: st,
+        toText: DELIVERY_STATUS_LABEL[st] ?? st,
+        version: now?.version ?? record.version,
+        actualAt: now?.actualAt ? toBjIso(now.actualAt) : null,
+        steps: [],
+        cookedBackfilled: 0,
+        recordClosed: false,
+        noop: true,
+        note: `「${building.name}」今天没有要交付的订单（待支付 / 已取消不计），本次未做改动。`,
+      };
+    }
+
+    // ---- ③ 发车是整群事实：先把配送单推到「配送中」 ----
+    const { steps, cookedBackfilled } = await this.advanceToEnRoute(record, dto.note, operatorId);
+
+    // ---- ④ 只把这栋楼的订单推到「已送达」 ----
+    const deliveredOrders = await this.markBuildingDelivered(record, buildingId, operatorId);
+
+    // ---- ⑤ 落楼级到达事实 ----
+    const arrivedAt = await this.upsertBuildingArrival(
+      record,
+      buildingId,
+      quantity,
+      operatorId,
+      dto.note,
+    );
+
+    // ---- ⑥ 全部有单的楼都到齐 ⇒ 配送单收口 ----
+    const recordClosed = await this.maybeCloseRecord(record.id, operatorId);
+
+    const after = await this.deliveryRepo.findOne({ where: { id: record.id } });
+    const st = after?.status ?? record.status;
+
+    // 通知只在**真的推进了订单**时发：同一栋楼连点两次不该让运营收到两条。
+    if (deliveredOrders > 0) {
+      await this.notifyArrived(after ?? record, {
+        groupName,
+        buildingName: building.name,
+        quantity,
+        arrivedAt,
+        operatorId,
+      });
+    }
+
+    return {
+      id: record.id,
+      mealDate,
+      buildingGroupId: groupId,
+      buildingGroupName: groupName,
+      buildingId,
+      buildingName: building.name,
+      from: record.status,
+      fromText: DELIVERY_STATUS_LABEL[record.status] ?? record.status,
+      to: st,
+      toText: DELIVERY_STATUS_LABEL[st] ?? st,
+      version: after?.version ?? record.version,
+      actualAt: after?.actualAt ? toBjIso(after.actualAt) : null,
+      steps,
+      cookedBackfilled,
+      recordClosed,
+      noop: deliveredOrders === 0,
+      note:
+        deliveredOrders === 0
+          ? `「${building.name}」此前已记为到达，本次未做改动（第一次到达：${toBjIso(arrivedAt)}）。`
+          : `「${building.name}」已记为到达：${quantity} 份 / ${deliveredOrders} 单推进为「已送达」。` +
+            (recordClosed
+              ? '全部楼已到齐，配送单已收口为「已送达」。'
+              : '其余楼仍在途，配送单保持「配送中」。'),
+    };
+  }
+
+  /**
+   * 把配送单逐跳推到「配送中」（已在 `en_route` 或更后则不动）
+   *
+   * ⭐ 途中会补记「已备货」（`cut_off → cooked`）—— 与 `completeAll` 同一理由：
+   * 货能到楼，必定先做好了；不补则 `en_route` 那一跳的 T8 条件更新全部落空，
+   * 订单永远停在「已截单」且不报错（#79 的形状）。
+   *
+   * ⛔ 只推到 `en_route` 为止：`arrived` 必须由「某栋楼到达」触发，
+   * 这里推过去就等于把部分送达写成了整群送达。
+   */
+  private async advanceToEnRoute(
+    record: DeliveryRecord,
+    note: string | undefined,
+    operatorId?: number | null,
+  ): Promise<{ steps: DeliveryAdvanceResult[]; cookedBackfilled: number }> {
+    const steps: DeliveryAdvanceResult[] = [];
+    let cookedBackfilled = 0;
+    const enRouteIdx = DELIVERY_STATUS_ORDER.indexOf(DeliveryStatus.EN_ROUTE);
+
+    for (let guard = 0; guard < DELIVERY_STATUS_ORDER.length; guard += 1) {
+      const cur = await this.deliveryRepo.findOne({ where: { id: record.id } });
+      if (!cur) break;
+      const idx = DELIVERY_STATUS_ORDER.indexOf(cur.status as DeliveryStatus);
+      if (idx < 0 || idx >= enRouteIdx) break;
+
+      const next = DELIVERY_STATUS_ORDER[idx + 1] as DeliveryStatus;
+      if (next === DeliveryStatus.EN_ROUTE) {
+        cookedBackfilled += await this.backfillCookedOnDelivery(
+          cur,
+          operatorId,
+          note,
+          'delivery_complete',
+        );
+      }
+      steps.push(
+        await this.advanceStatus(
+          record.id,
+          { to: next, version: cur.version, note: note ?? '按楼标记到达，逐跳补记' },
+          operatorId,
+        ),
+      );
+    }
+    return { steps, cookedBackfilled };
+  }
+
+  /** 只把**该楼**的订单 `delivering → delivered`（楼级到达的订单联动） */
+  private async markBuildingDelivered(
+    record: DeliveryRecord,
+    buildingId: number,
+    operatorId?: number | null,
+  ): Promise<number> {
+    return this.dataSource.transaction(async (m: EntityManager) => {
+      const logs: QueryDeepPartialEntity<OperationLog>[] = [];
+      const hit = await this.advanceGroupOrdersToDelivered(m, record, logs, operatorId, [
+        buildingId,
+      ]);
+      if (logs.length) {
+        await m.getRepository(OperationLog).insert(logs);
+      }
+      return hit.advanced;
+    });
+  }
+
+  /**
+   * 写 / 更新楼级到达事实，返回**首次**到达时刻
+   *
+   * ⛔ `arrived_at` 只在首次写入：重复点击若把它改成「这一次」，事后就看不出
+   * 真实的到楼时刻了 —— 而这个时刻正是对账（「11:30 到楼、11:52 才点」）的依据。
+   */
+  private async upsertBuildingArrival(
+    record: DeliveryRecord,
+    buildingId: number,
+    quantity: number,
+    operatorId?: number | null,
+    note?: string,
+  ): Promise<Date> {
+    const mealDate = toBizDateStr(record.mealDate);
+    const existing = await this.arrivalRepo.findOne({
+      where: { deliveryRecordId: record.id, buildingId },
+    });
+    if (existing) {
+      // 幂等重放：份数可能因运营修正而变，说明可能补充 —— 但到达时刻是既成事实
+      await this.arrivalRepo.update(
+        { id: existing.id },
+        { quantity, note: note ?? existing.note ?? null, updatedAt: new Date() },
+      );
+      return existing.arrivedAt;
+    }
+    const at = new Date();
+    await this.arrivalRepo.insert({
+      deliveryRecordId: record.id,
+      buildingId,
+      mealDate,
+      buildingGroupId: Number(record.buildingGroupId),
+      quantity,
+      arrivedAt: at,
+      operatorId: operatorId ?? null,
+      note: note ?? null,
+    } as QueryDeepPartialEntity<DeliveryBuildingArrival>);
+    return at;
+  }
+
+  /**
+   * 整群送达时补齐**每栋楼**的到达事实
+   *
+   * 楼级明细是送达事实的唯一真源。整群模式（后台「一键完成」等）若只改配送单状态
+   * 而不落楼级行，同一张单会同时存在「已送达」与「四栋楼一条到达记录都没有」
+   * 两种说法 —— 谁先读到谁说了算，正是本项目反复踩的「两个真相」。
+   */
+  private async fillArrivalsWholeGroup(
+    record: DeliveryRecord,
+    operatorId?: number | null,
+    note?: string,
+  ): Promise<void> {
+    // ⛔ 楼级明细是**补充事实**：补写失败不该让「已送达」这个主事实失败
+    //    （同「通知失败绝不回滚送达」的理由）。但也**绝不静默** —— 记 warn，
+    //    让运维能看出「这张单已送达、却没有楼级到达行」这种半截状态。
+    try {
+      const mealDate = toBizDateStr(record.mealDate);
+      const groupId = Number(record.buildingGroupId);
+      const rows = await this.orderRepo
+        .createQueryBuilder('o')
+        .select('o.building_id', 'bid')
+        .addSelect('SUM(o.quantity)', 'qty')
+        .where('o.meal_date = :date', { date: mealDate })
+        .andWhere('o.building_group_id = :gid', { gid: groupId })
+        .andWhere('o.status NOT IN (:...ex)', {
+          ex: [OrderStatus.PENDING_PAY, OrderStatus.CANCELLED],
+        })
+        .groupBy('o.building_id')
+        .getRawMany<{ bid: string | number; qty: string | number | null }>();
+
+      for (const r of rows) {
+        const bid = Number(r.bid);
+        if (!Number.isFinite(bid) || bid <= 0) continue;
+        await this.upsertBuildingArrival(record, bid, Number(r.qty ?? 0), operatorId, note);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `楼级到达补写失败 delivery=${record.id}：${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  /**
+   * 全部**有单的楼**都到齐 ⇒ 配送单收口为「已送达」
+   *
+   * ## 判据是「有订单的楼」，不是「楼群里的所有楼」
+   *
+   * 楼群里可能有楼今天没人下单（线上国贸三期组 B/D 座就没有在任团长）。
+   * 那样的楼永远不会有到达记录 —— 按「所有楼都要到」判，配送单**永远收不了口**。
+   *
+   * ## 部分到达时刻意不推进状态
+   *
+   * 配送单继续停在「配送中」，楼级明细显示「A 座已到 10:12、B 座在途」。
+   * 这正是当时的事实；提前置 `arrived` 会让后台与团长端都以为全送到了。
+   */
+  private async maybeCloseRecord(recordId: number, operatorId?: number | null): Promise<boolean> {
+    const rec = await this.deliveryRepo.findOne({ where: { id: recordId } });
+    if (!rec || rec.status === DeliveryStatus.ARRIVED) return false;
+
+    const mealDate = toBizDateStr(rec.mealDate);
+    const groupId = Number(rec.buildingGroupId);
+
+    const rows = await this.orderRepo
+      .createQueryBuilder('o')
+      .select('DISTINCT o.building_id', 'bid')
+      .where('o.meal_date = :date', { date: mealDate })
+      .andWhere('o.building_group_id = :gid', { gid: groupId })
+      .andWhere('o.status NOT IN (:...ex)', {
+        ex: [OrderStatus.PENDING_PAY, OrderStatus.CANCELLED],
+      })
+      .getRawMany<{ bid: string | number }>();
+
+    const needed = rows.map((r) => Number(r.bid)).filter((n) => Number.isFinite(n) && n > 0);
+    if (!needed.length) return false; // 没有要送的货 ⇒ 不该自动收口
+
+    const arrivals = await this.arrivalRepo.find({ where: { deliveryRecordId: recordId } });
+    const arrivedSet = new Set(arrivals.map((a) => Number(a.buildingId)));
+    if (needed.some((b) => !arrivedSet.has(b))) return false;
+
+    // 全部到齐：逐跳推到 `arrived`（各楼订单已是 delivered ⇒ T9 空转，安全）
+    for (let guard = 0; guard < DELIVERY_STATUS_ORDER.length; guard += 1) {
+      const cur = await this.deliveryRepo.findOne({ where: { id: recordId } });
+      if (!cur || cur.status === DeliveryStatus.ARRIVED) break;
+      const idx = DELIVERY_STATUS_ORDER.indexOf(cur.status as DeliveryStatus);
+      if (idx < 0 || idx >= DELIVERY_STATUS_ORDER.length - 1) break;
+
+      const next = DELIVERY_STATUS_ORDER[idx + 1] as DeliveryStatus;
+      if (next === DeliveryStatus.EN_ROUTE) {
+        await this.backfillCookedOnDelivery(
+          cur,
+          operatorId,
+          '全楼到齐，收口前补记备货',
+          'delivery_complete',
+        );
+      }
+      await this.advanceStatus(
+        recordId,
+        { to: next, version: cur.version, note: '全楼到齐，自动收口为已送达' },
+        operatorId,
+      );
+    }
+    return true;
+  }
+
+  /** 某楼当日应交付份数（口径同上：待支付 / 已取消不计） */
+  private async quantityOfBuildingOn(
+    mealDate: string,
+    buildingGroupId: number,
+    buildingId: number,
+  ): Promise<number> {
+    const row = await this.orderRepo
+      .createQueryBuilder('o')
+      .select('SUM(o.quantity)', 'qty')
+      .where('o.meal_date = :date', { date: mealDate })
+      .andWhere('o.building_group_id = :gid', { gid: buildingGroupId })
+      .andWhere('o.building_id = :bid', { bid: buildingId })
+      .andWhere('o.status NOT IN (:...ex)', {
+        ex: [OrderStatus.PENDING_PAY, OrderStatus.CANCELLED],
+      })
+      .getRawOne<{ qty: string | number | null }>();
+    return Number(row?.qty ?? 0);
+  }
+
+  private async nameOfGroup(groupId: number): Promise<string | null> {
+    const g = await this.groupRepo.findOne({ where: { id: groupId } });
+    return g?.name ?? null;
+  }
+
+  /**
+   * 某配送单的**楼级明细**（员工端与后台共用同一份口径）
+   *
+   * ⛔ 只列「今天真有订单的楼」：楼群里的空楼（无人下单 / 停用）不出现 ——
+   *    列出来会让员工看到一排「0 份」的按钮，不知道该不该点。
+   */
+  async listBuildingsOfRecord(recordId: number): Promise<DeliveryBuildingRow[]> {
+    const rec = await this.deliveryRepo.findOne({ where: { id: recordId } });
+    if (!rec) {
+      throw new BizException(ErrorCode.DELIVERY_NOT_FOUND, `配送单 #${recordId} 不存在`);
+    }
+    const mealDate = toBizDateStr(rec.mealDate);
+    const groupId = Number(rec.buildingGroupId);
+
+    const rows = await this.orderRepo
+      .createQueryBuilder('o')
+      .select('o.building_id', 'bid')
+      .addSelect('COUNT(*)', 'cnt')
+      .addSelect('SUM(o.quantity)', 'qty')
+      .where('o.meal_date = :date', { date: mealDate })
+      .andWhere('o.building_group_id = :gid', { gid: groupId })
+      .andWhere('o.status NOT IN (:...ex)', {
+        ex: [OrderStatus.PENDING_PAY, OrderStatus.CANCELLED],
+      })
+      .groupBy('o.building_id')
+      .getRawMany<{ bid: string | number; cnt: string | number; qty: string | number | null }>();
+    if (!rows.length) return [];
+
+    const ids = rows.map((r) => Number(r.bid)).filter((n) => Number.isFinite(n) && n > 0);
+    const [buildings, arrivals, delivering] = await Promise.all([
+      this.buildingRepo.find({ where: { id: In(ids) } }),
+      this.arrivalRepo.find({ where: { deliveryRecordId: recordId } }),
+      this.orderRepo
+        .createQueryBuilder('o')
+        .select('o.building_id', 'bid')
+        .addSelect('COUNT(*)', 'cnt')
+        .where('o.meal_date = :date', { date: mealDate })
+        .andWhere('o.building_group_id = :gid', { gid: groupId })
+        .andWhere('o.building_id IN (:...ids)', { ids })
+        .andWhere('o.status = :st', { st: OrderStatus.DELIVERING })
+        .groupBy('o.building_id')
+        .getRawMany<{ bid: string | number; cnt: string | number }>(),
+    ]);
+
+    const nameOf = new Map(buildings.map((b) => [Number(b.id), b.name]));
+    const arrivalOf = new Map(arrivals.map((a) => [Number(a.buildingId), a]));
+    const deliveringOf = new Map(delivering.map((d) => [Number(d.bid), Number(d.cnt)]));
+
+    return rows
+      .map((r) => {
+        const bid = Number(r.bid);
+        const a = arrivalOf.get(bid);
+        return {
+          buildingId: bid,
+          buildingName: nameOf.get(bid) ?? null,
+          orderCount: Number(r.cnt),
+          quantity: Number(r.qty ?? 0),
+          arrived: Boolean(a),
+          arrivedAt: a?.arrivedAt ? toBjIso(a.arrivedAt) : null,
+          /** 该楼还停在「配送中」的订单数（0 = 这栋的订单都已送达） */
+          pendingDelivered: deliveringOf.get(bid) ?? 0,
+        };
+      })
+      .sort((x, y) => x.buildingId - y.buildingId);
   }
 
   /**
@@ -1268,10 +1770,20 @@ export class DeliveryService {
    */
   private async notifyArrived(
     rec: DeliveryRecord,
-    groupName: string | null,
-    operatorId?: number | null,
+    opts: {
+      /** 楼群名（整群送达时文案用它） */
+      groupName: string | null;
+      /** 楼名（楼级送达）；整群送达省略 ⇒ 文案退回楼群名 */
+      buildingName?: string | null;
+      /** 本次份数：楼级送达用**该楼**份数，省略则用配送单总份数（整群） */
+      quantity?: number;
+      /** 到达时刻：楼级送达用该楼**首次**到达时刻，省略则用配送单 `actualAt` */
+      arrivedAt?: Date | null;
+      operatorId?: number | null;
+    },
   ): Promise<void> {
     if (!this.notify.enabled) return;
+    const operatorId = opts.operatorId;
     try {
       const targets = await this.arrivalAudience(operatorId);
       if (!targets.length) {
@@ -1282,10 +1794,14 @@ export class DeliveryService {
         return;
       }
 
-      const quantity = Number(rec.totalQuantity ?? 0);
-      const arriveTime = rec.actualAt ? bjMinuteText(rec.actualAt) : '刚刚';
+      // ⭐ 楼级送达时文案必须是「A 座 12 份」而不是「整群 23 份」——
+      //    运营照着一句笼统的份数转发，团长会以为整批都到了。
+      const shownAt = opts.arrivedAt ?? rec.actualAt ?? null;
+      const quantity = Number(opts.quantity ?? rec.totalQuantity ?? 0);
+      const arriveTime = shownAt ? bjMinuteText(shownAt) : '刚刚';
+      const title = opts.buildingName ?? opts.groupName ?? '本楼';
       const content = [
-        `**送达 · ${groupName ?? '本楼'}**`,
+        `**送达 · ${title}**`,
         `> ${quantity} 份 · ${arriveTime} 到达`,
         '',
         '团长群文案已备好：后台「配送」页 → 该楼群「复制团长群文案」→ 粘贴到客户群。',
@@ -1636,15 +2152,27 @@ export class DeliveryService {
     record: DeliveryRecord,
     logs: QueryDeepPartialEntity<OperationLog>[],
     operatorId: number | null | undefined,
+    /**
+     * 只推进这些楼的订单（楼级到达用）；省略 = 整群（`advanceStatus` 的 T9 跳仍走整群）
+     *
+     * ⛔ 判据是 `!== undefined`，**不是** `?.length`：传**空数组**必须推进 0 单。
+     *    若写成 `?.length`，空数组会退化成整群覆盖 —— 「该楼今天没单」就变成
+     *    「整群送达」，而这正是这条改动要消灭的错误事实。
+     */
+    buildingIds?: number[],
   ): Promise<OrderTransitionHit> {
-    const orders = await m.find(Order, {
-      where: {
-        mealDate: record.mealDate,
-        buildingGroupId: record.buildingGroupId,
-        status: OrderStatus.DELIVERING,
-      },
-      order: { id: 'ASC' },
-    });
+    const where: FindOptionsWhere<Order> = {
+      mealDate: record.mealDate,
+      buildingGroupId: record.buildingGroupId,
+      status: OrderStatus.DELIVERING,
+    };
+    if (buildingIds !== undefined) {
+      if (!buildingIds.length) {
+        return { advanced: 0, from: OrderStatus.DELIVERING, to: OrderStatus.DELIVERED };
+      }
+      where.buildingId = In(buildingIds);
+    }
+    const orders = await m.find(Order, { where, order: { id: 'ASC' } });
 
     let advanced = 0;
     for (const o of orders) {

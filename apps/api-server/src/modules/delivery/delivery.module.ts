@@ -1,9 +1,10 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
-import { BuildingGroup } from '../../database/entities/building.entity';
+import { Building, BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
 import {
+  DeliveryBuildingArrival,
   DeliveryIncident,
   DeliveryProof,
   DeliveryRecord,
@@ -32,8 +33,12 @@ import { DeliveryService } from './delivery.service';
       DeliveryRecord,
       DeliveryProof,
       DeliveryIncident,
+      /** 楼级送达事实（一张配送单可含多栋楼，逐栋到达） */
+      DeliveryBuildingArrival,
       Order,
       BuildingGroup,
+      /** 楼名：楼级明细与送达通知文案要用（只读） */
+      Building,
       MealAssignment,
       /** 送达群通知要读 `group_content`（文案真源），只读不写 */
       MessageTemplate,

@@ -1,5 +1,5 @@
 /**
- * 实体统一出口（40 张表）
+ * 实体统一出口（41 张表）
  *
  * 依据：《数据库 ER 设计 v2.1》+《表结构评审意见 v1.0》（P0-1 ~ P0-6、P1-4、P2-1、P2-5、P2-6）
  *   + 2026-09-15 增补：`ab_withdraw` 提现申请单（M2 · 数据层缺口补齐）
@@ -11,18 +11,20 @@
  *   + 2026-12-03 增补：`ab_leader_status_log` 团长在职/停职区间留痕（佣金按**确认收口时刻**卡的唯一判据来源 · append-only · 只增表）
  *   + 2026-12-07 增补：`ab_delivery_incident` 交付异常（第四批 · **刻意与 `ab_delivery_proof` 分开**：凭证=送到了的证据，
  *     异常=没送全的证据，混用会让「今天还缺几个楼群凭证」当场归零 · 只增表）
+ *   + 2026-12-09 增补：`ab_delivery_building_arrival` 楼级送达事实（配送单粒度是**楼群**，而一个楼群可含多栋楼；
+ *     到达必须下沉到楼，否则一次点击会把整群标成已送达 —— 另一栋的货可能还在车上 · 只增表，不改粒度）
  *
  * 用户与角色域（5）：User / TeamLeader / LeaderInvite / LeaderStatusLog（2026-12-03 新增） / Building
  * 楼群域（1）：BuildingGroup
  * 商家域（2）：Supplier / Item
  * 套餐域（3）：SetMeal / SetMealItem / MealAssignment
  * 供应商生产域（2）：SupplierItemDaily / SupplierItemCenterDaily（M3-8 新增）
- * 订单与支付域（7）：Order / PaymentLog / Refund / DeliveryRecord / DeliveryProof（Q3 新增） / DeliveryIncident（2026-12-07 新增） / ItemRating（P1-U2 新增）
+ * 订单与支付域（8）：Order / PaymentLog / Refund / DeliveryRecord / DeliveryProof（Q3 新增） / DeliveryIncident（2026-12-07 新增） / DeliveryBuildingArrival（2026-12-09 新增） / ItemRating（P1-U2 新增）
  * 财务域（6）：Commission / SupplierShare / Balance / BalanceLog / DistributionCenter / Withdraw
  * 券域（2）：CouponDef / UserCoupon（独立券系统 · 2026-10-23）
  * 系统域（12）：AdminUser / OperationLog / SysConfig / Message / MessageTemplate / OperationRequest（阶段3 新增） / OpBlocklist / PageTrack（U15 新增） / SalesPause（W1 新增） / AiInsight（2026-11-04 新增） / ExportTask / WecomBinding
  *
- * ⚠️ 合计以 `ALL_ENTITIES` 为准（当前 40 张）—— `schema:parity` 是权威对账器，
+ * ⚠️ 合计以 `ALL_ENTITIES` 为准（当前 41 张）—— `schema:parity` 是权威对账器，
  *    上面分类注释只是人读的索引，别拿它当计数真源。
  */
 export * from './user.entity';
@@ -50,6 +52,7 @@ import {
   DeliveryRecord,
   DeliveryProof,
   DeliveryIncident,
+  DeliveryBuildingArrival,
   ItemRating,
 } from './order.entity';
 import {
@@ -109,6 +112,7 @@ export const ALL_ENTITIES = [
   DeliveryRecord,
   DeliveryProof,
   DeliveryIncident,
+  DeliveryBuildingArrival,
   ItemRating,
   Commission,
   SupplierShare,

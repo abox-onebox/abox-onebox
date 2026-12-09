@@ -101,6 +101,9 @@ const makeSvc = (proofs = new FakeProofRepo(), deliveries = new FakeDeliveryRepo
     { enabled: false } as never,
     // 送达通知的收件人仓储：通道未启用时走不到查询
     null as never,
+    // 楼级到达仓储 + 楼名：本用例只测凭证，不走送达
+    null as never,
+    null as never,
   );
 
 const expectBiz = async (fn: () => Promise<unknown>, code: ErrorCode) => {

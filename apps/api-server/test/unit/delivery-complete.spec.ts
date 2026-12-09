@@ -176,6 +176,9 @@ function makeSvc(opts: FakeOpts = {}) {
     { enabled: false } as never,
     // 送达通知的收件人仓储：同上，通道未启用时根本走不到查询
     null as never,
+    // 楼级到达仓储 + 楼名：本用例走整群送达，楼级补写的异常已被 warn 吞掉
+    null as never,
+    null as never,
   );
 
   const complete = (version?: number) =>

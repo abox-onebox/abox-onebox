@@ -102,15 +102,54 @@
         </p>
         <p v-else-if="!isDone(r) && hasForward(r)" class="card__ok">✓ 已备货</p>
 
-        <button
-          v-if="!isDone(r)"
-          type="button"
-          class="card__btn"
-          :disabled="busyId === r.id"
-          @click="onComplete(r)"
-        >
-          {{ busyId === r.id ? '提交中…' : '货已到楼，完成' }}
-        </button>
+        <!-- ⭐ 楼级送达（2026-12-09）：一趟车可能送**多栋楼**，到一栋点一栋。
+             配送单粒度是「交付日 × 楼群」，整群一次点击会把还没送到的楼也标成
+             「已送达」—— 团长据此下楼会跑空，且事后从日志里看不出是哪栋。
+             ⛔ 只有「一栋楼有单」时才保留一键：少一次点击，且效果完全等价。
+             ⛔ 楼级明细**没加载出来时不放按钮**：宁可让他刷新，也不能默默退化成
+                整群送达（那正是这条改动要消灭的错误事实）。 -->
+        <template v-if="!isDone(r)">
+          <p v-if="buildingsState(r.id) === 'loading'" class="bl__hint">加载楼级明细…</p>
+          <p v-else-if="buildingsState(r.id) === 'error'" class="bl__hint bl__hint--err">
+            楼级明细没加载出来。刷新页面再送 —— 现在点可能送错楼。
+          </p>
+          <template v-else-if="buildingsOf[r.id] && buildingsOf[r.id]!.length > 1">
+            <p class="bl__hint">这单有 {{ buildingsOf[r.id]!.length }} 栋楼，送到哪栋点哪栋</p>
+            <button
+              v-for="b in buildingsOf[r.id] ?? []"
+              :key="b.buildingId"
+              type="button"
+              class="bl__row"
+              :class="{ 'bl__row--done': b.arrived }"
+              :disabled="b.arrived || busyBuildingKey === `${r.id}:${b.buildingId}`"
+              @click="onCompleteBuilding(r, b)"
+            >
+              <span class="bl__name">{{ b.buildingName || `楼 #${b.buildingId}` }}</span>
+              <span class="bl__meta">
+                {{ b.quantity }} 份
+                <template v-if="b.arrived && b.arrivedAt"> · 已到 {{ hhmm(b.arrivedAt) }}</template>
+              </span>
+              <span class="bl__act">
+                {{
+                  b.arrived
+                    ? '✓'
+                    : busyBuildingKey === `${r.id}:${b.buildingId}`
+                      ? '提交中…'
+                      : '到楼'
+                }}
+              </span>
+            </button>
+          </template>
+          <button
+            v-else
+            type="button"
+            class="card__btn"
+            :disabled="busyId === r.id"
+            @click="onComplete(r)"
+          >
+            {{ busyId === r.id ? '提交中…' : '货已到楼，完成' }}
+          </button>
+        </template>
         <!-- 已送达的卡置灰但**不移除**：点完一张，下一张不会顶到他刚才的位置上 -->
         <template v-else>
           <p class="card__done">已送达{{ r.actualAt ? ` · ${hhmm(r.actualAt)}` : '' }}</p>
@@ -241,7 +280,9 @@ import {
   completeStaffDelivery,
   confirmStaffPrepared,
   fetchStaffDeliveries,
+  fetchStaffDeliveryBuildings,
   fetchStaffDeliveryOrders,
+  type DeliveryBuildingRow,
   type DeliveryListResult,
   type DeliveryOrderListResult,
   type DeliveryRow,
@@ -284,6 +325,17 @@ const error = ref('');
 const busyId = ref<number | null>(null);
 /** 「已备货」登记中的那张单 —— 与 `busyId` 分开：两个按钮各自防重复点击 */
 const preparingId = ref<number | null>(null);
+/** 楼级送达进行中的 `配送单id:楼id` —— 多栋各自独立防连点 */
+const busyBuildingKey = ref<string | null>(null);
+/**
+ * 每张配送单的楼级明细
+ *
+ * 三个状态刻意可区分：
+ * · `undefined` —— 还没拉到（模板显示「加载中」）
+ * · `null` —— 拉失败（模板**不给按钮**，让他刷新：默默退化成整群送达正是要消灭的错误）
+ * · 数组 —— 正常（长度为 1 时仍走一键，等价且少一次点击）
+ */
+const buildingsOf = ref<Record<number, DeliveryBuildingRow[] | null | undefined>>({});
 
 /**
  * 展开中的配送单（**同时只展开一张**）
@@ -371,7 +423,7 @@ async function load(): Promise<void> {
   error.value = '';
   try {
     data.value = await fetchStaffDeliveries();
-    await loadIncidents();
+    await Promise.all([loadIncidents(), loadBuildings()]);
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败，请重试';
   } finally {
@@ -405,6 +457,51 @@ async function onComplete(r: DeliveryRow): Promise<void> {
     ElMessage.error(e instanceof Error ? e.message : '提交失败，请重试');
   } finally {
     busyId.value = null;
+  }
+}
+
+/**
+ * 楼级送达：**只标记这一栋**
+ *
+ * ## 与 `onComplete` 的分工
+ *
+ * `onComplete` 是「整群一次送达」，只在**一栋楼有单**时还用（等价且少一次点击）。
+ * 多栋时必须走这里 —— 否则会把还在车上的那栋也标成已送达，团长白跑一趟。
+ *
+ * 确认框文案必须写清「只标记这一栋」：否则员工以为点一下整批都送了，
+ * 剩下的楼就不再点，结果又是一次整群误标。
+ */
+async function onCompleteBuilding(r: DeliveryRow, b: DeliveryBuildingRow): Promise<void> {
+  if (b.arrived) return;
+  const label = b.buildingName || `楼 #${b.buildingId}`;
+
+  try {
+    await ElMessageBox.confirm(
+      `确认「${label}」的 ${b.quantity} 份已经到楼？\n只标记这一栋，其他楼不受影响。`,
+      '送达确认',
+      {
+        confirmButtonText: '确认到楼',
+        cancelButtonText: '再等等',
+        type: 'warning',
+        customClass: 'sd-confirm',
+      },
+    );
+  } catch {
+    return; // 取消
+  }
+
+  busyBuildingKey.value = `${r.id}:${b.buildingId}`;
+  try {
+    const res = await completeStaffDelivery(r.id, {
+      version: r.version,
+      buildingId: b.buildingId,
+    });
+    ElMessage.success(res.note || '已记为到达');
+    await load();
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '提交失败，请重试');
+  } finally {
+    busyBuildingKey.value = null;
   }
 }
 
@@ -497,6 +594,46 @@ async function loadIncidents(): Promise<void> {
     }),
   );
   incidentsOf.value = Object.fromEntries(pairs);
+}
+
+/**
+ * 拉每张**未完成**配送单的楼级明细
+ *
+ * 只拉未完成的：已送达的卡不再需要「送到哪栋」，请求少一半。
+ *
+ * ⛔ 拉失败记 `null` 而不是空数组 —— 模板据此**不给按钮**。空数组会被当成
+ * 「这栋楼没有单」，于是退回一键整群；而群送达正是这条改动要消灭的错误事实。
+ */
+async function loadBuildings(): Promise<void> {
+  const pending = rows.value.filter((r) => !isDone(r));
+  if (!pending.length) {
+    buildingsOf.value = {};
+    return;
+  }
+  const pairs = await Promise.all(
+    pending.map(async (r) => {
+      try {
+        return [r.id, await fetchStaffDeliveryBuildings(r.id)] as const;
+      } catch {
+        return [r.id, null] as const;
+      }
+    }),
+  );
+  buildingsOf.value = Object.fromEntries(pairs);
+}
+
+/**
+ * 楼级明细的三态（模板判据）
+ *
+ * · `loading` 还没拉到 —— 显示「加载中」，不出按钮
+ * · `error`   拉失败 —— 显示原因并让他刷新，**不出按钮**
+ * · `ready`   正常 —— 一栋走一键，多栋走逐栋
+ */
+function buildingsState(id: number): 'loading' | 'error' | 'ready' {
+  const v = buildingsOf.value[id];
+  if (v === undefined) return 'loading';
+  if (v === null) return 'error';
+  return 'ready';
 }
 
 /** 卡面上那句提示（无异常返回空串，模板据此隐藏） */
@@ -950,6 +1087,68 @@ onMounted(load);
   font-size: $fs-body;
   color: $c-ok-fg;
   text-align: center;
+}
+
+/* ---------------- 楼级送达（一趟车送多栋 · 2026-12-09） ---------------- */
+
+.bl__hint {
+  margin: $space-3 0 $space-2;
+  font-size: $fs-caption;
+  color: $c-text-weak;
+}
+
+/* 加载失败用警告色：这一屏**故意没有按钮**，必须让人看出该去刷新 */
+.bl__hint--err {
+  color: $c-warn-fg;
+}
+
+/* 每栋一行、整行可点：52px 保证戴手套也点得中 */
+.bl__row {
+  display: flex;
+  gap: $space-2;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  margin-top: $space-2;
+  padding: 0 $space-3;
+  font-size: $fs-body;
+  color: $c-text;
+  text-align: left;
+  background: $c-surface;
+  border: 1px solid $c-border;
+  border-radius: 8px;
+}
+
+/* 已到的楼：整行转绿，但不移除 —— 让员工看见「这栋送过了」 */
+.bl__row--done {
+  color: $c-ok-fg;
+  background: $c-ok-bg;
+  border-color: $c-ok-bd;
+}
+
+.bl__row:disabled {
+  opacity: 0.85;
+}
+
+.bl__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bl__meta {
+  flex: 0 0 auto;
+  font-size: $fs-caption;
+  opacity: 0.75;
+}
+
+.bl__act {
+  flex: 0 0 auto;
+  font-size: $fs-caption;
+  font-weight: 600;
 }
 
 /* ---------------- 上报异常弹层 ---------------- */

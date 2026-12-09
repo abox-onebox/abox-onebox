@@ -188,6 +188,9 @@ function makeSvc(opts: FakeOpts = {}) {
     { enabled: false } as never,
     // 送达通知的收件人仓储：通道未启用时走不到查询
     null as never,
+    // 楼级到达仓储 + 楼名：本用例只读订单明细，不走送达
+    null as never,
+    null as never,
   );
 
   return { svc, calls, record };

@@ -691,3 +691,85 @@ export class DeliveryIncident {
   @UpdateDateColumn({ name: 'updated_at', type: 'datetime', precision: 3 })
   updatedAt!: Date;
 }
+
+/**
+ * 楼级送达事实（`ab_delivery_building_arrival` · 第 41 张表 · 2026-12-09）
+ *
+ * ## 为什么需要这张表
+ *
+ * 配送单的粒度是「交付日 × **楼群**」（`ab_delivery_record` 只有 `building_group_id`），
+ * 而一个楼群可以有多栋楼（线上「国贸三期组」= A/B/C/D，C 停用）。
+ * 原来「货已到楼」是**整群一次**：第二栋楼开始收单后，一次点击会把两栋楼
+ * 一起标成送达 —— 另一栋的货可能还在车上。这不是少点一次按钮，是
+ * **写了一个错的物理事实**，且它直接决定团长会不会跑空。
+ *
+ * ⇒ 到达事实下沉到楼：一张配送单可对应多行，逐栋写入，逐栋推进该楼订单。
+ *
+ * ## 为什么不改配送单的粒度（加 `building_id`）
+ *
+ * 那等于把唯一键换成 `(meal_date, building_id)`，牵动派车（一趟车装多栋）、
+ * 司机与车牌（车是整群的）、凭证（一次送达一组照片），以及所有按
+ * `(meal_date, building_group_id)` 取单的地方。**不改粒度、只加事实**，
+ * 才能让旧链路原样成立。
+ *
+ * ## 为什么 `arrived_at` 重复点击不改
+ *
+ * 幂等重放（连点两次）走 UPDATE，但**只更新份数与说明，不动首次到达时刻**。
+ * 否则第二次点击会把「第一次到楼的时间」改晚，事后对账看不出真实时点。
+ *
+ * ## 冗余列是快照，不是缓存
+ *
+ * `meal_date` / `building_group_id` / `quantity` 与到达事实**同一事务写入**。
+ * 份数事后会被运营修正（D62），而「到达那一刻认为要送几份」是独立事实 ——
+ * 不存就会让事后对账永远对不上。
+ */
+@Entity('ab_delivery_building_arrival')
+@Index('uk_arrival_record_building', ['deliveryRecordId', 'buildingId'], { unique: true })
+@Index('idx_arrival_date_building', ['mealDate', 'buildingId'])
+export class DeliveryBuildingArrival {
+  @PkColumn()
+  id!: number;
+
+  /** 所属配送单（`ab_delivery_record.id`；外键仅文档约定，不进 DDL） */
+  @Column({ name: 'delivery_record_id', type: 'bigint', transformer: bigintTransformer })
+  deliveryRecordId!: number;
+
+  /** 到达的办公楼（`ab_building.id`） */
+  @Column({ name: 'building_id', type: 'bigint', transformer: bigintTransformer })
+  buildingId!: number;
+
+  /** 出餐日快照（与到达事实同一事务写入） */
+  @Column({ name: 'meal_date', type: 'date' })
+  mealDate!: string;
+
+  /** 楼群快照（与配送单一致） */
+  @Column({ name: 'building_group_id', type: 'bigint', transformer: bigintTransformer })
+  buildingGroupId!: number;
+
+  /** 到达当时该楼应交付份数（订单口径：不含待支付 / 已取消） */
+  @Column({ type: 'int', default: 0 })
+  quantity!: number;
+
+  /** 首次标记到达的时刻（重复点击**不改**，理由见类注释） */
+  @Column({ name: 'arrived_at', type: 'datetime', precision: 3 })
+  arrivedAt!: Date;
+
+  /** 操作人 `ab_admin_user.id`（现场员工 / 运营，追责锚点） */
+  @Column({
+    name: 'operator_id',
+    type: 'bigint',
+    transformer: bigintTransformer,
+    nullable: true,
+    comment: '操作人 admin_user_id；系统联动时为 NULL',
+  })
+  operatorId?: number | null;
+
+  @Column({ type: 'varchar', length: 256, nullable: true })
+  note?: string | null;
+
+  @CreateDateColumn({ name: 'created_at', type: 'datetime', precision: 3 })
+  createdAt!: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'datetime', precision: 3 })
+  updatedAt!: Date;
+}
