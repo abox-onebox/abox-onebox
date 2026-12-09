@@ -15,6 +15,7 @@ import { bjMinuteText, toBizDateStr, toBjIso } from '../../common/utils/time';
 import { BuildingGroup } from '../../database/entities/building.entity';
 import { AdminUser } from '../../database/entities/system.entity';
 import { WecomGroupService } from '../../providers/wecom-group/wecom-group.service';
+import { DeliveryNotifyService } from './delivery-notify.service';
 import { DeliveryIncident, DeliveryRecord } from '../../database/entities/order.entity';
 import {
   DeliveryIncidentCreateDto,
@@ -112,7 +113,8 @@ export class DeliveryIncidentService {
     /** 群里要显示真人名（`ab_admin_user.real_name`），显示 id 没人看得懂 */
     @InjectRepository(AdminUser)
     private readonly adminRepo: Repository<AdminUser>,
-    private readonly wecomGroup: WecomGroupService,
+    /** 异常通知：通道由 DeliveryNotifyService 一处决定；回执要能定向回上报人 */
+    private readonly notify: DeliveryNotifyService,
   ) {}
 
   /**
@@ -291,6 +293,18 @@ export class DeliveryIncidentService {
   }
 
   /**
+   * 上报人的企微 UserId（`ab_admin_user.wecom_userid`）
+   *
+   * 未绑定返回 `null` —— 回执会退回 `@all`。注意 `@all` ≠ 全公司，
+   * 只覆盖本应用可见范围（见 `DeliveryNotifyService` 注释）。
+   */
+  private async wecomOf(adminId: number | null | undefined): Promise<string | null> {
+    if (adminId == null) return null;
+    const u = await this.adminRepo.findOne({ where: { id: adminId } });
+    return u?.wecomUserId?.trim() || null;
+  }
+
+  /**
    * 上报 → 推群
    *
    * ## 为什么这条比「送达通知」更要紧
@@ -308,7 +322,7 @@ export class DeliveryIncidentService {
     groupName: string | null,
     operatorId: number,
   ): Promise<void> {
-    if (!this.wecomGroup.enabled) return;
+    if (!this.notify.enabled) return;
     try {
       const who = await this.nameOf(operatorId);
       const lines = [
@@ -323,7 +337,7 @@ export class DeliveryIncidentService {
       lines.push(`> 上报：${who} · ${bjMinuteText(row.createdAt)}`);
       lines.push(`> 处理入口：后台 → 交付 → 异常 #${row.id}`);
 
-      const r = await this.wecomGroup.sendMarkdown(lines.join('\n'));
+      const r = await this.notify.emit(lines.join('\n'));
       if (!r.ok && !r.skipped) {
         this.logger.warn(`异常上报通知未发出 incident=${row.id} err=${r.errMsg ?? '-'}`);
       }
@@ -345,7 +359,7 @@ export class DeliveryIncidentService {
     groupName: string | null,
     operatorId: number,
   ): Promise<void> {
-    if (!this.wecomGroup.enabled) return;
+    if (!this.notify.enabled) return;
     try {
       const who = await this.nameOf(operatorId);
       const isHandled = row.status === 'handled';
@@ -362,7 +376,10 @@ export class DeliveryIncidentService {
         lines.push(`> 操作：${who} 把它退回了「待处理」`);
       }
 
-      const r = await this.wecomGroup.sendMarkdown(lines.join('\n'));
+      // 回执定向给**上报人本人**：他报的问题，结论只对他有意义。
+      // 查不到企微身份（未绑定）才退回 `@all`，宁可多发一条也不让反馈石沉大海。
+      const reporter = await this.wecomOf(row.reportedBy);
+      const r = await this.notify.emit(lines.join('\n'), reporter);
       if (!r.ok && !r.skipped) {
         this.logger.warn(`异常处理回执未发出 incident=${row.id} err=${r.errMsg ?? '-'}`);
       }

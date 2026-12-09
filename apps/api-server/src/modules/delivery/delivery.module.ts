@@ -13,6 +13,7 @@ import { AdminUser, MessageTemplate } from '../../database/entities/system.entit
 import { DeliveryIncidentController } from './delivery-incident.controller';
 import { DeliveryIncidentService } from './delivery-incident.service';
 import { DeliveryController } from './delivery.controller';
+import { DeliveryNotifyService } from './delivery-notify.service';
 import { DeliveryService } from './delivery.service';
 
 /**
@@ -41,7 +42,7 @@ import { DeliveryService } from './delivery.service';
     ]),
   ],
   controllers: [DeliveryController, DeliveryIncidentController],
-  providers: [DeliveryService, DeliveryIncidentService],
+  providers: [DeliveryService, DeliveryIncidentService, DeliveryNotifyService],
   exports: [DeliveryService, DeliveryIncidentService],
 })
 export class DeliveryModule {}

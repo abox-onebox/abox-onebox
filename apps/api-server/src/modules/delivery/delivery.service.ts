@@ -24,10 +24,8 @@ import { BuildingGroup } from '../../database/entities/building.entity';
 import { MealAssignment } from '../../database/entities/meal.entity';
 import { DeliveryProof, DeliveryRecord, Order } from '../../database/entities/order.entity';
 import { MessageTemplate, OperationLog } from '../../database/entities/system.entity';
-import {
-  WecomGroupService,
-  renderGroupTemplate,
-} from '../../providers/wecom-group/wecom-group.service';
+import { renderGroupTemplate } from '../../providers/wecom-group/wecom-group.service';
+import { DeliveryNotifyService } from './delivery-notify.service';
 import {
   DeliveryCompleteDto,
   DeliveryListQueryDto,
@@ -494,7 +492,8 @@ export class DeliveryService {
     /** 送达群通知的文案真源（`ab_message_template.group_content`，不是代码常量） */
     @InjectRepository(MessageTemplate)
     private readonly templateRepo: Repository<MessageTemplate>,
-    private readonly wecomGroup: WecomGroupService,
+    /** 送达通知：通道由 DeliveryNotifyService 一处决定（应用消息优先，群机器人兜底） */
+    private readonly notify: DeliveryNotifyService,
   ) {}
 
   /**
@@ -1242,13 +1241,13 @@ export class DeliveryService {
    *
    * ## 三种「不发」，含义各不相同（都不算业务失败）
    *
-   * · 通道没配（`WECOM_GROUP_WEBHOOK` 为空）⇒ `skipped`，**不是错误**；
+   * · 两个通道都没配（`WECOM_STAFF_AGENT_ID/SECRET` 与 `WECOM_GROUP_WEBHOOK` 均空）⇒ `skipped`，**不是错误**；
    * · 该场景 `enabled=0` 或文案为空 ⇒ 运营明确关掉了，静默跳过；
    * · 发送失败 / 读模板抛错 ⇒ 只记 warn。⛔ **绝不因此回滚「已送达」**——
    *   拿次要事实（通知）否定主要事实（货确实到了）是最不能犯的错。
    */
   private async notifyArrived(rec: DeliveryRecord, groupName: string | null): Promise<void> {
-    if (!this.wecomGroup.enabled) return;
+    if (!this.notify.enabled) return;
     try {
       const tpl = await this.templateRepo.findOne({ where: { scene: 'leader_delivery' } });
       if (!tpl || Number(tpl.enabled) !== 1) return;
@@ -1262,7 +1261,7 @@ export class DeliveryService {
         arriveTime: rec.actualAt ? bjMinuteText(rec.actualAt) : '刚刚',
         quantity: Number(rec.totalQuantity ?? 0),
       });
-      const r = await this.wecomGroup.sendMarkdown(content);
+      const r = await this.notify.emit(content);
       if (!r.ok && !r.skipped) {
         this.logger.warn(`送达通知未发出 delivery=${rec.id} err=${r.errMsg ?? '-'}`);
       }

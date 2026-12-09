@@ -36,7 +36,7 @@ export class WecomTokenService {
     const url =
       `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpid)}` +
       `&corpsecret=${encodeURIComponent(corpsecret)}`;
-    const resp = await fetch(url);
+    const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
     const json = (await resp.json()) as {
       errcode?: number;
       errmsg?: string;
@@ -55,29 +55,69 @@ export class WecomTokenService {
     return token;
   }
 
-  /** 主动下发文本消息给指定 userid（回调处理完异步发送，避免 5s 超时重试） */
+  /**
+   * 主动下发文本消息给指定 userid（回调处理完异步发送，避免 5s 超时重试）
+   *
+   * `userId` 支持企微的两种写法：单个 UserId / `@all`（应用可见范围内全部成员）/
+   * 多个用竖线分隔（`a|b|c`）。
+   *
+   * ⚠️ **必须能指定应用**（2026-12-09）：同一个 corp 下有多个自建应用，
+   *    `agentid` 与 `corpsecret` 必须成对来自同一个应用，否则 `errcode 60020`。
+   *    默认值仍是知识助手应用（`WECOM_SECRET` / `WECOM_AGENT_ID`），
+   *    现场作业通知要显式传 `WECOM_STAFF_SECRET` / `WECOM_STAFF_AGENT_ID`。
+   */
   async sendText(
     userId: string,
     content: string,
+    opts?: { secretEnv?: string; agentIdEnv?: string },
+  ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
+    return this.sendMsg(userId, 'text', content, opts);
+  }
+
+  /**
+   * 发 markdown（应用消息）
+   *
+   * ⚠️ 与群机器人的 markdown **不完全相同**：应用消息支持标题 `##`、`**粗体**`、
+   *    `> 引用`、`<font color>`，但同样**不支持表格**。现场通知的文案（异常上报明细）
+   *    用的是 `**标题**` + `> 引用` 的组合，两边都能正常渲染。
+   */
+  async sendMarkdown(
+    userId: string,
+    content: string,
+    opts?: { secretEnv?: string; agentIdEnv?: string },
+  ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
+    return this.sendMsg(userId, 'markdown', content, opts);
+  }
+
+  /** 两种消息类型共用的发送实现（差别只在 msgtype 与正文字段名） */
+  private async sendMsg(
+    userId: string,
+    msgtype: 'text' | 'markdown',
+    content: string,
+    opts?: { secretEnv?: string; agentIdEnv?: string },
   ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
     try {
-      const token = await this.getAccessToken();
-      const agentid = Number(this.need('WECOM_AGENT_ID'));
+      const secretEnv = opts?.secretEnv ?? 'WECOM_SECRET';
+      const agentIdEnv = opts?.agentIdEnv ?? 'WECOM_AGENT_ID';
+      const token = await this.getAccessToken(secretEnv);
+      const agentid = Number(this.need(agentIdEnv));
       const url = `https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${encodeURIComponent(token)}`;
-      const body = { touser: userId, msgtype: 'text', agentid, text: { content } };
+      const body = { touser: userId, msgtype, agentid, [msgtype]: { content } };
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        // ⚠️ 必须带超时：通知是「顺带说一声」，不能因为企微慢就把调用方挂在这里
+        signal: AbortSignal.timeout(5000),
       });
       const json = (await resp.json()) as { errcode?: number; errmsg?: string };
       if (json.errcode) {
         this.logger.error(
-          `企业微信发消息失败 touser=${userId} errcode=${json.errcode} errmsg=${json.errmsg}`,
+          `企业微信发消息失败 touser=${userId} type=${msgtype} errcode=${json.errcode} errmsg=${json.errmsg}`,
         );
         return { ok: false, errcode: json.errcode, errmsg: json.errmsg };
       }
-      this.logger.log(`企业微信消息已下发 touser=${userId}`);
+      this.logger.log(`企业微信消息已下发 touser=${userId} type=${msgtype}`);
       return { ok: true };
     } catch (e) {
       this.logger.error(`企业微信发消息异常 touser=${userId}：${(e as Error).message}`);

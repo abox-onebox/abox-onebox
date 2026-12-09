@@ -23,6 +23,8 @@ import {
 import { RealWxNotifyProvider } from './wx-notify/real-wx-notify.provider';
 import { WxAccessTokenService } from './wx-access-token.service';
 import { WecomGroupService } from './wecom-group/wecom-group.service';
+import { WecomAppNotifyService } from './wecom-app-notify/wecom-app-notify.service';
+import { WecomTokenModule } from '../modules/wecom-kb/wecom-token.module';
 
 /**
  * 外部依赖模块（全局）
@@ -34,6 +36,7 @@ import { WecomGroupService } from './wecom-group/wecom-group.service';
  */
 @Global()
 @Module({
+  imports: [WecomTokenModule],
   providers: [
     /**
      * ⭐ access_token 的**唯一持有者**（`@Global` 模块内 ⇒ 全应用单例）
@@ -93,6 +96,14 @@ import { WecomGroupService } from './wecom-group/wecom-group.service';
       },
     },
     WecomGroupService,
+    /**
+     * 企微**自建应用**消息通道（2026-12-09）
+     *
+     * 与 `WecomGroupService` 并存而不是替代它：群通道给「一群人协同」，应用通道给
+     * 「该谁看就谁看」。二者由调用方择优，**同一条通知不许两条通道都发**（会重复打扰）。
+     * 依赖 `WecomTokenModule` 的 token（同一应用只能有一份缓存，见该模块注释）。
+     */
+    WecomAppNotifyService,
   ],
   exports: [
     /** 让 `admin/template` 等模块能注入同一个 token 实例（模板校验要用） */
@@ -103,6 +114,7 @@ import { WecomGroupService } from './wecom-group/wecom-group.service';
     FLEX_PAYOUT_PROVIDER,
     STORAGE_PROVIDER,
     WecomGroupService,
+    WecomAppNotifyService,
   ],
 })
 export class ProvidersModule {}
