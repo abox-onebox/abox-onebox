@@ -504,7 +504,13 @@ export class CommissionService {
       withdrawnFen: snap.withdrawnFen,
       inFlightCount: inFlight,
       minWithdrawFen: minFen,
-      canWithdraw: snap.balanceFen >= minFen,
+      /**
+       * ⚠️ 2026-12-09：此前写作 `snap.balanceFen >= minFen` —— 而线上 `min_withdraw = 0`，
+       *    于是「余额 0」也判为 `true`（`0 >= 0`），余额页的「提现」入口**恒可点**，
+       *    点进去看到的是一页 0 元余额。地板是 DTO 的 `@Min(0.01)`（1 分），
+       *    故判据取 `max(minFen, 1)`：两者任一成立才真的提得出来。
+       */
+      canWithdraw: snap.balanceFen >= Math.max(minFen, 1),
       level: leader.level,
       levelLabel: levelLabel(leader.level),
       rate: Number(leader.commissionRate),

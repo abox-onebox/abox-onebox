@@ -455,6 +455,14 @@ export class WithdrawAdminService {
           paidAt,
           payoutBatchNo: dto.payoutBatchNo?.trim() || row.payoutBatchNo || payoutBatchNoOf(),
           auditorId: row.auditorId ?? operatorId,
+          /**
+           * ⚠️ 2026-12-09：`dto.remark` 此前**被整段丢弃** —— 页面明写「建议填平台回执流水号，
+           *    便于日后查账」，DTO 也收了，但 service 一个字都没写。表现为：运营填了、
+           *    提示「已到账」、库里没有。事后拿回执号对账时无处可查。
+           *    表上没有独立的 `payout_remark` 列，故追加在 `audit_remark` 尾部
+           *    （保留审批备注，不覆盖 —— 覆盖会让「为什么批准」永久消失）。
+           */
+          auditRemark: mergeRemark(row.auditRemark, dto.remark, '到账备注'),
           failReason: null,
         },
       );
@@ -517,7 +525,8 @@ export class WithdrawAdminService {
           status: WithdrawStatus.FAILED,
           failReason: dto.failReason,
           auditorId: row.auditorId ?? operatorId,
-          auditRemark: dto.remark ?? row.auditRemark ?? null,
+          /** 同 `markPaid`：追加而不覆盖，审批备注不能因为补一条登记备注就消失 */
+          auditRemark: mergeRemark(row.auditRemark, dto.remark, '失败备注'),
           payoutBatchNo: dto.payoutBatchNo?.trim() || row.payoutBatchNo || payoutBatchNoOf(),
         },
       );
@@ -922,4 +931,26 @@ export class WithdrawAdminService {
       };
     });
   }
+}
+
+/**
+ * 把「本次登记的备注」追加到既有审批备注之后（**不覆盖**）
+ *
+ * 为什么必须有它：`audit_remark` 是「为什么批准 / 为什么驳回」的唯一落点，
+ * 而到账 / 失败登记还要往里塞回执信息。写成 `dto.remark ?? row.auditRemark`
+ * 会让「补一条回执号」把审批理由整段冲掉 —— 审计时只能看到回执，看不到理由。
+ *
+ * 列宽 `varchar(256)`：按字符截断。超长时优先保住**新备注**
+ * （它承载的是可执行的对账线索），旧备注被截尾。
+ */
+function mergeRemark(
+  prev: string | null | undefined,
+  note: string | null | undefined,
+  label: string,
+): string | null {
+  const base = (prev ?? '').trim();
+  const extra = (note ?? '').trim();
+  if (!extra) return base || null;
+  const merged = base ? `${base}｜${label}：${extra}` : `${label}：${extra}`;
+  return merged.slice(0, 256);
 }
