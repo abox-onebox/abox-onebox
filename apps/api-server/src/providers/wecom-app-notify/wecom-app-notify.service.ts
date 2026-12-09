@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { WecomTokenService } from '../../modules/wecom-kb/wecom-token.service';
+import type { WecomTextCard } from '../../modules/wecom-kb/wecom-token.service';
 
 /**
  * 企业微信**自建应用消息**——现场作业的「通知到人」通道
@@ -68,6 +69,44 @@ export class WecomAppNotifyService {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.logger.warn(`应用消息异常 touser=${target}：${msg}`);
+      return { ok: false, errMsg: msg };
+    }
+  }
+
+  /**
+   * 发一张**可点击的卡片**
+   *
+   * 与 `send()` 的区别只有一个：卡片带 `url`，点了就能进现场作业页。
+   * 这是「员工收到消息却不知道点哪」的正解（2026-12-09）。
+   *
+   * ⚠️ `url` 的域名必须在应用「可信域名」内。本项目用的就是员工免登域名
+   *    （`WECOM_STAFF_REDIRECT_URI` 的 origin），它已经被企微校验过 —— 若换成别的
+   *    域名（比如后台那个 `http://154.8.164.180:8080`），手机端会提示
+   *    「非企业可信域名」并且**不给跳转**，而服务端这边 errcode=0，看起来是发成功了。
+   */
+  async sendCard(
+    toUser: string | null | undefined,
+    card: WecomTextCard,
+  ): Promise<WecomAppSendResult> {
+    if (!this.enabled) return { ok: false, skipped: true };
+    const target = (toUser ?? '').trim() || '@all';
+
+    try {
+      const r = await this.tokens.sendCard(target, card, {
+        secretEnv: 'WECOM_STAFF_SECRET',
+        agentIdEnv: 'WECOM_STAFF_AGENT_ID',
+      });
+      if (!r.ok) {
+        this.logger.warn(
+          `应用卡片发送失败 touser=${target} errcode=${r.errcode ?? '?'} ${r.errmsg ?? ''}`,
+        );
+        return { ok: false, errMsg: `${r.errcode ?? '?'} ${r.errmsg ?? ''}`.trim() };
+      }
+      this.logger.log(`应用卡片已下发 touser=${target} url=${card.url}`);
+      return { ok: true };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.logger.warn(`应用卡片异常 touser=${target}：${msg}`);
       return { ok: false, errMsg: msg };
     }
   }

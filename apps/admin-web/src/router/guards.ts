@@ -94,6 +94,15 @@ export function setupGuards(router: Router): void {
     // ④ 菜单守卫
     const perm = usePermissionStore();
 
+    /**
+     * ⚠️ **入口分流页必须在菜单守卫之前放行**（2026-12-09）
+     *
+     * `/entry` 是企微消息卡片的落地页，它不属于任何角色的菜单 —— 让菜单守卫判它，
+     * 结果就是全员 403。它本身不展示任何数据，进去以后立刻按角色跳走，
+     * 所以放行它不会成为越权入口（真正的数据仍由服务端 `@Roles()` 拦）。
+     */
+    if (to.path === '/entry') return true;
+
     // 角色没配到任何菜单（或菜单被移除）→ 明确提示，不要白屏
     if (perm.visiblePaths.length === 0) {
       return { path: '/403', query: { reason: 'no-menu' } };

@@ -129,14 +129,15 @@ const ADMIN_EXEMPT = [
     key: '/leader/detail',
     kind: 'drilldown',
     via: 'views/leader/list.vue',
-    why: '团长详情（P0-3 · 2026-10-08 全面复查）—— 由「团长管理」列表每行的「详情」'
-      + '按钮进入（`leader/list.vue:583`，另两处入口为 `leader/apply.vue:265` 的流水钻取'
-      + '与 `leader/detail.vue:342` 的本页自跳转）。带 `?id=` 参数，是**看某一家的明细**'
-      + '而非独立作业页，故不单列顶级菜单 —— 与同类 `/leader/apply` 处理方式一致。'
-      + '⚠️ 该路由此前**从未被登记**：不在 `ADMIN_MENU_KEYS`、不在 `ADMIN_NAV`、也没有豁免，'
-      + '而服务端 `@Roles`（`leader-admin.controller.ts:36`）本就放行 operator ⇒'
-      + '除 `super_admin`（持有全量通配）外的角色点「详情」全被守卫拦到 `/403?from=`。'
-      + '补 KEY 之后必须补本条豁免，才能让「授权无入口」判据不误报。',
+    why:
+      '团长详情（P0-3 · 2026-10-08 全面复查）—— 由「团长管理」列表每行的「详情」' +
+      '按钮进入（`leader/list.vue:583`，另两处入口为 `leader/apply.vue:265` 的流水钻取' +
+      '与 `leader/detail.vue:342` 的本页自跳转）。带 `?id=` 参数，是**看某一家的明细**' +
+      '而非独立作业页，故不单列顶级菜单 —— 与同类 `/leader/apply` 处理方式一致。' +
+      '⚠️ 该路由此前**从未被登记**：不在 `ADMIN_MENU_KEYS`、不在 `ADMIN_NAV`、也没有豁免，' +
+      '而服务端 `@Roles`（`leader-admin.controller.ts:36`）本就放行 operator ⇒' +
+      '除 `super_admin`（持有全量通配）外的角色点「详情」全被守卫拦到 `/403?from=`。' +
+      '补 KEY 之后必须补本条豁免，才能让「授权无入口」判据不误报。',
   },
   {
     key: '/supplier/form',
@@ -170,36 +171,41 @@ const ADMIN_EXEMPT = [
     key: '/system/operation-request/detail',
     kind: 'drilldown',
     via: 'views/system/operation-request/list.vue',
-    why: '高危审批详情（阶段 3 · 2026-10-18）—— 由「高危审批」列表每行「详情」进入'
-      + '（`views/system/operation-request/list.vue` 的 goDetail，查询串带 id），'
-      + '是看某一条申请单的明细而非独立作业页，故不单列顶级菜单 —— 与同类 `/leader/detail`'
-      + '、`/order/detail` 处理方式一致（查询串 pattern）。授权侧已补进 ADMIN_MENU_KEYS'
-      + '（`admin-role.ts`）；2026-10-20 补本条豁免：原 `:id` 路径参数路由三处登记全无，'
-      + '除 super_admin 外点详情都会被守卫拦到 /403。',
+    why:
+      '高危审批详情（阶段 3 · 2026-10-18）—— 由「高危审批」列表每行「详情」进入' +
+      '（`views/system/operation-request/list.vue` 的 goDetail，查询串带 id），' +
+      '是看某一条申请单的明细而非独立作业页，故不单列顶级菜单 —— 与同类 `/leader/detail`' +
+      '、`/order/detail` 处理方式一致（查询串 pattern）。授权侧已补进 ADMIN_MENU_KEYS' +
+      '（`admin-role.ts`）；2026-10-20 补本条豁免：原 `:id` 路径参数路由三处登记全无，' +
+      '除 super_admin 外点详情都会被守卫拦到 /403。',
   },
 
   // ============================================================ kind: 'non-page'
-  // 以下 6 条**不是页面**，只是路由基础设施 —— 它们不进菜单、不进授权，
+  // 以下**不是页面**，只是路由基础设施 —— 它们不进菜单、不进授权，
   // 但 `routes.ts` 里确实有这些 path 字面量，故按判据 ⑦ 的口径必须被解释。
-  // ⚠️ 不解释它们，门禁首跑就会红 4 条噪声；而噪声比漏报更快把人训练成忽略告警
+  // ⚠️ 不写死条数（曾写「以下 6 条」，后来加到 7、8 条就烂了）：数字会漂，判据不会。
+  // ⚠️ 不解释它们，门禁首跑就会红一片噪声；而噪声比漏报更快把人训练成忽略告警
   //    （本项目在 `doc:tables` 的注释里已立过这条）。
   {
     key: '/login',
     kind: 'non-page',
-    why: '登录页（`routes.ts:5`，`layouts/login-layout.vue`）—— 未登录时的唯一落点，'
-      + '在 `router/guards.ts:11` 的 `WHITE_LIST` 里，本就不属任何角色菜单',
+    why:
+      '登录页（`routes.ts:5`，`layouts/login-layout.vue`）—— 未登录时的唯一落点，' +
+      '在 `router/guards.ts:11` 的 `WHITE_LIST` 里，本就不属任何角色菜单',
   },
   {
     key: '/403',
     kind: 'non-page',
-    why: '无权限兜底页（`routes.ts:22`，`views/error/403.vue`）—— 守卫拦下无权路径 / '
-      + '菜单为空时的落点，同样在 `router/guards.ts:11` 的 `WHITE_LIST` 里',
+    why:
+      '无权限兜底页（`routes.ts:22`，`views/error/403.vue`）—— 守卫拦下无权路径 / ' +
+      '菜单为空时的落点，同样在 `router/guards.ts:11` 的 `WHITE_LIST` 里',
   },
   {
     key: '/',
     kind: 'non-page',
-    why: '父级 Layout 路由（`routes.ts:10`，`layouts/default-layout.vue`）—— 只提供外壳'
-      + '与 `redirect: /dashboard`，本身没有可渲染的业务页面',
+    why:
+      '父级 Layout 路由（`routes.ts:10`，`layouts/default-layout.vue`）—— 只提供外壳' +
+      '与 `redirect: /dashboard`，本身没有可渲染的业务页面',
   },
   {
     key: '/:pathMatch(.*)*',
@@ -209,26 +215,39 @@ const ADMIN_EXEMPT = [
   {
     key: '/staff',
     kind: 'non-page',
-    why: '父级 Layout 路由（`layouts/staff-layout.vue`）—— 现场员工端外壳，'
-      + '只提供 48px 顶栏与 `redirect: /staff/delivery`，本身没有可渲染的业务页面。'
-      + '与上一条 `/` 完全同构：**员工端的菜单 key 是它的子路径** `/staff/delivery`'
-      + '（登记在 `STAFF_MENU_KEYS` 与 `STAFF_NAV`），父路径不进任何清单是正确的。',
+    why:
+      '父级 Layout 路由（`layouts/staff-layout.vue`）—— 现场员工端外壳，' +
+      '只提供 48px 顶栏与 `redirect: /staff/delivery`，本身没有可渲染的业务页面。' +
+      '与上一条 `/` 完全同构：**员工端的菜单 key 是它的子路径** `/staff/delivery`' +
+      '（登记在 `STAFF_MENU_KEYS` 与 `STAFF_NAV`），父路径不进任何清单是正确的。',
   },
   {
     key: '/wecom-callback',
     kind: 'non-page',
-    why: '企业微信授权回调页（`views/auth/wecom-callback.vue` · 2026-12-08 员工端免登）—— '
-      + '它是「取得令牌」的那一步本身：没令牌才需要它，有令牌就不该来。'
-      + '故它既不该进任何角色菜单，也不该进授权清单，而必须进 `router/guards.ts` 的 '
-      + '`WHITE_LIST`（否则守卫会在门口把人拦回登录页，员工永远换不到令牌）。'
-      + '⚠️ 顺带一条：它的 path 必须与部署配置 `WECOM_STAFF_REDIRECT_URI` 逐字一致。',
+    why:
+      '企业微信授权回调页（`views/auth/wecom-callback.vue` · 2026-12-08 员工端免登）—— ' +
+      '它是「取得令牌」的那一步本身：没令牌才需要它，有令牌就不该来。' +
+      '故它既不该进任何角色菜单，也不该进授权清单，而必须进 `router/guards.ts` 的 ' +
+      '`WHITE_LIST`（否则守卫会在门口把人拦回登录页，员工永远换不到令牌）。' +
+      '⚠️ 顺带一条：它的 path 必须与部署配置 `WECOM_STAFF_REDIRECT_URI` 逐字一致。',
   },
   {
     key: '/wecom-bind',
     kind: 'non-page',
-    why: '企微首次绑定页（`views/auth/wecom-bind.vue`）—— 与上一条同一条链路的后半段，'
-      + '同样在 `WHITE_LIST` 里。未授权的人打开它也拿不到东西：服务端只认 '
-      + '`/auth/wecom/login` 签发的 `bindTicket`（签名 + 10 分钟），页面上没有任何可绕过的判据。',
+    why:
+      '企微首次绑定页（`views/auth/wecom-bind.vue`）—— 与上一条同一条链路的后半段，' +
+      '同样在 `WHITE_LIST` 里。未授权的人打开它也拿不到东西：服务端只认 ' +
+      '`/auth/wecom/login` 签发的 `bindTicket`（签名 + 10 分钟），页面上没有任何可绕过的判据。',
+  },
+  {
+    key: '/entry',
+    kind: 'non-page',
+    why:
+      '现场作业入口分流页（`views/entry.vue` · 2026-12-09）—— 企微应用消息的卡片只能带' +
+      '**一个** `url`，而收件人可能是现场员工（`/staff/*`）也可能是运营（后台 `/order/*`）。' +
+      '本页不含任何业务内容，进去立刻 `replace` 到该角色的页面，故它不属于任何角色菜单。' +
+      '⚠️ 它必须在 `router/guards.ts` 的菜单守卫**之前**放行（否则全员 403），' +
+      '真正的数据仍由服务端 `@Roles()` 拦，放行本页不构成越权入口。',
   },
 ];
 
@@ -281,7 +300,10 @@ function readStringKeys(src, exportName) {
   const start = src.indexOf(`export const ${exportName}`);
   if (start < 0) throw new Error(`未找到导出：${exportName}`);
   const end = src.indexOf('] as const', start);
-  if (end < 0) throw new Error(`${exportName} 未找到数组结尾 "] as const"（解析口径已失效，请修门禁而不是改数据）`);
+  if (end < 0)
+    throw new Error(
+      `${exportName} 未找到数组结尾 "] as const"（解析口径已失效，请修门禁而不是改数据）`,
+    );
   const seg = src.slice(start, end);
   return [...seg.matchAll(/'([^']*)'/g)].map((m) => m[1]).filter((s) => s.startsWith('/'));
 }
@@ -351,7 +373,10 @@ function readRoutePaths(src) {
 /** 取 `ABOX_ICON_NAMES = [ 'a', 'b', ... ]` 里的语义名 */
 function readIconNames(src) {
   const m = src.match(/ABOX_ICON_NAMES\s*=\s*\[([\s\S]*?)\]/);
-  if (!m) throw new Error('未能在 shared-utils/icons.ts 里解析 ABOX_ICON_NAMES（解析口径失效，请修门禁）');
+  if (!m)
+    throw new Error(
+      '未能在 shared-utils/icons.ts 里解析 ABOX_ICON_NAMES（解析口径失效，请修门禁）',
+    );
   return [...m[1].matchAll(/'([a-z0-9-]+)'/g)].map((x) => x[1]);
 }
 
@@ -381,13 +406,17 @@ function check(input) {
   for (const key of roleAdmin) {
     if (navAdmin.includes(key)) continue;
     if (exemptAdmin.some((e) => e.key === key)) continue;
-    problems.push(`[授权无入口] ${key} —— 服务端 ADMIN_MENU_KEYS 已授权，但 ADMIN_NAV 无此项且未豁免 ⇒ 侧边栏永远不出现，只能手输 URL`);
+    problems.push(
+      `[授权无入口] ${key} —— 服务端 ADMIN_MENU_KEYS 已授权，但 ADMIN_NAV 无此项且未豁免 ⇒ 侧边栏永远不出现，只能手输 URL`,
+    );
   }
 
   // ② 入口 → 必须有授权（否则是死条目）
   for (const p of navAdmin) {
     if (roleAdmin.includes(p)) continue;
-    problems.push(`[入口未授权] ${p} —— ADMIN_NAV 有此项，但 ADMIN_MENU_KEYS 无 ⇒ 对任何角色都不显示（死条目）`);
+    problems.push(
+      `[入口未授权] ${p} —— ADMIN_NAV 有此项，但 ADMIN_MENU_KEYS 无 ⇒ 对任何角色都不显示（死条目）`,
+    );
   }
 
   // ③ 豁免不得过期（自收紧：一旦补进导航就必须删豁免）
@@ -412,7 +441,9 @@ function check(input) {
       }
       // 自收紧：路由表里真有这条 path，豁免才成立；路由删了而豁免还在 = 腐烂
       if (!routes.includes(e.key)) {
-        problems.push(`[豁免腐烂] ${e.key} 标为 non-page（非页面路由），但 router/routes.ts 里已无此路径 ⇒ 豁免悬空，请删除`);
+        problems.push(
+          `[豁免腐烂] ${e.key} 标为 non-page（非页面路由），但 router/routes.ts 里已无此路径 ⇒ 豁免悬空，请删除`,
+        );
       }
       continue;
     }
@@ -427,27 +458,37 @@ function check(input) {
         continue;
       }
       if (!readFileSync(f, 'utf8').includes(e.key)) {
-        problems.push(`[豁免腐烂] ${e.via} 已不再引用 ${e.key} ⇒ 该页已无任何入口，应补进 ADMIN_NAV 或删除该页`);
+        problems.push(
+          `[豁免腐烂] ${e.via} 已不再引用 ${e.key} ⇒ 该页已无任何入口，应补进 ADMIN_NAV 或删除该页`,
+        );
       }
     } else if (e.kind === 'legacy-duplicate') {
       if (!roleSupplier.includes(e.key)) {
-        problems.push(`[豁免无据] ${e.key} 标为 legacy-duplicate（"另一角色的页面"），但它并不在 SUPPLIER_MENU_KEYS 里 ⇒ 理由不成立`);
+        problems.push(
+          `[豁免无据] ${e.key} 标为 legacy-duplicate（"另一角色的页面"），但它并不在 SUPPLIER_MENU_KEYS 里 ⇒ 理由不成立`,
+        );
       }
     } else {
-      problems.push(`[豁免类型未知] ${e.key} 的 kind=${e.kind}（只接受 drilldown / legacy-duplicate / non-page）`);
+      problems.push(
+        `[豁免类型未知] ${e.key} 的 kind=${e.kind}（只接受 drilldown / legacy-duplicate / non-page）`,
+      );
     }
   }
 
   // ⑤ 供应商侧同样双向对账
   for (const p of navSupplier) {
     if (!roleSupplier.includes(p)) {
-      problems.push(`[供应商·入口未授权] ${p} —— SUPPLIER_NAV 有此项，但 SUPPLIER_MENU_KEYS 无 ⇒ 对供应商不显示（死条目）`);
+      problems.push(
+        `[供应商·入口未授权] ${p} —— SUPPLIER_NAV 有此项，但 SUPPLIER_MENU_KEYS 无 ⇒ 对供应商不显示（死条目）`,
+      );
     }
   }
   for (const key of roleSupplier) {
     if (navSupplier.includes(key)) continue;
     if (exemptSupplier.some((e) => e.key === key)) continue;
-    problems.push(`[供应商·授权无入口] ${key} —— SUPPLIER_MENU_KEYS 已授权，但 SUPPLIER_NAV 无此项且未豁免`);
+    problems.push(
+      `[供应商·授权无入口] ${key} —— SUPPLIER_MENU_KEYS 已授权，但 SUPPLIER_NAV 无此项且未豁免`,
+    );
   }
 
   // ⑤' 员工端同样双向对账（2026-12-07 · `STAFF_MENU_KEYS` ↔ `STAFF_NAV`）
@@ -457,12 +498,16 @@ function check(input) {
   //    报一条假红，而假红会把人训练成忽略门禁（本项目已立过这条纪律）。
   for (const p of navStaff) {
     if (!roleStaff.includes(p)) {
-      problems.push(`[员工端·入口未授权] ${p} —— STAFF_NAV 有此项，但 STAFF_MENU_KEYS 无 ⇒ 员工看不到（死条目）`);
+      problems.push(
+        `[员工端·入口未授权] ${p} —— STAFF_NAV 有此项，但 STAFF_MENU_KEYS 无 ⇒ 员工看不到（死条目）`,
+      );
     }
   }
   for (const key of roleStaff) {
     if (navStaff.includes(key)) continue;
-    problems.push(`[员工端·授权无入口] ${key} —— STAFF_MENU_KEYS 已授权，但 STAFF_NAV 无此项且未豁免 ⇒ 员工登录后侧栏空、被守卫送到 /403?reason=no-menu`);
+    problems.push(
+      `[员工端·授权无入口] ${key} —— STAFF_MENU_KEYS 已授权，但 STAFF_NAV 无此项且未豁免 ⇒ 员工登录后侧栏空、被守卫送到 /403?reason=no-menu`,
+    );
   }
 
   // ⑥ 图标同源校验（S7-1）—— 每条必带 `icon`，且必须落在图标集真源里
@@ -517,9 +562,9 @@ function check(input) {
   for (const p of routes) {
     if (allowed.has(p)) continue;
     problems.push(
-      `[路由未登记] ${p} —— router/routes.ts 有此路由，但它既不在菜单授权清单、`
-        + '也不在导航清单、更没有豁免 ⇒ 页面存在，却只有 super_admin（持有全量通配 `*`）'
-        + '进得去，其余角色点进去会被守卫拦到 /403（三处登记缺了"授权"这一处）',
+      `[路由未登记] ${p} —— router/routes.ts 有此路由，但它既不在菜单授权清单、` +
+        '也不在导航清单、更没有豁免 ⇒ 页面存在，却只有 super_admin（持有全量通配 `*`）' +
+        '进得去，其余角色点进去会被守卫拦到 /403（三处登记缺了"授权"这一处）',
     );
   }
 
@@ -577,7 +622,10 @@ function selfCases(base) {
       name: '过期豁免（已进导航仍留豁免）',
       input: {
         ...base,
-        exemptAdmin: [...base.exemptAdmin, { key: base.navAdmin[0], kind: 'drilldown', via: 'views/supplier/list.vue' }],
+        exemptAdmin: [
+          ...base.exemptAdmin,
+          { key: base.navAdmin[0], kind: 'drilldown', via: 'views/supplier/list.vue' },
+        ],
       },
       expect: '[豁免过期]',
     },
@@ -585,7 +633,10 @@ function selfCases(base) {
       name: '腐烂豁免（via 页面不再引用）',
       input: {
         ...base,
-        exemptAdmin: [...base.exemptAdmin, { key: '/supplier/ghost-drilldown', kind: 'drilldown', via: 'views/supplier/list.vue' }],
+        exemptAdmin: [
+          ...base.exemptAdmin,
+          { key: '/supplier/ghost-drilldown', kind: 'drilldown', via: 'views/supplier/list.vue' },
+        ],
       },
       expect: '[豁免无据]',
     },
@@ -604,7 +655,10 @@ function selfCases(base) {
     },
     {
       name: '图标悬空（名字不在 ABOX_ICON_NAMES 内）',
-      input: { ...base, navItems: [...base.navItems, { path: '/ghost/bad-icon', icon: 'not-in-the-set' }] },
+      input: {
+        ...base,
+        navItems: [...base.navItems, { path: '/ghost/bad-icon', icon: 'not-in-the-set' }],
+      },
       expect: '[图标悬空] /ghost/bad-icon',
     },
     {
@@ -658,13 +712,17 @@ function selfTest(base) {
     // 两种都算报出；这里只要求"目标缺口被点名"。
     const got = check(c.input);
     if (!got.some((p) => p.includes(c.expect))) {
-      failures.push(`  自证失败：注入「${c.name}」后未报出 ${c.expect}（实际问题数 ${got.length}）`);
+      failures.push(
+        `  自证失败：注入「${c.name}」后未报出 ${c.expect}（实际问题数 ${got.length}）`,
+      );
     }
   }
   // 干净输入必须**零问题**，否则门禁在"假红"上就失去了信号
   const clean = check(base);
   if (clean.length > 0) {
-    failures.push(`  自证失败：干净输入下门禁仍报 ${clean.length} 处问题（真实问题会淹没在噪声里）：`);
+    failures.push(
+      `  自证失败：干净输入下门禁仍报 ${clean.length} 处问题（真实问题会淹没在噪声里）：`,
+    );
     clean.forEach((p) => failures.push(`    · ${p}`));
   }
   return { failures, count: cases.length };
@@ -741,11 +799,11 @@ if (problems.length > 0) {
   console.error(`✘ nav:consistency 发现 ${problems.length} 处「授权 ↔ 入口 ↔ 路由」不一致：`);
   problems.forEach((p) => console.error(`  · ${p}`));
   console.error(
-    '\n修法：\n'
-      + '  · [授权无入口] → 优先补进 ADMIN_NAV；确属刻意下钻才加豁免，并给出 via 文件\n'
-      + '  · [入口未授权] → 把该 path 补进 ADMIN_MENU_KEYS\n'
-      + '  · [路由未登记] → 三处登记缺了"授权"：补进 ADMIN_MENU_KEYS（或 SUPPLIER_MENU_KEYS）；'
-      + '若确属下钻页，补 KEY **之后还要补一条 drilldown 豁免**，否则会被"授权无入口"判据拦下',
+    '\n修法：\n' +
+      '  · [授权无入口] → 优先补进 ADMIN_NAV；确属刻意下钻才加豁免，并给出 via 文件\n' +
+      '  · [入口未授权] → 把该 path 补进 ADMIN_MENU_KEYS\n' +
+      '  · [路由未登记] → 三处登记缺了"授权"：补进 ADMIN_MENU_KEYS（或 SUPPLIER_MENU_KEYS）；' +
+      '若确属下钻页，补 KEY **之后还要补一条 drilldown 豁免**，否则会被"授权无入口"判据拦下',
   );
   process.exit(1);
 }

@@ -71,7 +71,7 @@ export class WecomTokenService {
     content: string,
     opts?: { secretEnv?: string; agentIdEnv?: string },
   ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
-    return this.sendMsg(userId, 'text', content, opts);
+    return this.sendMsg(userId, 'text', { content }, opts);
   }
 
   /**
@@ -86,14 +86,50 @@ export class WecomTokenService {
     content: string,
     opts?: { secretEnv?: string; agentIdEnv?: string },
   ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
-    return this.sendMsg(userId, 'markdown', content, opts);
+    return this.sendMsg(userId, 'markdown', { content }, opts);
   }
 
-  /** 两种消息类型共用的发送实现（差别只在 msgtype 与正文字段名） */
+  /**
+   * 发**图文卡片**（`textcard`）—— 现场作业通知的可点击入口（2026-12-09）
+   *
+   * ## 为什么需要它
+   *
+   * markdown / text 消息是**纯信息**：员工收到「货已到楼」以后，还得自己回工作台找应用。
+   * 而工作台的入口在企微侧（应用主页），一旦没配好，员工就只剩「一条看得见、点不动的消息」。
+   * `textcard` 把「点哪」直接放进消息里：整张卡可点，右下角还有一枚按钮文字。
+   *
+   * ## 字段上限（超了企微会截断或直接 40058，故发送前按**字节**裁剪）
+   *
+   * | 字段 | 上限 | 备注 |
+   * |---|---|---|
+   * | `title` | 128 字节 | 约 42 个汉字 |
+   * | `description` | 512 字节 | 约 170 个汉字；支持 `\n` 换行，**不支持 markdown** |
+   * | `url` | 2048 字节 | 必须落在应用的「可信域名」内，否则手机端提示「非企业可信域名」 |
+   * | `btntxt` | 4 个汉字 | 不传即「详情」 |
+   */
+  async sendCard(
+    userId: string,
+    card: WecomTextCard,
+    opts?: { secretEnv?: string; agentIdEnv?: string },
+  ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
+    return this.sendMsg(
+      userId,
+      'textcard',
+      {
+        title: clipUtf8(card.title, 128),
+        description: clipUtf8(card.description, 512),
+        url: card.url,
+        btntxt: clipUtf8(card.btntxt ?? '去处理', 12),
+      },
+      opts,
+    );
+  }
+
+  /** 各类消息共用的发送实现（差别只在 msgtype 与正文 payload） */
   private async sendMsg(
     userId: string,
-    msgtype: 'text' | 'markdown',
-    content: string,
+    msgtype: 'text' | 'markdown' | 'textcard',
+    payload: Record<string, unknown>,
     opts?: { secretEnv?: string; agentIdEnv?: string },
   ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
     try {
@@ -102,7 +138,7 @@ export class WecomTokenService {
       const token = await this.getAccessToken(secretEnv);
       const agentid = Number(this.need(agentIdEnv));
       const url = `https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${encodeURIComponent(token)}`;
-      const body = { touser: userId, msgtype, agentid, [msgtype]: { content } };
+      const body = { touser: userId, msgtype, agentid, [msgtype]: payload };
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -124,4 +160,31 @@ export class WecomTokenService {
       return { ok: false, errmsg: (e as Error).message };
     }
   }
+}
+
+/** `textcard` 入参（字段上限见 `sendCard`） */
+export interface WecomTextCard {
+  title: string;
+  description: string;
+  /** 点击卡片打开的地址；移动端要求域名在该应用的「可信域名」内 */
+  url: string;
+  /** 右下角按钮文字，最多 4 个汉字，不传即「详情」 */
+  btntxt?: string;
+}
+
+/**
+ * 按 **UTF-8 字节**上限裁剪，且**不切碎汉字**
+ *
+ * ⚠️ 不能写成 `s.slice(0, max)`：`max` 是字节数、`slice` 按字符数切，
+ *    中文一字符 3 字节 ⇒ 128 字节能装 42 个汉字，按字符切片等于允许 128 个汉字
+ *    （384 字节），企微那边会截断或报错。
+ * ⚠️ 也不能 `Buffer.subarray(0, max).toString()`：切在汉字中间会解出一枚 `�`
+ *    （U+FFFD），那是**可见的乱码**。`TextDecoder` 的 `stream: true` 会丢弃不完整尾序列。
+ */
+export function clipUtf8(s: string, maxBytes: number): string {
+  const buf = Buffer.from(s, 'utf8');
+  if (buf.length <= maxBytes) return s;
+  return new TextDecoder('utf-8', { fatal: false }).decode(buf.subarray(0, maxBytes), {
+    stream: true,
+  });
 }

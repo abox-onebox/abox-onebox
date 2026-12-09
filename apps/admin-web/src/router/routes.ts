@@ -24,6 +24,18 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/auth/wecom-bind.vue'),
   },
   /**
+   * 现场作业入口分流页（2026-12-09）
+   *
+   * 企微应用消息的卡片只能带**一个** `url`，而收件人可能是现场员工、也可能是运营。
+   * 这里是一个固定的中性地址：先由守卫完成登录（企微内静默授权），再按角色转一次。
+   * 发送侧从此不必知道收件人是谁。
+   */
+  {
+    path: '/entry',
+    name: 'Entry',
+    component: () => import('@/views/entry.vue'),
+  },
+  /**
    * 现场员工端（`/staff/*` · 2026-12-07）
    *
    * ## 为什么是**平级**的父路由，不是 `/` 下面的一级子路由

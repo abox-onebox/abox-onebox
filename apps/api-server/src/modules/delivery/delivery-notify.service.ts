@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { WecomAppNotifyService } from '../../providers/wecom-app-notify/wecom-app-notify.service';
 import { WecomGroupService } from '../../providers/wecom-group/wecom-group.service';
+import type { WecomTextCard } from '../wecom-kb/wecom-token.service';
 
 /**
  * 现场作业通知的**通道选择层**
@@ -54,15 +55,77 @@ export class DeliveryNotifyService {
   /**
    * 发一条通知
    *
-   * @param content 已渲染好的正文（纯文本；群通道会按 markdown 发，纯文本同样正常显示）
+   * @param content 已渲染好的正文（markdown 口径；群通道按 markdown 发、卡片通道去标记）
    * @param toUser 指定收件人（企微 UserId）。不传即 `@all`；群通道忽略此参数
+   * @param link 点击跳转地址
+   *   · **省略** ⇒ 自动带「现场作业入口」（`entryUrl`），这是常态；
+   *   · `null` / 空串 ⇒ 强制不带走链接，退回纯 markdown（入口域名没配时的兜底）；
+   *   · 传值 ⇒ 用指定的地址（测试 / 将来指向具体单据）。
    */
   async emit(
     content: string,
     toUser?: string | null,
+    link?: string | null,
   ): Promise<{ ok: boolean; skipped?: boolean; errMsg?: string }> {
-    if (this.app.enabled) return this.app.send(toUser, content);
-    if (this.group.enabled) return this.group.sendMarkdown(content);
+    const url = link === undefined ? this.entryUrl : (link ?? '');
+    if (this.app.enabled) {
+      // 有链接就发卡片：员工在消息里直接点得动，不用回工作台找应用
+      if (url) return this.app.sendCard(toUser, cardOf(content, url));
+      return this.app.send(toUser, content);
+    }
+    if (this.group.enabled) {
+      // 群机器人不支持 textcard，退回 markdown 链接（同样点得动）
+      return this.group.sendMarkdown(url ? `${content}\n\n[👉 进入现场作业](${url})` : content);
+    }
     return { ok: false, skipped: true };
   }
+
+  /**
+   * 现场作业的入口地址（按登录角色自动分流到员工端 / 后台配送页）
+   *
+   * ⭐ **域名从 `WECOM_STAFF_REDIRECT_URI` 派生，不新增环境变量**：
+   *    那个地址就是员工免登的回调地址，它必然落在应用的「可信域名」内 ——
+   *    而 `textcard` 的 `url` 也要求同一份可信域名。两者同源，才不会出现
+   *    「消息发成功、点开提示非可信域名」这种服务端看不见的失败。
+   *
+   * ⚠️ 没配就返回空串 ⇒ 退化成纯 markdown（**不发卡片**）。宁可少一个按钮，
+   *    也不发一张点了报错的卡片。
+   */
+  get entryUrl(): string {
+    const redirect = process.env.WECOM_STAFF_REDIRECT_URI?.trim();
+    if (!redirect) return '';
+    try {
+      return `${new URL(redirect).origin}/entry`;
+    } catch {
+      return '';
+    }
+  }
+}
+
+/**
+ * 把 markdown 正文改写成卡片的「标题 + 描述」
+ *
+ * `textcard` 的 `description` **不支持 markdown** —— 原样塞进去，用户看到的是
+ * `**送达 · A 座**` 和一堆 `>`。故在这里去掉标记：
+ * 首行（去掉 `**`/`#`/`>`）作标题，其余行去标记后作描述。
+ */
+export function cardOf(content: string, url: string): WecomTextCard {
+  const lines = content.split('\n');
+  const strip = (s: string) =>
+    s
+      .replace(/^#{1,6}\s*/, '')
+      .replace(/^>\s*/, '')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/`/g, '')
+      .trim();
+
+  const firstIdx = lines.findIndex((l) => strip(l).length > 0);
+  const title = firstIdx >= 0 ? strip(lines[firstIdx]) : '现场作业';
+  const description = lines
+    .slice(firstIdx + 1)
+    .map(strip)
+    .filter((l) => l.length > 0)
+    .join('\n');
+
+  return { title, description: description || title, url, btntxt: '去处理' };
 }
