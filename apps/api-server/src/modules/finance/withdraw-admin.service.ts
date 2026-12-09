@@ -13,7 +13,7 @@ import {
 
 import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { maskPhone } from '../../common/utils/crypto';
+import { maskAccount, maskPhone } from '../../common/utils/crypto';
 import { money, toFen, toYuan } from '../../common/utils/money';
 import { payoutBatchNoOf } from '../../common/utils/order-no';
 import { normalizePage, paginate } from '../../common/utils/response';
@@ -870,8 +870,13 @@ export class WithdrawAdminService {
 
         receiveType: w.receiveType,
         receiveTypeText: RECEIVE_TYPE_VIEW[w.receiveType as ReceiveType] ?? w.receiveType,
-        /** 收款账号**已是脱敏存储**（`maskAccount` 在申请时处理），此处原样下发 */
-        receiveAccount: w.receiveAccount,
+        /**
+         * ⚠️ **2026-12-09 起库里存全号**（此前是「申请时脱敏后落库」，
+         *    导致出款清单里没有可用的完整账号）。展示层一律脱敏，
+         *    与团长端同一口径；全号只走受审计的出款导出通道。
+         *    修复前的历史单存的是脱敏值，`maskAccount` 对它幂等，表现一致。
+         */
+        receiveAccount: maskAccount(w.receiveAccount) ?? '',
         receiveName: w.receiveName,
 
         user: {

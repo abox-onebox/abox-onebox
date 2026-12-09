@@ -13,7 +13,7 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
-import { maskAccount } from '../../common/utils/crypto';
+import { checkPayoutAccount, maskAccount } from '../../common/utils/crypto';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { money, toYuan } from '../../common/utils/money';
 import { now, toBjIso } from '../../common/utils/time';
@@ -370,10 +370,32 @@ export class TeamLeaderService {
       leader.floor = dto.floor || null;
     }
 
-    // 收款方式（L12 提现前置条件；账号一律脱敏存储）
+    /**
+     * 收款方式（L12 提现前置条件）
+     *
+     * ⭐ 2026-12-09：**改为存全号**。此前 `maskAccount()` 在落库前就把账号切成
+     *    `6222****1234`，而全仓既没有加解密工具、也没有第二份副本 ——
+     *    等于**绑定那一刻就把收款账号永久丢掉了**。一期出款走 `FLEX_MANUAL`
+     *    （生成批次 → 导出清单 → 提交灵活用工平台 → 登记回执），清单需要完整账号，
+     *    「脱敏存储」与这个形态直接冲突：流程能走通，钱打不出去。
+     *
+     *    正确位置是**出参脱敏**（见 `toProfile()` 与本文件所有出参）：
+     *    展示层看不到全号，但系统内部留得住「钱该打给谁」这个事实。
+     */
     if (dto.payoutType !== undefined) leader.payoutType = dto.payoutType || null;
     if (dto.payoutAccount !== undefined) {
-      leader.payoutAccount = dto.payoutAccount ? maskAccount(dto.payoutAccount) : null;
+      if (!dto.payoutAccount) {
+        // 显式清空 = 用户主动解绑；不经过校验（空串本来也不该进校验）
+        leader.payoutAccount = null;
+      } else {
+        const chk = checkPayoutAccount(dto.payoutAccount);
+        if (chk.error) {
+          throw new BizException(ErrorCode.PARAM_INVALID, chk.error, undefined, {
+            field: 'payoutAccount',
+          });
+        }
+        leader.payoutAccount = chk.value;
+      }
     }
     if (dto.payoutName !== undefined) leader.payoutName = dto.payoutName || null;
 
@@ -680,9 +702,16 @@ export class TeamLeaderService {
       totalCommission: leader.totalCommission,
       agreedAt: leader.agreedAt ?? null,
       agreeVersion: leader.agreeVersion ?? null,
-      /** 收款方式（提现前置条件 · L12 未绑定即 40007） */
+      /**
+       * 收款方式（提现前置条件 · L12 未绑定即 40007）
+       *
+       * ⚠️ `payoutAccount` **必须脱敏下发**：库里存的是全号（2026-12-09 起），
+       *    端上回显只需让人认出「是哪张卡」，全号属于受审计的导出通道。
+       *    `payoutBound` 判的是**库里有没有**，不是下发值非空 —— 两者不能互换，
+       *    否则「脱敏后仍非空」会让一条残缺数据看起来像绑好了。
+       */
       payoutType: leader.payoutType ?? null,
-      payoutAccount: leader.payoutAccount ?? null,
+      payoutAccount: maskAccount(leader.payoutAccount),
       payoutName: leader.payoutName ?? null,
       payoutBound: Boolean(leader.payoutType && leader.payoutAccount && leader.payoutName),
     };

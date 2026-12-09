@@ -220,7 +220,7 @@ const LEADERS: DemoLeaderSpec[] = [
     totalOrders: 212,
     invitedFormalCount: 1,
     agreedDaysAgo: 96,
-    payout: { type: 'bank', account: '6222****1001', name: '演示·华贸一号团长' },
+    payout: { type: 'bank', account: '6222000000001001', name: '演示·华贸一号团长' },
   },
   {
     key: 'L2',
@@ -235,7 +235,7 @@ const LEADERS: DemoLeaderSpec[] = [
     totalOrders: 380,
     invitedFormalCount: 3,
     agreedDaysAgo: 210,
-    payout: { type: 'bank', account: '6222****1002', name: '演示·华贸二号团长' },
+    payout: { type: 'bank', account: '6222000000001002', name: '演示·华贸二号团长' },
   },
   {
     // ⭐ 边界：**停职团长**。转交后保留历史佣金与费率快照，不重置等级。
@@ -251,7 +251,7 @@ const LEADERS: DemoLeaderSpec[] = [
     totalOrders: 154,
     invitedFormalCount: 0,
     agreedDaysAgo: 300,
-    payout: { type: 'bank', account: '6222****1003', name: '演示·国贸四号团长' },
+    payout: { type: 'bank', account: '6222000000001003', name: '演示·国贸四号团长' },
   },
 ];
 
@@ -1647,7 +1647,7 @@ async function main(): Promise<void> {
             ? null
             : `FLEX${date.replace(/-/g, '')}${String(w.seq).padStart(2, '0')}`,
         receive_type: lead.payout?.type ?? 'bank',
-        receive_account: lead.payout?.account ?? '6222****0000',
+        receive_account: lead.payout?.account ?? '6222000000000000',
         receive_name: lead.payout?.name ?? lead.realName,
         status: w.status,
         auditor_id: w.status === 'pending' ? null : 2,

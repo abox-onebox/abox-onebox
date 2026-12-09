@@ -90,7 +90,7 @@ export class Withdraw {
   })
   payoutBatchNo?: string | null;
 
-  /** ---- 收款信息（脱敏存储） ---- */
+  /** ---- 收款信息（**全号存储** · 2026-12-09 起；出参一律脱敏） ---- */
   @Column({ name: 'receive_type', type: 'varchar', length: 16, default: 'bank' })
   receiveType!: string;
 
@@ -98,7 +98,7 @@ export class Withdraw {
     name: 'receive_account',
     type: 'varchar',
     length: 64,
-    comment: '收款账号（脱敏存储）',
+    comment: '收款账号（全号存储 · 出参脱敏；修复前的历史行为脱敏值）',
   })
   receiveAccount!: string;
 

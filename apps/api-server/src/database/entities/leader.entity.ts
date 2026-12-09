@@ -205,7 +205,13 @@ export class TeamLeader {
     type: 'varchar',
     length: 64,
     nullable: true,
-    comment: '收款账号（脱敏存储）',
+    /**
+     * ⚠️ **存全号**（2026-12-09 起）。此前是脱敏落库，导致一期出款
+     *    （导出清单 → 提交灵活用工平台）拿不到完整账号 —— 流程能走通、钱打不出去。
+     *    出参一律经 `maskAccount()` 脱敏，全号只走受审计的出款通道。
+     *    （DB 列注释仍是旧文案「脱敏存储」，改它需单独迁移，不影响任何逻辑。）
+     */
+    comment: '收款账号（全号存储 · 出参脱敏）',
   })
   payoutAccount?: string | null;
 

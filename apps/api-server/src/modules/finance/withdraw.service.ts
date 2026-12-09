@@ -7,7 +7,7 @@ import { WITHDRAW_STATUS_VIEW, WithdrawStatus } from '@abox/shared-types';
 import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { BizConfigService } from '../../common/services/biz-config.service';
-import { maskAccount } from '../../common/utils/crypto';
+import { checkPayoutAccount, maskAccount } from '../../common/utils/crypto';
 import { round2 } from '../../common/utils/money';
 import { genWithdrawNo } from '../../common/utils/order-no';
 import { normalizePage, paginate } from '../../common/utils/response';
@@ -98,7 +98,32 @@ export class WithdrawService {
 
     // 2) 收款方式：本次入参优先，缺省取已绑定
     const receiveType = dto.receiveType ?? leader.payoutType ?? null;
-    const receiveAccount = (dto.receiveAccount ?? leader.payoutAccount ?? '').trim();
+    /**
+     * ⭐ 2026-12-09：这里拿到的是**全号**（`ab_team_leader.payout_account` 改为全号存储）。
+     *
+     * ⚠️ 含 `*` 必须拒绝：`maskAccount` 是**幂等**的（脱敏值再脱一次还是同一个串），
+     *    所以「把资料页回显的 `6222****1234` 当完整账号提交」这类误操作
+     *    **不会以任何形式报错** —— 它只会把一条本来就残缺的数据当成全号写进提现单，
+     *    而运营照它打款必然失败（`D46c`），且从单子上看不出为什么。
+     */
+    const rawAccount = dto.receiveAccount ?? leader.payoutAccount ?? '';
+    const accountChk = rawAccount ? checkPayoutAccount(rawAccount) : null;
+    if (accountChk?.error) {
+      /**
+       * 两种脏值走**不同错误码**（端上据此给不同引导，见端上 `withdraw.vue` 的 40007 分支）：
+       *   · 本次入参脏 → `40001`：用户刚填错，原地重填即可
+       *   · 已绑定值脏 → `40007`：那是修复前落库的历史脱敏值，端上要把他送去「绑定收款方式」
+       * 若都报 `40001`，端上不会跳转，用户会卡在提现页反复重试一个他没有的输入框。
+       */
+      const fromDto = Boolean(dto.receiveAccount);
+      throw new BizException(
+        fromDto ? ErrorCode.PARAM_INVALID : ErrorCode.PAYOUT_NOT_BOUND,
+        accountChk.error,
+        undefined,
+        { field: 'receiveAccount', fromDto },
+      );
+    }
+    const receiveAccount = accountChk?.value ?? '';
     const receiveName = (dto.receiveName ?? leader.payoutName ?? '').trim();
     if (!receiveType || !receiveAccount || !receiveName) {
       throw new BizException(ErrorCode.PAYOUT_NOT_BOUND, '请先在团长资料中绑定收款方式');
@@ -216,7 +241,12 @@ export class WithdrawService {
           actualAmount: amount.toFixed(2), // 个税在打款时按实登记（一期人工）
           payoutChannel: channel,
           receiveType,
-          receiveAccount: maskAccount(receiveAccount) ?? receiveAccount,
+          /**
+           * ⭐ 存**全号**（2026-12-09 起）。一期出款是「导出清单 → 提交灵活用工平台」，
+           *    清单上没有完整账号就打不出去。出参一律脱敏（见 `listWithdrawals` 与本方法返回），
+           *    全号只出现在受审计的出款链路里。
+           */
+          receiveAccount,
           receiveName,
           status: WithdrawStatus.PENDING,
         }),
@@ -235,7 +265,8 @@ export class WithdrawService {
       statusText: WITHDRAW_STATUS_VIEW[created.status as WithdrawStatus] ?? created.status,
       payoutChannel: created.payoutChannel,
       receiveType: created.receiveType,
-      receiveAccount: created.receiveAccount,
+      /** 库里的全号 → 出参脱敏（团长端只需认出「哪张卡」） */
+      receiveAccount: maskAccount(created.receiveAccount) ?? '',
       // D3 定稿 T+1：一期只能承诺（无自动打款），故写「1 个工作日内」而非「立即」
       tips:
         '申请已提交，运营审批后 1 个工作日内到账（节假日顺延）· ' +
@@ -268,7 +299,12 @@ export class WithdrawService {
         payoutChannel: w.payoutChannel,
         payoutBatchNo: w.payoutBatchNo ?? null,
         receiveType: w.receiveType,
-        receiveAccount: w.receiveAccount,
+        /**
+         * 库里是全号（2026-12-09 起），出参必须脱敏。
+         * ⚠️ 修复前落库的历史单存的是脱敏值，`maskAccount` 对它**幂等**
+         *    （再脱一次还是同一个串），所以新旧数据在这条出参上表现一致。
+         */
+        receiveAccount: maskAccount(w.receiveAccount) ?? '',
         failReason: w.failReason ?? null,
         auditRemark: w.auditRemark ?? null,
         paidAt: w.paidAt ?? null,

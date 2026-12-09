@@ -16,7 +16,7 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { maskPhone } from '../../common/utils/crypto';
+import { maskAccount, maskPhone } from '../../common/utils/crypto';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { toFen } from '../../common/utils/money';
 import { normalizePage, paginate, PageResult } from '../../common/utils/response';
@@ -349,7 +349,11 @@ export class LeaderAdminService {
         agreedAt: toBjIso(leader.agreedAt),
         agreeVersion: leader.agreeVersion ?? null,
         payoutType: leader.payoutType ?? null,
-        payoutAccount: leader.payoutAccount ?? null,
+        /**
+         * ⚠️ 库里是**全号**（2026-12-09 起），后台出参一律脱敏 ——
+         *    与端上同一口径。全号只走受审计的导出通道（出款清单）。
+         */
+        payoutAccount: maskAccount(leader.payoutAccount),
         payoutName: leader.payoutName ?? null,
         payoutBound: Boolean(leader.payoutType && leader.payoutAccount && leader.payoutName),
         lastOrderAt: toBjIso(leader.lastOrderAt),

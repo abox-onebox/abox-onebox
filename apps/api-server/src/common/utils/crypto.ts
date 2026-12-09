@@ -37,6 +37,40 @@ export function maskAccount(account?: string | null): string | null {
   return `${s.slice(0, 4)}****${s.slice(-4)}`;
 }
 
+/**
+ * 收款账号入参校验（**判据单点** · 2026-12-09）
+ *
+ * ## 为什么必须单独收一个函数
+ *
+ * 收款账号有**两条写入路径**（团长资料 L15 / 提现申请 L12 的首次顺带绑定）。
+ * 两条各写一份判据 ⇒ 必然漂移，而漂移的表现不是报错，是「一边能存、一边不能存」。
+ *
+ * ## 三条判据
+ *
+ * 1. **去空白后再判长度** —— 用户习惯把卡号打成 `6222 0000 1111 1234`，
+ *    直接拒绝空格会让人反复重试却不知道错在哪；清洗掉空白才是他要的意思。
+ * 2. **长度 4–64** —— 列宽是 `varchar(64)`；银行卡最长 19 位、IBAN 34、
+ *    支付宝邮箱一般 ≤ 64。下限 4 挡住误触（只敲了 1–2 位）。
+ * 3. ⭐ **不得含 `*`** —— 这是本函数存在的**主要理由**：
+ *    资料页回显的是脱敏值 `6222****1234`，若用户把它当完整账号再提交，
+ *    `maskAccount` 是**幂等**的（再脱敏一次还是同一个串）⇒ **不会报任何错**，
+ *    于是库里那条本来就残缺的账号被「确认」了一遍，事后无法分辨它是残缺的还是真的。
+ *    唯一能拦住它的地方就是这里。
+ *
+ * ⚠️ 不抛异常：调用方分属两个模块，错误码与异常类型归各自决定。
+ *    本函数只回答「这个入参合不合法」，返回 `error` 文案（可直接展示给用户）。
+ */
+export function checkPayoutAccount(raw: string): { value: string; error: string | null } {
+  // 清洗：去掉全部空白（含从聊天软件复制时带进来的换行/制表符）
+  const value = raw.replace(/\s/g, '');
+  if (value.length < 4) return { value, error: '收款账号太短，请填写完整账号' };
+  if (value.length > 64) return { value, error: '收款账号过长（最多 64 个字符）' };
+  if (value.includes('*')) {
+    return { value, error: '收款账号不能是带 **** 的脱敏值，请重新填写完整账号' };
+  }
+  return { value, error: null };
+}
+
 /** 简易 UUID v4（幂等键兜底 / mock 场景，无需引入 uuid 依赖） */
 export function uuidV4(): string {
   const hex = createHash('sha1')

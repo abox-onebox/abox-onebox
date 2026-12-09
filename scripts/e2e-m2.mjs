@@ -962,7 +962,7 @@ async function main() {
   );
   assert(
     bindLm.body?.data?.payoutAccount === '6217****0123',
-    'L15 收款账号脱敏存储',
+    'L15 收款账号**出参**脱敏（库里存全号 · 2026-12-09 起）',
     `account=${bindLm.body?.data?.payoutAccount}`,
   );
 

@@ -13075,7 +13075,10 @@ async function main() {
           'gold',
           '0.1000',
           'bank',
-          '6222****4321',
+          // ⭐ 全号（2026-12-09 起 `ab_team_leader.payout_account` 存全号）。
+          //    此前这里塞的是脱敏值 `6222****4321`，而新判据（`checkPayoutAccount`）
+          //    会把它当「把回显值当全号提交」拒掉 → 建单 40007。夹具必须与真实存储同形。
+          '6222000000004321',
           NAME31,
           AT31,
           AT31,
@@ -13275,7 +13278,7 @@ async function main() {
             String(r1?.receiveAccount ?? '').includes('*') &&
             !!r1?.leader?.levelText &&
             typeof r1?.leader?.frozenFen === 'number',
-          '⭐⭐ D45 未到账行**必须标注「实付未知」**（`actualKnown=false`）：库里 `actual_amount` 在到账登记前仍是 `apply()` 写的初值（= 申请额），若直接当结论展示，运营会以为「这笔个税为 0」。同时下发团长资产快照（驳回前用它印证确实冻结着这笔钱）+ 通道/收款方式文案，收款账号**已是脱敏存储**',
+          '⭐⭐ D45 未到账行**必须标注「实付未知」**（`actualKnown=false`）：库里 `actual_amount` 在到账登记前仍是 `apply()` 写的初值（= 申请额），若直接当结论展示，运营会以为「这笔个税为 0」。同时下发团长资产快照（驳回前用它印证确实冻结着这笔钱）+ 通道/收款方式文案，收款账号**出参脱敏**（库里存全号 —— 一期出款清单要能用）',
           `actualKnown=${r1?.actualKnown} channel=${r1?.payoutChannel}/${r1?.payoutChannelText} 账号=${r1?.receiveAccount} frozen=${r1?.leader?.frozenFen}`,
         );
 
