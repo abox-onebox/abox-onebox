@@ -3,7 +3,8 @@
     <h2 class="page-container__title">提现审批（C11 灵活用工出款）</h2>
     <p class="page-container__meta">
       模块：M35-08 · 原型 P34 · 接口：D45 提现单列表 / D46 批准 / D46a 驳回 / D46b 到账回执 / D46c
-      打款失败 · 数据源 <code>ab_withdraw</code> + <code>ab_balance</code>（收款账号为脱敏存储）
+      打款失败 · 数据源 <code>ab_withdraw</code> + <code>ab_balance</code>（收款账号
+      <b>存全号、出参脱敏</b>） · 右上角可按季度导出<b>平台涉税信息底稿</b>
     </p>
 
     <!-- ─────────────── 流程说明（运营第一次打开要知道自己在哪一段） ─────────────── -->
@@ -78,6 +79,21 @@
         @clear="reload()"
       />
       <div class="toolbar__right">
+        <el-select
+          v-model="taxQuarter"
+          size="default"
+          style="width: 120px"
+          class="toolbar__quarter"
+        >
+          <el-option v-for="q in quarterOptions" :key="q" :label="q" :value="q" />
+        </el-select>
+        <el-button
+          :loading="taxExporting"
+          title="国务院令 810 号要求的季度报送底稿：一人一行，含身份与上季度佣金收入。证件号为空的行需先补录"
+          @click="exportTax()"
+        >
+          导出季度涉税清单
+        </el-button>
         <el-button :loading="loading" @click="reload()">查询</el-button>
       </div>
     </div>
@@ -499,7 +515,7 @@ import {
   type WithdrawSummary,
   type WithdrawTabValue,
 } from '@/api/finance';
-import { ApiError } from '@/api/request';
+import { ApiError, http } from '@/api/request';
 import { displayOr, fenToCny, formatDateTime, yuanToFen } from '@/utils/format';
 
 const route = useRoute();
@@ -510,6 +526,55 @@ const rows = ref<WithdrawRow[]>([]);
 const total = ref(0);
 const activeTab = ref<WithdrawTabValue>('review');
 const statusOptions = ref<Array<{ value: string; label: string }>>([]);
+
+/**
+ * 季度涉税清单导出（2026-12-10）
+ *
+ * ⚠️ 默认选**上季度**而不是当季：报税报的是「上季度」，默认当季会让人顺手一点
+ *    就把本季度未走完的数据导出去报。
+ * ⚠️ 不需要时区运算的精确性：这里只生成 `2026Q4` 这种标签，真正的季度边界
+ *    在服务端 `parseQuarter()` 里算（单点，且有用例钉住 12-31 / 03-31）。
+ */
+function recentQuarters(count = 8): string[] {
+  const out: string[] = [];
+  const now = new Date();
+  let year = now.getFullYear();
+  let q = Math.floor(now.getMonth() / 3) + 1;
+  q -= 1; // 从「上季度」起
+  if (q === 0) {
+    q = 4;
+    year -= 1;
+  }
+  for (let i = 0; i < count; i += 1) {
+    out.push(`${year}Q${q}`);
+    q -= 1;
+    if (q === 0) {
+      q = 4;
+      year -= 1;
+    }
+  }
+  return out;
+}
+
+const quarterOptions = recentQuarters(8);
+const taxQuarter = ref(quarterOptions[0]);
+const taxExporting = ref(false);
+
+async function exportTax(): Promise<void> {
+  taxExporting.value = true;
+  try {
+    await http.download(
+      '/admin/finance/platform-tax/export',
+      { quarter: taxQuarter.value },
+      `ABox_平台涉税信息_${taxQuarter.value}.csv`,
+    );
+    ElMessage.success(`已导出 ${taxQuarter.value}；证件号为空的行请先补录再报送`);
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? e.message : '导出失败');
+  } finally {
+    taxExporting.value = false;
+  }
+}
 /** 审批权在服务端判定（`@Roles(...FUND_ACTION_ROLES)`），此处仅用于渲染提示 */
 const canAudit = ref(true);
 
