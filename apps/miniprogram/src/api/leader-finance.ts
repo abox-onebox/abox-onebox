@@ -233,6 +233,16 @@ export interface LeaderWithdrawalItem {
   payoutChannel: string;
   /** 灵活用工平台批次号（人工期为空） */
   payoutBatchNo: string | null;
+  /**
+   * 微信「商家转账」待确认收款凭据（**只有 `paying` 且未收口时非空**）
+   *
+   * 团长须在 24 小时内用它拉起收款页，否则单据自动撤销、资金退回平台。
+   */
+  packageInfo?: string | null;
+  /** 拉起收款页的商户号（仅待确认收款时下发；端上拿不到自己的商户号） */
+  transferMchId?: string | null;
+  /** 拉起收款页的商户 AppID（与商户号同源下发，端上不自行探测） */
+  transferAppId?: string | null;
   receiveType: 'bank' | 'alipay';
   /** 已脱敏 */
   receiveAccount: string;

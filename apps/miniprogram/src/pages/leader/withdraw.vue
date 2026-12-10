@@ -124,7 +124,18 @@
             <text class="rec__status">{{ r.statusText }}</text>
             <text v-if="r.failReason" class="rec__fail">{{ r.failReason }}</text>
           </view>
-          <text class="rec__amount">−{{ fenToYuanText(r.amountFen) }}</text>
+          <view class="rec__right">
+            <text class="rec__amount">−{{ fenToYuanText(r.amountFen) }}</text>
+            <!-- 微信「商家转账」待确认收款：24 小时内不点，单据自动撤销、钱退回平台 -->
+            <view
+              v-if="r.packageInfo"
+              class="rec__collect"
+              hover-class="rec__collect--hover"
+              @tap="collect(r)"
+            >
+              立即收款
+            </view>
+          </view>
         </view>
 
         <view class="rec__total">
@@ -180,6 +191,7 @@ import { applyWithdraw, fetchLeaderBalance, fetchWithdrawals } from '@/api/leade
 import type { LeaderBalanceData, LeaderWithdrawalItem } from '@/api/leader-finance';
 import { ApiError } from '@/api/request';
 import { apiErrorMessage, toastApiError, useRequest } from '@/composables/use-request';
+import { requestMerchantTransfer } from '@/composables/use-merchant-transfer';
 import { subscribeOutcome, useSubscribeMessage } from '@/composables/use-subscribe-message';
 import { displayOr, fenToYuanText, formatDateTime, uuid } from '@/utils/format';
 import { navigateTo, navigateBack } from '@/utils/router';
@@ -283,6 +295,36 @@ async function loadRecords(): Promise<void> {
   } finally {
     loadingRecords.value = false;
   }
+}
+
+/**
+ * 确认收款（微信商家转账 · 用户确认模式）
+ *
+ * ⛔ 这一步是**钱真正到账的唯一动作**：后台点「发起转账」只是把钱锁住，
+ *    不在 24 小时内点这里，单据自动撤销、资金原路解冻。
+ *
+ * ⚠️ `ok: true` 只代表收款页走完了，不代表平台已记账 ——
+ *    到账以微信回调为准，所以无论成功失败都重拉一次列表（回调可能已到）。
+ */
+async function collect(r: LeaderWithdrawalItem): Promise<void> {
+  const res = await requestMerchantTransfer({
+    mchId: r.transferMchId,
+    appId: r.transferAppId,
+    packageInfo: r.packageInfo,
+  });
+  if (res.ok) {
+    // ⚠️ 官方原文：`success` 返回 ok「**并不代表付款成功**」，只代表收款页走完了。
+    //    所以文案只说「已确认收款」，到账以微信回调 + 记录状态为准。
+    uni.showToast({ title: '已确认收款', icon: 'success' });
+  } else if (res.reason === 'cancel') {
+    // 团长自己关掉了收款页 —— 不报错，只是提醒还有效期
+    uni.showToast({ title: '还没收款，24 小时内有效', icon: 'none' });
+  } else if (res.reason === 'unsupported') {
+    uni.showToast({ title: '请升级微信到最新版本后再试', icon: 'none' });
+  } else {
+    uni.showToast({ title: '收款未完成，可稍后在记录里再点', icon: 'none' });
+  }
+  await loadRecords();
 }
 
 function fillAll(): void {
@@ -648,12 +690,33 @@ useShareHome();
     color: $c-warn-fg;
   }
 
+  &__right {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
   &__amount {
     flex: none;
     margin-left: $space-3;
     font-size: $fs-body;
     color: $c-text-weak;
     font-variant-numeric: tabular-nums;
+  }
+
+  // 「立即收款」——团长唯一能把钱拿到手的动作，做成实心（#8a6620 + 白字 = 5.24:1）
+  &__collect {
+    margin-top: 8rpx;
+    padding: 8rpx 24rpx;
+    font-size: 22rpx;
+    color: #ffffff;
+    background: $c-gold-deepest;
+    border-radius: 999rpx;
+
+    &--hover {
+      filter: brightness(1.08);
+    }
   }
 
   &__total {
