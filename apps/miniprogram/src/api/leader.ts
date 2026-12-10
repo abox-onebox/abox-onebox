@@ -206,6 +206,10 @@ export interface LeaderProfile {
   payoutName: string | null;
   /** 三者齐全 → true（端上据此决定是否引导去绑卡） */
   payoutBound: boolean;
+  /** 身份证号（脱敏回显，如 `110***********002X`）· 2026-12-10 */
+  idCard: string | null;
+  /** 库里有没有证件号（与 `payoutBound` 同一理由：脱敏值恒非空，不能当「已填」的证据） */
+  idCardBound: boolean;
 }
 
 /** 单级佣金规则（L16） */
@@ -292,7 +296,7 @@ export function fetchLeaderProfile(
  *
  * ⚠️ DTO 刻意**不含 `buildingId`**，且全局 `forbidNonWhitelisted: true` ——
  *    传了会被直接拒绝（`10001`）；办公楼变更需走后台审核。
- * ⚠️ `payoutAccount` 服务端**落库前脱敏**，出参回显的是脱敏值。
+ * ⚠️ `payoutAccount` 服务端**存全号、出参脱敏**（2026-12-09 起），回显的是脱敏值。
  */
 export function updateLeaderProfile(payload: {
   phone?: string;
@@ -300,6 +304,8 @@ export function updateLeaderProfile(payload: {
   payoutType?: PayoutType;
   payoutAccount?: string;
   payoutName?: string;
+  /** 18 位身份证号（2026-12-10）· 不传 = 本次不改；传脱敏值会被服务端拒收 */
+  idCard?: string;
 }): Promise<LeaderProfile> {
   return http.put<LeaderProfile>('/leader/profile', { ...payload } as Record<string, unknown>);
 }

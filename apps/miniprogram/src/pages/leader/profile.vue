@@ -215,12 +215,29 @@
             />
           </view>
 
+          <view class="field">
+            <text class="field__label">身份证号</text>
+            <input
+              v-model="form.idCard"
+              class="field__input"
+              type="idcard"
+              maxlength="18"
+              :placeholder="profile.idCardBound ? profile.idCard || '' : '18 位身份证号'"
+              placeholder-class="field__ph"
+            />
+          </view>
+
           <text class="field__note">
-            账号已脱敏保存，回显为 6217****0123 形式；再次修改须完整重新录入。
+            账号与身份证号保存后只回显脱敏形式（如 6217****0123 /
+            110****002X），再次修改须完整重新录入。
+          </text>
+
+          <text class="field__note">
+            身份证号用于佣金发放的实名核验与个税依法申报，仅平台内部与税务报送使用。
           </text>
 
           <button class="btn btn--gold btn--block" hover-class="btn--hover" @tap="savePayout">
-            保存收款方式
+            保存提现账户
           </button>
         </view>
 
@@ -318,8 +335,10 @@
  * ⚠️ L15 的 DTO 刻意**不含 `buildingId`**，且服务端 `forbidNonWhitelisted: true` ——
  *    只提交发生变化的字段，不要整表回传。原型的「切换办公楼」实装为**引导到客服**
  *    （变更须运营审核），不做一个点了没用的假入口。
- * ⚠️ 收款方式 `payoutAccount` 服务端**落库前脱敏**，故回显值带 `****`，属预期；
- *    再次修改时需**完整重新录入**（脱敏值不能再作为账号提交）。
+ * ⚠️ 收款方式 `payoutAccount` 与身份证号 `idCard` 服务端都是**存全号、出参脱敏**
+ *    （2026-12-09 / 12-10 反转了早期「落库前脱敏」的做法：脱敏存储会让出款清单
+ *    导不出账号、税务报送报不出证件号）。所以回显值带 `****` 属预期，
+ *    再次修改时需**完整重新录入** —— 把脱敏值当全号提交会被服务端 10001 拦下。
  * ⚠️ 「累计佣金」字段 `totalCommission` 是**元·字符串**（历史遗留），不是整数分，
  *    故单独走 `totalCommissionText` 加千分位；其余统计为数字。
  *
@@ -404,6 +423,8 @@ const form = reactive({
   payoutType: 'bank' as PayoutType,
   payoutAccount: '',
   payoutName: '',
+  /** 18 位身份证号（2026-12-10）· 留空 = 本次不改 */
+  idCard: '',
 });
 
 /**
@@ -504,11 +525,24 @@ async function saveProfile(): Promise<void> {
   }
 }
 
+/**
+ * 保存提现账户（收款方式 + 身份证号 · 2026-12-10 合并为一个动作）
+ *
+ * ⚠️ 前端只做**形态**校验（18 位数字、末位可为 X）。校验位、出生日期、
+ *    「别把脱敏值当全号提交」三条判据全在服务端 `checkIdCard()` ——
+ *    端上写一份必然漂移，而漂移的表现是「端上放行、服务端 400」。
+ * ⚠️ 身份证号**留空 = 本次不改**（不是清空）：证件号没有「解绑」语义。
+ */
 async function savePayout(): Promise<void> {
   const account = form.payoutAccount.trim();
   const name = form.payoutName.trim();
+  const idCard = form.idCard.trim().toUpperCase();
   if (!account || account.length < 4) {
     uni.showToast({ title: '请填写完整收款账号', icon: 'none' });
+    return;
+  }
+  if (idCard && !/^\d{17}[\dX]$/.test(idCard)) {
+    uni.showToast({ title: '身份证号应为 18 位，末位可为 X', icon: 'none' });
     return;
   }
 
@@ -518,11 +552,13 @@ async function savePayout(): Promise<void> {
         payoutType: form.payoutType,
         payoutAccount: account,
         payoutName: name || undefined,
+        idCard: idCard || undefined,
       }),
     );
     form.payoutAccount = '';
     form.payoutName = '';
-    uni.showToast({ title: '收款方式已保存', icon: 'none' });
+    form.idCard = '';
+    uni.showToast({ title: '提现账户已保存', icon: 'none' });
   } catch (e) {
     toastApiError(e, '保存失败');
   }
