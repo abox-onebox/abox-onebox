@@ -783,3 +783,18 @@ export class WithdrawIdParamDto {
   @Min(1, { message: 'id 需为正整数' })
   id!: number;
 }
+
+/**
+ * 平台涉税信息季度导出（2026-12-10）
+ *
+ * ⚠️ 格式在 DTO 挡、边界在 `parseQuarter()` 判：DTO 只认 `2026Q4` / `2026-Q4`，
+ *    具体季度边界（含闰年 2 月、季度末天数）交给纯函数，便于单测直接覆盖。
+ *    没给 `quarter` 时**不默认成当季** —— 报税报的是「上季度」，
+ *    默认值会让人误点一下就把本季度未完的数据导出来报上去。
+ */
+export class PlatformTaxQueryDto {
+  @ApiProperty({ description: '季度，如 2026Q4（报的是该季度发生额）', example: '2026Q4' })
+  @IsString()
+  @Matches(/^\d{4}-?Q[1-4]$/i, { message: '季度格式应为 2026Q4 这样的形式' })
+  quarter!: string;
+}

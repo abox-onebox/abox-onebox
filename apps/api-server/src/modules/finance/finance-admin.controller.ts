@@ -5,16 +5,19 @@ import {
   Param,
   Post,
   Query,
+  Res,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 
 import { HEADER } from '@abox/shared-types';
 
 import { CurrentAdmin, Roles } from '../../common/decorators/auth.decorator';
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
+import { RawResponse } from '../../common/decorators/raw-response.decorator';
 import { AdminGuard } from '../../common/guards/admin.guard';
 import { IdempotentInterceptor } from '../../common/interceptors/idempotent.interceptor';
 import {
@@ -36,12 +39,14 @@ import {
   AdminSettleCommissionsDto,
   AdminWithdrawalsQueryDto,
   FinanceOverviewQueryDto,
+  PlatformTaxQueryDto,
   WithdrawIdParamDto,
 } from './dto/finance.dto';
 import { FUND_ACTION_ROLES } from './finance.constants';
 import { FinanceService } from './finance.service';
 import { InvoiceService } from './invoice.service';
 import { ReconciliationService } from './reconciliation.service';
+import { TaxReportService } from './tax-report.service';
 import { WithdrawAdminService } from './withdraw-admin.service';
 
 /**
@@ -91,6 +96,7 @@ export class FinanceAdminController {
     private readonly reconciliation: ReconciliationService,
     private readonly invoice: InvoiceService,
     private readonly withdraw: WithdrawAdminService,
+    private readonly taxReport: TaxReportService,
   ) {}
 
   // ------------------------------------------------------------ D33 资金总览
@@ -390,5 +396,39 @@ export class FinanceAdminController {
     @CurrentAdmin('sub') operatorId: number,
   ) {
     return this.withdraw.markFailed(p.id, dto, operatorId);
+  }
+
+  // ------------------------------------------------------------ 平台涉税信息导出
+
+  @Get('platform-tax/export')
+  @RawResponse()
+  @Roles(...FUND_ACTION_ROLES)
+  @OperationLog({ module: 'finance', action: '导出平台涉税信息', targetParam: 'quarter' })
+  @ApiOperation({
+    summary: '平台涉税信息季度导出（国务院令 810 号 / 税总 2025 年第 15 号）',
+    description:
+      '一个团长一行：身份（姓名 / 证件类型 / 证件号码 / 电话 / 所在办公楼）+ 上季度收入' +
+      '（佣金收入总额、退款冲销、净额、计佣订单数、已结算与待入账拆分）。\n\n' +
+      '**收入口径是佣金，不是订单销售额** —— 报销售额会把税基放大一个数量级。\n' +
+      '期间按佣金**成立日**归集，退款冲销按自身发生日计入当期，故净额 = 当期总额 − 当期冲销。\n\n' +
+      '⚠️ 证件号码为**空**即「待补录」，不填假值：税局对不合法证件号是整批退回。\n' +
+      '⚠️ 本文件是**给财务的底稿**，不是税局模板（模板以电子税务局下载的为准）。\n' +
+      '⚠️ 导出含证件号全号 ⇒ 方法级收窄到 `super_admin`/`admin`/`finance`，且强制留痕。\n\n' +
+      '响应为 CSV 文件流（UTF-8 BOM，Excel 直开不乱码），不是 `{code,data}` 信封。',
+  })
+  async exportPlatformTax(
+    @Query() q: PlatformTaxQueryDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<string> {
+    const r = await this.taxReport.buildQuarterCsv(q.quarter);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    // filename* 用 RFC 5987 编码：文件名含中文，直接塞 filename= 会被浏览器丢掉
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(r.fileName)}`,
+    );
+    res.setHeader('X-Row-Count', String(r.count));
+    res.setHeader('X-Missing-Id-Card', String(r.missingIdCard));
+    return r.csv;
   }
 }

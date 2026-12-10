@@ -36,6 +36,7 @@ import { RefundService } from './refund.service';
 import { ReversalService } from './reversal.service';
 import { SupplierShareAdminController } from './supplier-share-admin.controller';
 import { SupplierShareService } from './supplier-share.service';
+import { TaxReportService } from './tax-report.service';
 import { WithdrawService } from './withdraw.service';
 import { WithdrawAdminService } from './withdraw-admin.service';
 
@@ -153,6 +154,8 @@ import { WithdrawAdminService } from './withdraw-admin.service';
     // E5：批量退款审批（编排层，逐笔复用 RefundService 的同一执行口）
     RefundBatchService,
     SupplierShareService,
+    // 2026-12-10：平台涉税信息季度导出（国务院令 810 号 + 税总 2025 年第 15 号）
+    TaxReportService,
   ],
   exports: [
     CommissionService,
