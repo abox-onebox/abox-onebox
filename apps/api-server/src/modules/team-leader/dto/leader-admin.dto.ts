@@ -232,6 +232,26 @@ export class UpdateLeaderDto {
   @MaxLength(32)
   floor?: string;
 
+  /**
+   * 证件号（后台补录 · **全平台唯一写入点**，2026-12-10 晚）
+   *
+   * 为什么放在后台而不是小程序：微信审核把「小程序收集、存储用户身份信息」
+   * 判为平台暂不支持（《常见拒绝情形 3.4》）⇒ 小程序端已移除采集入口，
+   * 改由运营在企业侧收集后录入。
+   *
+   * ⚠️ DTO 只挡形态，真判据在服务层 `checkIdCard()`（校验位 / 出生日期 /
+   *    拒收脱敏值）。空白串 = 本次不改（证件号没有「解绑」语义：
+   *    清空等于抹掉已用于个税申报的凭证）。
+   */
+  @ApiPropertyOptional({
+    description: '证件号（存全号、出参脱敏）；留空 = 本次不改',
+    example: '11010519491231002X',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  idCard?: string;
+
   @ApiProperty({
     description: '变更原因（≥2 字，写入操作日志）',
     example: '金牌考核达标，手工调整为正式',

@@ -1093,3 +1093,59 @@ export function markWithdrawalFailed(
 ): Promise<FailWithdrawResult> {
   return http.post<FailWithdrawResult>(`/admin/finance/withdrawals/${id}/fail`, payload);
 }
+
+/** D46d-0 自动出款通道能力（决定「发起转账」按钮显不显示） */
+export interface WithdrawTransferCapability {
+  channel: string;
+  enabled: boolean;
+  isMock: boolean;
+  maxFen: number;
+  maxYuan: string;
+  note: string;
+}
+
+export function getWithdrawTransferCapability(): Promise<WithdrawTransferCapability> {
+  return http.get<WithdrawTransferCapability>('/admin/finance/withdrawals/transfer-capability');
+}
+
+/** D46d 发起转账结果（`state` 是微信侧状态，`packageInfo` 供端上拉起收款页） */
+export interface InitiateWithdrawTransferResult {
+  id: number;
+  withdrawNo: string;
+  status: string;
+  statusText: string;
+  amountFen: number;
+  state: string;
+  billNo: string | null;
+  payoutChannel: string;
+  packageInfo: string | null;
+  moneyMoved: boolean;
+  tips: string;
+}
+
+/**
+ * D46d 发起转账（微信「商家转账」）
+ *
+ * ⛔ 单号即幂等键：`out_bill_no = 提现单号`，重复点不会产生第二笔转账。
+ * ⛔ 报错时**先调 `queryWithdrawTransfer` 查单**，明确失败才允许再来一次 ——
+ *    微信原文：「遇到新的错误码，务必不要换单重试…否则会有重复转账的资金风险」。
+ */
+export function initiateWithdrawTransfer(id: number): Promise<InitiateWithdrawTransferResult> {
+  return http.post<InitiateWithdrawTransferResult>(`/admin/finance/withdrawals/${id}/transfer`, {});
+}
+
+export interface QueryWithdrawTransferResult {
+  id: number;
+  withdrawNo: string;
+  found: boolean;
+  state: string;
+  billNo?: string | null;
+  failReason?: string | null;
+  status: string;
+  tips: string;
+}
+
+/** D46d-2 查询转账结果（「不确定发没发出去」时唯一该点的按钮） */
+export function queryWithdrawTransfer(id: number): Promise<QueryWithdrawTransferResult> {
+  return http.get<QueryWithdrawTransferResult>(`/admin/finance/withdrawals/${id}/transfer`);
+}

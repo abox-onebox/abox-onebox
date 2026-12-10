@@ -24,10 +24,11 @@ import { MessageModule } from '../message/message.module';
 import { StatsModule } from '../stats/stats.module';
 import { BalanceAdminService } from './balance-admin.service';
 import { CommissionService } from './commission.service';
-import { FinanceAdminController } from './finance-admin.controller';
+import { FinanceAdminController, TransferNotifyController } from './finance-admin.controller';
 import { FinanceService } from './finance.service';
 import { InvoiceService } from './invoice.service';
 import { LeaderFinanceController } from './leader-finance.controller';
+import { PayoutService } from './payout.service';
 import { ReconciliationService } from './reconciliation.service';
 import { RefundAdminController } from './refund-admin.controller';
 import { RefundAdminService } from './refund-admin.service';
@@ -134,6 +135,8 @@ import { WithdrawAdminService } from './withdraw-admin.service';
   ],
   controllers: [
     FinanceAdminController,
+    // 2026-12-10：微信商家转账结果回调（/pay/transfer-notify，免 JWT）
+    TransferNotifyController,
     LeaderFinanceController,
     RefundAdminController,
     SupplierShareAdminController,
@@ -148,6 +151,8 @@ import { WithdrawAdminService } from './withdraw-admin.service';
     WithdrawService,
     // M4-4：D45 提现审批列表 + D46 批准 / D46a 驳回 / D46b 到账回执 / D46c 打款失败
     WithdrawAdminService,
+    // 2026-12-10：C11 出款通道编排（微信商家转账）—— 此前是 `export {}` 空壳
+    PayoutService,
     RefundService,
     ReversalService,
     RefundAdminService,

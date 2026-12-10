@@ -45,15 +45,32 @@ export const WITHDRAW_FROZEN_STATUS: WithdrawStatus[] = [
   WithdrawStatus.PAYING,
 ];
 
-/** 收款方式（C11 一期以银行对公/个人卡为主） */
+/**
+ * 收款方式
+ *
+ * ⭐ 2026-12-10：新增 `WECHAT`（微信零钱），并成为**唯一可选值**。
+ *
+ * 背景：佣金出款改走微信「商家转账·佣金报酬」⇒ 钱直接进团长微信零钱，
+ * 不需要银行卡号/支付宝账号。平台又没走灵活用工（无第三方代发），
+ * 故 `BANK` / `ALIPAY` **暂停使用**（保留枚举值只为解释历史单据——
+ * 库里已有农行卡的提现单不能变成「未知收款方式」）。
+ *
+ * ⛔ 别因为看到这两个值还在枚举里，就以为还能选。真正的闸门在
+ *    `withdraw.service.apply()`（写死 `WECHAT`），不在这里。
+ */
 export enum ReceiveType {
+  /** 微信零钱（商家转账到零钱）· 当前唯一可用 */
+  WECHAT = 'wechat',
+  /** 银行卡 · 暂停（仅历史单据） */
   BANK = 'bank',
+  /** 支付宝 · 暂停（仅历史单据） */
   ALIPAY = 'alipay',
 }
 
 export const RECEIVE_TYPE_VIEW: Record<ReceiveType, string> = {
-  [ReceiveType.BANK]: '银行卡',
-  [ReceiveType.ALIPAY]: '支付宝',
+  [ReceiveType.WECHAT]: '微信零钱',
+  [ReceiveType.BANK]: '银行卡（已停用）',
+  [ReceiveType.ALIPAY]: '支付宝（已停用）',
 };
 
 /** 提现单号前缀（与 `common/utils/order-no.ts` 的 genWithdrawNo 对应） */

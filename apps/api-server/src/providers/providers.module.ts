@@ -15,6 +15,9 @@ import { RealWxMiniProvider } from './wx-mini/real-wx-mini.provider';
 import { WX_PAY_PROVIDER, WxPayProvider } from './wx-pay/wx-pay.provider';
 import { MockWxPayProvider } from './wx-pay/mock-wx-pay.provider';
 import { RealWxPayProvider } from './wx-pay/real-wx-pay.provider';
+import { WX_TRANSFER_PROVIDER, WxTransferProvider } from './wx-transfer/wx-transfer.provider';
+import { MockWxTransferProvider } from './wx-transfer/mock-wx-transfer.provider';
+import { RealWxTransferProvider } from './wx-transfer/real-wx-transfer.provider';
 import {
   WX_NOTIFY_PROVIDER,
   WxNotifyProvider,
@@ -86,6 +89,24 @@ import { WecomTokenModule } from '../modules/wecom-kb/wecom-token.module';
       useFactory: (cfg: ConfigService): FlexPayoutProvider => new MockFlexPayoutProvider(cfg),
     },
     {
+      /**
+       * 团长佣金打款通道（微信「商家转账」· 2026-12-10 新增）
+       *
+       * ⛔ **不要**在这里按 `WXPAY_TRANSFER_ENABLED` 回落成 mock。
+       *    在 real 环境里用 mock 替代真通道，等于让「发起转账」**静默地假装成功**：
+       *    提现单变 `success`、团长收到「已到账」通知、而钱一分没动。
+       *    这正是 `WX_NOTIFY_PROVIDER` 在 2026-11-18 栽过的同一个坑（见下方注释）。
+       * ⇒ 模式只由 `PROVIDER_MODE` 决定；「未开通转账权限」由 `PayoutService`
+       *    在调用前显式拒绝（可读的错误），而不是偷偷换个实现。
+       */
+      provide: WX_TRANSFER_PROVIDER,
+      inject: [ConfigService],
+      useFactory: (cfg: ConfigService): WxTransferProvider =>
+        cfg.get<string>('app.drivers.providerMode') === 'real'
+          ? new RealWxTransferProvider(cfg)
+          : new MockWxTransferProvider(),
+    },
+    {
       provide: STORAGE_PROVIDER,
       inject: [ConfigService],
       useFactory: (cfg: ConfigService): StorageProvider => {
@@ -112,6 +133,7 @@ import { WecomTokenModule } from '../modules/wecom-kb/wecom-token.module';
     WX_PAY_PROVIDER,
     WX_NOTIFY_PROVIDER,
     FLEX_PAYOUT_PROVIDER,
+    WX_TRANSFER_PROVIDER,
     STORAGE_PROVIDER,
     WecomGroupService,
     WecomAppNotifyService,

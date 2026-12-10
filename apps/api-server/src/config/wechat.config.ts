@@ -35,6 +35,33 @@ export interface WechatConfig {
     publicKeyPath: string;
     /** 微信支付公钥 ID（`PUB_KEY_ID_…`）；仅用于启动日志与回调一致性告警，可不配 */
     publicKeyId: string;
+    /** API 域名（默认主域名；出问题时才需要切 `api2.mch.weixin.qq.com`） */
+    apiBase: string;
+    /**
+     * 团长佣金打款 · 微信「商家转账」（2026-12-10 新增）
+     *
+     * ⛔ `sceneId` **必须**填商户平台「产品中心 → 商家转账」里申请到的编号，
+     *    不许写死一个猜的值（官方两篇文档举例就不一致，抄错只会得到 `PARAM_ERROR`）。
+     */
+    transfer: {
+      /** `WXPAY_TRANSFER_ENABLED=1` 才允许后台发起转账（默认关：没开权限时点一次就是一次报错） */
+      enabled: boolean;
+      /** 转账场景 ID；「佣金报酬」是固定值 `1005`（申请后商户平台也会显示） */
+      sceneId: string;
+      /** 转账结果回调地址；留空则由 `WXPAY_NOTIFY_URL` 派生为 `/pay/transfer-notify` */
+      notifyUrl: string;
+      /**
+       * 单笔上限（分）—— 场景硬上限，**以商户平台「商家转账」页显示为准**
+       * （「分销返佣」500 元/笔；「佣金报酬」额度更高，但同一用户单日另有上限）
+       */
+      maxFen: number;
+      /** 是否传收款人姓名（≥2000 元微信强制；开了才能申请电子回单） */
+      sendUserName: boolean;
+      /** 「佣金报酬」报备的岗位类型（info_type=岗位类型，1–15 字符，须与审核资料一致） */
+      reportJobType: string;
+      /** 「佣金报酬」报备的报酬说明（info_type=报酬说明，1–32 字符） */
+      reportJobDesc: string;
+    };
   };
   flex: {
     name: string;
@@ -45,6 +72,21 @@ export interface WechatConfig {
     serviceFeeRate: number;
   };
   subscribe: { templates: Record<string, string> };
+}
+
+/**
+ * 转账回调地址：优先读 `WXPAY_TRANSFER_NOTIFY_URL`，否则由 `WXPAY_NOTIFY_URL` 派生
+ *
+ * ⭐ 刻意**不新增必配项**：两个回调必然同域同前缀（都在 `api/v1/pay/` 下），
+ *    让运营多记一个地址，就多一次「配了却漏了」的机会 —— 而漏配的表现是
+ *    「团长钱到了、平台账没动」，只能靠对账事后发现。
+ *    派生失败（原地址不是 `…/pay/notify`）则留空，由 `RealWxTransferProvider` 显式告警。
+ */
+function deriveTransferNotifyUrl(notifyUrl?: string): string {
+  const base = (notifyUrl ?? '').trim();
+  if (!base) return '';
+  if (!/\/pay\/notify\/?$/.test(base)) return '';
+  return base.replace(/\/pay\/notify\/?$/, '/pay/transfer-notify');
 }
 
 export default registerAs('wechat', (): WechatConfig => ({
@@ -64,6 +106,28 @@ export default registerAs('wechat', (): WechatConfig => ({
     autoFetchCert: !['0', 'false', 'FALSE'].includes(process.env.WXPAY_AUTO_FETCH_CERT ?? ''),
     publicKeyPath: process.env.WXPAY_PUBLIC_KEY_PATH ?? '',
     publicKeyId: process.env.WXPAY_PUBLIC_KEY_ID ?? '',
+    apiBase: process.env.WXPAY_API_BASE ?? 'https://api.mch.weixin.qq.com',
+    transfer: {
+      // 显式写 `1` / `true` 才开（默认关：没申请权限时不该能点出一个出错按钮）
+      enabled: ['1', 'true', 'TRUE'].includes(process.env.WXPAY_TRANSFER_ENABLED ?? ''),
+      sceneId: process.env.WXPAY_TRANSFER_SCENE_ID ?? '',
+      notifyUrl:
+        process.env.WXPAY_TRANSFER_NOTIFY_URL ??
+        deriveTransferNotifyUrl(process.env.WXPAY_NOTIFY_URL),
+      /**
+       * ⛔ 默认取 **20_000 分（200 元）**，不是 500 元：那是旧版「分销返佣」的单笔上限。
+       *    新版商家转账默认额度就是「单笔 200 / 单日单用户 2000 / 单日 5 万」，
+       *    而**「修改额度」页里单笔最高也只能设到 200**，想更高必须走
+       *    「提高限制额度」（补场景资料 + 安全配置升到「高」）并等审核。
+       *    ⇒ 提额审核通过后，把本项配成新的上限（如 2000 元填 200000），
+       *      否则运营点「发起转账」会被本地闸门拦下（拦得对，但会让人以为功能坏了）。
+       */
+      maxFen: Number(process.env.WXPAY_TRANSFER_MAX_FEN ?? 20_000),
+      sendUserName: ['1', 'true', 'TRUE'].includes(process.env.WXPAY_TRANSFER_SEND_USER_NAME ?? ''),
+      // 「佣金报酬」强制两条报备；岗位名与审核资料不符会被认为「场景报备不实」，故可覆盖
+      reportJobType: process.env.WXPAY_TRANSFER_REPORT_JOB_TYPE ?? '团长',
+      reportJobDesc: process.env.WXPAY_TRANSFER_REPORT_JOB_DESC ?? '团长推广佣金',
+    },
   },
   flex: {
     name: process.env.FLEX_PLATFORM_NAME ?? '',

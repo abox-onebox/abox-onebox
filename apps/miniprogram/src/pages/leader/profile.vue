@@ -163,82 +163,35 @@
           </button>
         </view>
 
-        <!-- 提现账户 -->
+        <!--
+          到账方式（2026-12-10 起只发微信零钱）
+
+          ⛔ 原来的「提现账户」是**银行卡 / 支付宝账号录入**：平台没走灵活用工、
+             也没有代发通道，收上来的卡号根本打不出去。界面留着它等于承诺一件
+             做不到的事，所以整块换成只读说明，连输入框一起删掉。
+        -->
         <view class="menu" hover-class="menu--hover" @tap="toggle('payout')">
           <text class="menu__label"
-            ><text class="abi abi-16">{{ I.withdraw }}</text> 提现账户</text
+            ><text class="abi abi-16">{{ I.withdraw }}</text> 到账方式</text
           >
-          <text class="menu__value">
-            {{ profile.payoutBound ? displayOr(profile.payoutAccount) : '未绑定' }}
-          </text>
+          <text class="menu__value">微信零钱</text>
           <text class="menu__arrow" :class="{ 'menu__arrow--open': open === 'payout' }"
             ><text class="abi abi-16">{{ I.chev }}</text></text
           >
         </view>
         <view v-if="open === 'payout'" class="panel">
-          <view class="field">
-            <text class="field__label">类型</text>
-            <view class="picks">
-              <view
-                v-for="t in payoutTypes"
-                :key="t.value"
-                class="picks__item"
-                :class="{ 'is-active': form.payoutType === t.value }"
-                @tap="form.payoutType = t.value"
-              >
-                <text class="picks__label">{{ t.label }}</text>
-              </view>
-            </view>
-          </view>
-
-          <view class="field">
-            <text class="field__label">账号</text>
-            <input
-              v-model="form.payoutAccount"
-              class="field__input"
-              type="text"
-              maxlength="64"
-              :placeholder="profile.payoutBound ? '重新录入完整账号' : '银行卡号 / 支付宝账号'"
-              placeholder-class="field__ph"
-            />
-          </view>
-
-          <view class="field">
-            <text class="field__label">收款人</text>
-            <input
-              v-model="form.payoutName"
-              class="field__input"
-              type="text"
-              maxlength="32"
-              :placeholder="profile.payoutName || '与账号实名一致'"
-              placeholder-class="field__ph"
-            />
-          </view>
-
-          <view class="field">
-            <text class="field__label">身份证号</text>
-            <input
-              v-model="form.idCard"
-              class="field__input"
-              type="idcard"
-              maxlength="18"
-              :placeholder="profile.idCardBound ? profile.idCard || '' : '18 位身份证号'"
-              placeholder-class="field__ph"
-            />
-          </view>
-
           <text class="field__note">
-            账号与身份证号保存后只回显脱敏形式（如 6217****0123 /
-            110****002X），再次修改须完整重新录入。
+            佣金审批通过后直接转入你的微信零钱，不需要填写银行卡号或支付宝账号。
           </text>
 
           <text class="field__note">
-            身份证号用于佣金发放的实名核验与个税依法申报，仅平台内部与税务报送使用。
+            到账后可在微信「我 → 服务 → 钱包」查看；从零钱再提现到银行卡由微信收取 0.1%
+            手续费，与本平台无关。
           </text>
 
-          <button class="btn btn--gold btn--block" hover-class="btn--hover" @tap="savePayout">
-            保存提现账户
-          </button>
+          <text class="field__note">
+            佣金发放所需的实名信息（姓名与证件号）由平台统一登记，如需补充请联系客服。
+          </text>
         </view>
 
         <!-- 团长合作协议 -->
@@ -335,10 +288,11 @@
  * ⚠️ L15 的 DTO 刻意**不含 `buildingId`**，且服务端 `forbidNonWhitelisted: true` ——
  *    只提交发生变化的字段，不要整表回传。原型的「切换办公楼」实装为**引导到客服**
  *    （变更须运营审核），不做一个点了没用的假入口。
- * ⚠️ 收款方式 `payoutAccount` 与身份证号 `idCard` 服务端都是**存全号、出参脱敏**
- *    （2026-12-09 / 12-10 反转了早期「落库前脱敏」的做法：脱敏存储会让出款清单
- *    导不出账号、税务报送报不出证件号）。所以回显值带 `****` 属预期，
- *    再次修改时需**完整重新录入** —— 把脱敏值当全号提交会被服务端 10001 拦下。
+ * ⛔ **收款方式与本页无关了**（2026-12-10 晚）：佣金一律进微信零钱，
+ *    收款人身份是登录时的 `openid`，团长没有可绑的东西 ⇒ 本页原「提现账户」面板
+ *    已改成只读的「到账方式」说明。`ab_team_leader.payout_*` 只剩历史意义。
+ * ⚠️ 证件号（`idCard`）服务端同样「存全号、出参脱敏」，但本页**不采集**：
+ *    微信审核判「小程序收集用户身份信息」为平台不支持，改由运营在后台录入。
  * ⚠️ 「累计佣金」字段 `totalCommission` 是**元·字符串**（历史遗留），不是整数分，
  *    故单独走 `totalCommissionText` 加千分位；其余统计为数字。
  *
@@ -363,7 +317,7 @@ import {
   signAgreement,
   updateLeaderProfile,
 } from '@/api/leader';
-import type { LevelRulesResult, LeaderProfile, PayoutType, QuitBlocker } from '@/api/leader';
+import type { LevelRulesResult, LeaderProfile, QuitBlocker } from '@/api/leader';
 import { fetchMe } from '@/api/auth';
 import { uploadAvatar } from '@/api/user';
 import { ApiError } from '@/api/request';
@@ -373,11 +327,6 @@ import { useUserStore } from '@/stores/user';
 import { displayOr, formatDateTime, maskPhone, uuid } from '@/utils/format';
 import { navigateTo, switchTab } from '@/utils/router';
 import { ABOX_ICON_CHARS as I, ABOX_RUNTIME_COLORS } from '@abox/shared-utils';
-
-const payoutTypes: Array<{ label: string; value: PayoutType }> = [
-  { label: '银行卡', value: 'bank' },
-  { label: '支付宝', value: 'alipay' },
-];
 
 const { run, loading } = useRequest();
 const leaderStore = useLeaderStore();
@@ -420,11 +369,6 @@ const open = ref<'' | 'phone' | 'payout' | 'agree' | 'quit'>('');
 const form = reactive({
   phone: '',
   floor: '',
-  payoutType: 'bank' as PayoutType,
-  payoutAccount: '',
-  payoutName: '',
-  /** 18 位身份证号（2026-12-10）· 留空 = 本次不改 */
-  idCard: '',
 });
 
 /**
@@ -494,7 +438,6 @@ async function reload(): Promise<void> {
     ]);
     profile.value = p;
     rules.value = r;
-    form.payoutType = p.payoutType ?? 'bank';
   } catch (e) {
     toastApiError(e, '团长资料加载失败');
   }
@@ -520,45 +463,6 @@ async function saveProfile(): Promise<void> {
     form.phone = '';
     form.floor = '';
     uni.showToast({ title: '已保存', icon: 'none' });
-  } catch (e) {
-    toastApiError(e, '保存失败');
-  }
-}
-
-/**
- * 保存提现账户（收款方式 + 身份证号 · 2026-12-10 合并为一个动作）
- *
- * ⚠️ 前端只做**形态**校验（18 位数字、末位可为 X）。校验位、出生日期、
- *    「别把脱敏值当全号提交」三条判据全在服务端 `checkIdCard()` ——
- *    端上写一份必然漂移，而漂移的表现是「端上放行、服务端 400」。
- * ⚠️ 身份证号**留空 = 本次不改**（不是清空）：证件号没有「解绑」语义。
- */
-async function savePayout(): Promise<void> {
-  const account = form.payoutAccount.trim();
-  const name = form.payoutName.trim();
-  const idCard = form.idCard.trim().toUpperCase();
-  if (!account || account.length < 4) {
-    uni.showToast({ title: '请填写完整收款账号', icon: 'none' });
-    return;
-  }
-  if (idCard && !/^\d{17}[\dX]$/.test(idCard)) {
-    uni.showToast({ title: '身份证号应为 18 位，末位可为 X', icon: 'none' });
-    return;
-  }
-
-  try {
-    profile.value = await run(() =>
-      updateLeaderProfile({
-        payoutType: form.payoutType,
-        payoutAccount: account,
-        payoutName: name || undefined,
-        idCard: idCard || undefined,
-      }),
-    );
-    form.payoutAccount = '';
-    form.payoutName = '';
-    form.idCard = '';
-    uni.showToast({ title: '提现账户已保存', icon: 'none' });
   } catch (e) {
     toastApiError(e, '保存失败');
   }

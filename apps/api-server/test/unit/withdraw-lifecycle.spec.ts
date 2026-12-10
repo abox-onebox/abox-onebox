@@ -157,6 +157,8 @@ function harness(input: { row: Partial<Row>; bal: Partial<Bal> | null; affected?
         return { delivered: true, ok: true };
       },
     } as never,
+    // 2026-12-10：第 8 个参数 = 微信商家转账编排（本套件不跑自动通道，给空实现）
+    {} as never,
   );
 
   /** 恒等式：`total_in − total_out === balance + frozen`（三条不变量被破坏时必红） */

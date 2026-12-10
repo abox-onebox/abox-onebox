@@ -1,22 +1,171 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+import { ErrorCode } from '../../common/constants/error-code';
+import { BizException } from '../../common/exceptions/biz.exception';
+import { money } from '../../common/utils/money';
+import {
+  TransferNotifyResult,
+  TransferQueryResult,
+  TransferResult,
+  WX_TRANSFER_PROVIDER,
+  WxTransferProvider,
+} from '../../providers/wx-transfer/wx-transfer.provider';
+
 /**
- * ⚠️ **未实装 · 占位骨架**（内容只有 `export {}`，全仓 **0 引用**，已机械核对）
+ * 团长佣金出款 · 通道编排（C11 · 2026-12-10 实装，此前只有 `export {}`）
  *
- * 本文件来自《项目目录结构 v2.0》的骨架清单。**文件名描述的是「计划」，不是「事实」** ——
- * 勿据此文件判断项目具备该能力。
+ * ## 本文件只管三件事
  *
- * 真实实现：**⚠️ 有意保留的契约占位（勿删）** —— C11 出款能力由 `modules/finance/withdraw-admin.service.ts`（D45/D46 审批与打款）+ `commission.service.ts`（佣金两段式）落地；本文件登记在《开发基线冻结清单》里
+ *   1. **门禁**：通道是否开通、单笔是否超场景上限、openid 有没有 —— 任一不满足就
+ *      **可读地拒绝**，绝不「先发出去看微信报什么错」；
+ *   2. **调通道**：`transfer / query / parseNotify` 原样透出，不做二次翻译；
+ *   3. **不写库**：状态流转全部留在 `WithdrawAdminService`
+ *      （它持有 `releaseFrozen` 这个**唯一的资金收口**）。若这里也改状态，
+ *      「谁改的余额」就会出现第二个答案 —— 那正是本项目三条资金不变量最怕的形态。
  *
- * 原骨架说明（原文件声明，未实装）：
- *   modules/finance/payout.service.ts —— 佣金出款（C11）占位骨架，开发阶段实现
- *   职责：
- *   1. 提现审批通过后，按团长 + 批次汇总生成 PayoutBatch（deduct 佣金余额）
- *   2. 导出打款清单（CSV / XLSX），交运营提交灵活用工平台
- *   3. 登记平台回执（到账 / 失败），回写 PayoutBatchStatus
- *   4. 记录代扣税额（tax_withheld_amount）以便核算团长税后到手金额
- *   通道抽象见 shared-types 的 PayoutChannel；一期走 FLEX_MANUAL。
- *   权威口径：交接包 v1.3 C11 · 接口规范 §4.4（D45 / D46 / W3）
+ * ## ⛔ 为什么「未开通」必须显式拒绝，而不是静默换 mock
  *
- * 核对方式：`tests/tools/dead-files-scan.mjs`（有效代码 ≤3 行 + 仅 `export {}` + 引用数 0）
- * 复活方式：若确要在此文件落地实现，**先删掉本段头注释**（否则会被继续当空壳扫出来）。
+ * 生产环境里用 mock 顶替真通道的后果：提现单变 `success`、团长收到「已到账」通知、
+ * 而**钱一分没动**。这不是「功能没上线」，是**账实不符且无人报警**。
+ * 2026-11-18 的 `WX_NOTIFY_PROVIDER` 就是这样静默了 6 个通知场景（见
+ * `providers.module.ts` 注释），所以此处宁可让运营看到一句「转账通道未开通」，
+ * 也不给一个假的绿灯。
+ *
+ * ## 本期代扣恒为 0（有依据，不是偷懒）
+ *
+ * 16 号公告的累计预扣法下，月佣金 ≤6250 元者 `累计收入×80% ≤ 5000 = 月减除费用`
+ * ⇒ 应纳税所得额为 0 ⇒ 预扣税额为 0。本平台团长月佣金在 2–310 元量级，
+ * 因此发起转账的金额就是申请金额，不再单列代扣。
+ * ⚠️ 若将来出现月佣金 >6250 元的团长，**必须先在发起环节扣税再转账**；
+ *    发全额再另行代缴，等于平台替团长垫税，而垫出去的钱没有收回路径。
  */
-export {};
+@Injectable()
+export class PayoutService {
+  private readonly logger = new Logger(PayoutService.name);
+
+  /** 单笔上限（分）—— 转账场景的硬上限，由 `WXPAY_TRANSFER_MAX_FEN` 配置 */
+  readonly maxFen: number;
+
+  private readonly enabled: boolean;
+
+  constructor(
+    @Inject(WX_TRANSFER_PROVIDER) private readonly channel: WxTransferProvider,
+    private readonly config: ConfigService,
+  ) {
+    // mock 通道不受开关约束：本地开发不该被「没申请权限」挡住
+    this.enabled =
+      config.get<boolean>('wechat.pay.transfer.enabled') === true || this.channel.isMock;
+    // 与 config 同源兜底：新版商家转账默认单笔 200 元
+    this.maxFen = config.get<number>('wechat.pay.transfer.maxFen') ?? 20_000;
+  }
+
+  /** 通道是否可用 */
+  get isReady(): boolean {
+    return this.enabled;
+  }
+
+  get isMock(): boolean {
+    return this.channel.isMock;
+  }
+
+  /**
+   * 门禁（**调用通道前**必须过）
+   *
+   * @throws BizException(`PAY_CREATE_FAILED`) 通道未开通 / 缺 openid
+   * @throws BizException(`PARAM_INVALID`)     金额为 0 或超场景上限
+   */
+  assertCanPay(args: { openid?: string | null; amountFen: number }): void {
+    if (!this.enabled) {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        '转账通道未开通：需先在微信支付商户平台申请「商家转账」，' +
+          '并配置 WXPAY_TRANSFER_ENABLED=1 与 WXPAY_TRANSFER_SCENE_ID',
+        undefined,
+        { field: 'channel', enabled: false },
+      );
+    }
+    if (!args.openid) {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        '该团长没有 openid（不是从小程序进入的用户），无法走微信零钱转账；' +
+          '请改为人工打款并登记回执',
+        undefined,
+        { field: 'openid' },
+      );
+    }
+    if (args.amountFen <= 0) {
+      throw new BizException(ErrorCode.PARAM_INVALID, '转账金额必须大于 0', undefined, {
+        field: 'amountFen',
+        amountFen: args.amountFen,
+      });
+    }
+    if (args.amountFen > this.maxFen) {
+      throw new BizException(
+        ErrorCode.PARAM_INVALID,
+        `单笔 ¥${money(args.amountFen / 100)} 超过通道上限 ¥${money(this.maxFen / 100)}：` +
+          '这是微信商户平台「商家转账 → 转账额度」里的单笔上限（默认 200 元），' +
+          '不是代码限制。需在商户平台点「修改额度 → 提高限制额度」补场景资料并通过审核，' +
+          '再同步调整 WXPAY_TRANSFER_MAX_FEN；在此之前请拆成多笔提现',
+        undefined,
+        { field: 'amountFen', amountFen: args.amountFen, maxFen: this.maxFen },
+      );
+    }
+  }
+
+  /**
+   * 发起转账
+   *
+   * ⛔ `outBillNo` 必须是提现单号：微信明确「遇到错误码不许换单重试」，
+   *    换号重试 = 二次出款（见 `wx-transfer.provider.ts` 头注的幂等铁则）。
+   */
+  async submit(args: {
+    outBillNo: string;
+    openid: string;
+    amountFen: number;
+    remark: string;
+    userName?: string | null;
+    /** 「佣金报酬」场景必传的两条报备（岗位类型 + 报酬说明） */
+    reportInfos?: Array<{ infoType: string; infoContent: string }>;
+  }): Promise<TransferResult> {
+    this.assertCanPay({ openid: args.openid, amountFen: args.amountFen });
+
+    try {
+      return await this.channel.transfer({
+        outBillNo: args.outBillNo,
+        openid: args.openid,
+        amountFen: args.amountFen,
+        remark: args.remark,
+        userName: args.userName ?? undefined,
+        reportInfos: args.reportInfos,
+      });
+    } catch (e) {
+      /**
+       * 通道抛错 ≠ 没发出去：微信可能已受理，只是响应丢了。
+       * ⇒ 这里把**原因**原样带出（含 HTTP 状态与微信错误码），由调用方先 `query()`
+       *   确认，明确为 `FAIL` 才允许人工干预。
+       */
+      this.logger.error(
+        `发起转账失败 outBillNo=${args.outBillNo} 金额=${args.amountFen}分：${(e as Error).message}`,
+      );
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        `微信转账未受理：${(e as Error).message}。⚠️ 请先用「查询转账结果」确认，` +
+          '不要直接换单重发（可能重复出款）',
+        undefined,
+        { field: 'outBillNo', outBillNo: args.outBillNo },
+      );
+    }
+  }
+
+  async query(outBillNo: string): Promise<TransferQueryResult> {
+    return this.channel.query(outBillNo);
+  }
+
+  async parseNotify(
+    headers: Record<string, unknown>,
+    rawBody: string,
+  ): Promise<TransferNotifyResult> {
+    return this.channel.parseNotify(headers, rawBody);
+  }
+}

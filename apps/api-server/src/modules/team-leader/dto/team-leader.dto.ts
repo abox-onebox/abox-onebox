@@ -148,20 +148,13 @@ export class UpdateLeaderProfileReqDto {
   payoutName?: string;
 
   /**
-   * 身份证号（2026-12-10）
+   * ⛔ **刻意不含 `idCard`**（2026-12-10 晚移除，原本当天上午刚加）
    *
-   * ⚠️ DTO 这里**只挡形态**（长度 + 字符集），真正的判据在 `checkIdCard()`：
-   *    校验位、出生日期、拒绝脱敏值三条都必须在服务层做 —— 放 DTO 里会和
-   *    「显式清空 = 解绑」分支打架（清空时不该进校验）。
+   * 微信审核把「小程序收集、存储用户身份信息」判为平台暂不支持
+   * （《常见拒绝情形 3.4》，社区实测反复申诉无效）⇒ 小程序端不再采集证件号。
+   * 唯一写入点改为后台 `PUT /admin/leaders/:id`（`UpdateLeaderDto.idCard`），
+   * 由运营录入。**别把这个字段加回来** —— 加回就等于把审核风险搬回线上。
    */
-  @ApiPropertyOptional({
-    description: '身份证号（存全号，出参脱敏；末位可为 X）',
-    example: '11010519491231002X',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(32)
-  idCard?: string;
 }
 
 /**

@@ -207,7 +207,8 @@
               {{ displayOr(asRow(row).receiveName) }}
               <span class="stack__sub">· {{ asRow(row).receiveTypeText }}</span>
             </span>
-            <span class="stack__sub mono">{{ asRow(row).receiveAccount }}</span>
+            <!-- 微信零钱单没有账号（收款人身份是 openid，后端持有），显示「—」 -->
+            <span class="stack__sub mono">{{ asRow(row).receiveAccount || '—' }}</span>
           </div>
         </template>
       </el-table-column>
@@ -244,7 +245,7 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
           <template v-if="asRow(row).canApprove || asRow(row).canReject">
             <el-button
@@ -258,6 +259,18 @@
             <el-button link type="danger" @click="openReject(asRow(row))">驳回</el-button>
           </template>
           <template v-else-if="asRow(row).canMarkPaid || asRow(row).canMarkFailed">
+            <!-- ⭐ 自动通道（2026-12-10）：通道未开通时不显示，绝不给一个点了必报错的按钮 -->
+            <el-button
+              v-if="transferCap.enabled"
+              link
+              type="success"
+              @click="doTransfer(asRow(row))"
+            >
+              发起转账
+            </el-button>
+            <el-button v-if="transferCap.enabled" link @click="doQueryTransfer(asRow(row))">
+              查结果
+            </el-button>
             <el-button link type="primary" @click="openPaid(asRow(row))">到账登记</el-button>
             <el-button link type="danger" @click="openFail(asRow(row))">打款失败</el-button>
           </template>
@@ -300,7 +313,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="收款人">
             {{ displayOr(current.receiveName) }} · {{ current.receiveTypeText }} ·
-            <span class="mono">{{ current.receiveAccount }}</span>
+            <span class="mono">{{ current.receiveAccount || '—' }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="申请金额">
             <b class="amount">{{ fenToCny(current.amountFen) }}</b>
@@ -383,7 +396,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="收款人">
             {{ displayOr(current.receiveName) }} ·
-            <span class="mono">{{ current.receiveAccount }}</span>
+            <span class="mono">{{ current.receiveAccount || '—' }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="申请金额">
             <b class="amount">{{ fenToCny(current.amountFen) }}</b>
@@ -502,18 +515,22 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 
 import {
   approveWithdrawal,
   fetchAdminWithdrawals,
+  getWithdrawTransferCapability,
+  initiateWithdrawTransfer,
   markWithdrawalFailed,
   markWithdrawalPaid,
+  queryWithdrawTransfer,
   rejectWithdrawal,
   type WithdrawRow,
   type WithdrawStatusValue,
   type WithdrawSummary,
   type WithdrawTabValue,
+  type WithdrawTransferCapability,
 } from '@/api/finance';
 import { ApiError, http } from '@/api/request';
 import { displayOr, fenToCny, formatDateTime, yuanToFen } from '@/utils/format';
@@ -524,6 +541,22 @@ const loading = ref(false);
 const submitting = ref(false);
 const rows = ref<WithdrawRow[]>([]);
 const total = ref(0);
+
+/**
+ * 自动出款通道能力（2026-12-10）
+ *
+ * ⭐ 默认 `enabled=false`：能力还没从服务端读回来时，**先不显示**「发起转账」。
+ *    反过来（默认 true）在通道未开通的机器上会闪一下按钮，点下去必报错 ——
+ *    「先乐观后纠错」在资金动作上不成立。
+ */
+const transferCap = ref<WithdrawTransferCapability>({
+  channel: 'WECHAT_TRANSFER',
+  enabled: false,
+  isMock: false,
+  maxFen: 0,
+  maxYuan: '0.00',
+  note: '',
+});
 const activeTab = ref<WithdrawTabValue>('review');
 const statusOptions = ref<Array<{ value: string; label: string }>>([]);
 
@@ -742,6 +775,77 @@ function failMsg(e: unknown, fallback: string): string {
   return e instanceof ApiError ? e.message : fallback;
 }
 
+// ---------------------------------------------------------------- 自动出款（微信「商家转账」）
+
+/**
+ * 读通道能力（决定是否显示「发起转账」）
+ *
+ * ⚠️ 读不到就当**未开通**：宁可少一个按钮，也不要给一个点了必报错的。
+ */
+async function loadTransferCapability(): Promise<void> {
+  try {
+    transferCap.value = await getWithdrawTransferCapability();
+  } catch {
+    transferCap.value.enabled = false;
+  }
+}
+
+/**
+ * 发起转账（真钱动作，必带二次确认）
+ *
+ * ⛔ 单号即幂等键（`out_bill_no = 提现单号`），重复点击**不会**产生第二笔转账 —— 这点写进确认框，
+ *    否则运营第一反应永远是「刚才是不是没点上」。
+ */
+async function doTransfer(row: WithdrawRow): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `将向团长发起微信零钱转账 ¥${fenToCny(row.amountFen)}（单号 ${row.withdrawNo}）。\n` +
+        `单笔上限 ¥${transferCap.value.maxYuan}。单号即幂等键，重复点击不会重复出款。`,
+      '发起转账',
+      { confirmButtonText: '确认发起', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch {
+    return; // 取消
+  }
+
+  submitting.value = true;
+  try {
+    const res = await initiateWithdrawTransfer(row.id);
+    if (res.status === 'success') {
+      ElMessage.success(`已到账；${res.tips}`);
+    } else {
+      ElMessage.success(`已发起（${res.state}）；${res.tips}`);
+      if (res.packageInfo) {
+        // packageInfo 是团长收款页凭据 —— 运营看得到才知道「他没点收款」不是系统坏了
+        ElMessage.info('团长需在提现记录点「收款」，钱才会进零钱；超时未点会自动撤销并解冻');
+      }
+    }
+    await reload();
+  } catch (e) {
+    ElMessage.error(failMsg(e, '发起转账失败'));
+  } finally {
+    submitting.value = false;
+  }
+}
+
+/** 查询转账结果（报错后**先查单**，微信明确要求不许直接换单重试） */
+async function doQueryTransfer(row: WithdrawRow): Promise<void> {
+  submitting.value = true;
+  try {
+    const res = await queryWithdrawTransfer(row.id);
+    if (res.found) {
+      ElMessage.success(`微信侧状态：${res.state}；${res.tips}`);
+    } else {
+      ElMessage.warning(res.tips);
+    }
+    await reload();
+  } catch (e) {
+    ElMessage.error(failMsg(e, '查询转账结果失败'));
+  } finally {
+    submitting.value = false;
+  }
+}
+
 // ---------------------------------------------------------------- 四动作
 
 function openApprove(row: WithdrawRow): void {
@@ -867,6 +971,8 @@ onMounted(() => {
   if (kw) query.keyword = kw;
   const tab = String(route.query.tab ?? '').trim() as WithdrawTabValue;
   if (['review', 'payout', 'done', 'all'].includes(tab)) activeTab.value = tab;
+  // 通道能力与列表并行拉：它只决定按钮显隐，不该拖慢首屏
+  loadTransferCapability();
   reload();
 });
 </script>

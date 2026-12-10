@@ -16,7 +16,7 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { maskAccount, maskIdCard, maskPhone } from '../../common/utils/crypto';
+import { checkIdCard, maskAccount, maskIdCard, maskPhone } from '../../common/utils/crypto';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { toFen } from '../../common/utils/money';
 import { normalizePage, paginate, PageResult } from '../../common/utils/response';
@@ -778,6 +778,30 @@ export class LeaderAdminService {
     if (dto.floor !== undefined && (dto.floor || null) !== (leader.floor ?? null)) {
       changes.push(`楼层 ${leader.floor ?? '—'} → ${dto.floor || '—'}`);
       leader.floor = dto.floor || null;
+    }
+
+    /**
+     * 证件号（后台补录 · **全平台唯一写入点**，2026-12-10 晚）
+     *
+     * ⛔ 小程序端**不再采集**：微信审核把「小程序收集、存储用户身份信息」
+     *    判为平台暂不支持（《常见拒绝情形 3.4》），社区实测反复申诉无效。
+     *    ⇒ 证件号由运营在详情页录入（团长本人线下/企微提供）。
+     *
+     * ⚠️ 空白串 = 本次不改，不是清空：证件号没有「解绑」语义，
+     *    清掉等于抹掉已用于个税申报的凭证。
+     * ⚠️ 变更日志用 `maskIdCard`（脱敏），操作日志不该出现完整证件号。
+     */
+    if (dto.idCard !== undefined && dto.idCard.trim()) {
+      const chk = checkIdCard(dto.idCard);
+      if (chk.error) {
+        throw new BizException(ErrorCode.PARAM_INVALID, chk.error, undefined, { field: 'idCard' });
+      }
+      if (chk.value !== (leader.idCard ?? null)) {
+        changes.push(
+          `证件号 ${leader.idCard ? maskIdCard(leader.idCard) : '—'} → ${maskIdCard(chk.value)}`,
+        );
+        leader.idCard = chk.value;
+      }
     }
 
     if (!changes.length) {

@@ -127,8 +127,10 @@ describe('TeamLeaderService.updateProfile：落库全号 / 出参脱敏', () => 
   });
 });
 
-describe('WithdrawService.apply：提单存全号 / 出参脱敏', () => {
-  function build() {
+describe('WithdrawService.apply：一律微信零钱（2026-12-10 起）', () => {
+  const OPENID = 'oX7Yz5AbCdEfGhIjKlMnOpQrStUv';
+
+  function build(opts: { openid?: string | null } = {}) {
     const saved: unknown[] = [];
     /** 链式查询构造器：聚合查询与 UPDATE 各一套，按实体类型区分 */
     const chain = (kind: 'agg' | 'upd') => {
@@ -175,19 +177,28 @@ describe('WithdrawService.apply：提单存全号 / 出参脱敏', () => {
       { findAndCount: async () => [[], 0] } as never,
       {} as never,
       {} as never,
+      // userRepo：改走零钱后，收款人身份由 openid 决定
+      {
+        findOne: async () => ({ openid: opts.openid === undefined ? OPENID : opts.openid }),
+      } as never,
       {
         minWithdraw: async () => 0,
         withdrawDailyLimit: async () => 2000,
         withdrawDailyCount: async () => 1,
-        payoutChannel: async () => 'FLEX_MANUAL',
       } as never,
+      { get: () => undefined } as never,
     );
     return { svc, saved };
   }
 
+  /**
+   * ⚠️ 团长档案里还留着历史银行卡（生产真实存在）——
+   *    本组用例证明「档案里有卡」不再影响提现走哪条路。
+   */
   const leader = {
     id: 7,
     userId: 1118,
+    realName: '柯昌学',
     payoutType: 'bank',
     payoutAccount: FULL_CARD,
     payoutName: '柯昌学',
@@ -200,38 +211,43 @@ describe('WithdrawService.apply：提单存全号 / 出参脱敏', () => {
       unknown
     >;
 
-  it('提现单落库是全号（出款清单才打得出去）', async () => {
+  it('提现单落库：收款方式是微信零钱，账号位存 openid（转账定位键）', async () => {
     const { svc, saved } = build();
     await svc.apply(leader, { amount: 2.06 } as never);
     const row = withdrawOf(saved);
-    expect(row.receiveAccount).toBe(FULL_CARD);
-    expect(row.receiveAccount).not.toContain('*');
+    expect(row.receiveType).toBe('wechat');
+    expect(row.receiveAccount).toBe(OPENID);
+    // ⛔ 绝不能落银行卡：那张卡打不出去（无代发通道）
+    expect(row.receiveAccount).not.toBe(FULL_CARD);
+    expect(row.payoutChannel).toBe('WECHAT_TRANSFER');
   });
 
-  it('申请出参是脱敏值', async () => {
-    const { svc } = build();
-    const res = (await svc.apply(leader, { amount: 2.06 } as never)) as {
-      receiveAccount: string;
-    };
-    expect(res.receiveAccount).toBe(MASKED_CARD);
+  it('入参传银行卡也不生效（写死零钱，入参可伪造）', async () => {
+    const { svc, saved } = build();
+    await svc.apply(leader, { amount: 1, receiveType: 'bank', receiveAccount: FULL_CARD } as never);
+    const row = withdrawOf(saved);
+    expect(row.receiveType).toBe('wechat');
+    expect(row.receiveAccount).toBe(OPENID);
   });
 
-  it('已绑定值是历史脱敏值 → 40007（端上据此送去绑定页）', async () => {
-    const { svc } = build();
-    const stale = { ...leader, payoutAccount: '1360****0001' } as unknown as TeamLeader;
-    await expect(svc.apply(stale, { amount: 1 } as never)).rejects.toMatchObject({
+  it('没有 openid → 40007（收不了钱，提单前就拦住）', async () => {
+    const { svc } = build({ openid: null });
+    await expect(svc.apply(leader, { amount: 1 } as never)).rejects.toMatchObject({
       code: ErrorCode.PAYOUT_NOT_BOUND,
     });
   });
 
-  it('本次入参带 * → 10001（用户刚填错，原地重填）', async () => {
+  it('申请出参不暴露 openid（团长只需知道「微信零钱」）', async () => {
     const { svc } = build();
-    await expect(
-      svc.apply(leader, { amount: 1, receiveAccount: MASKED_CARD } as never),
-    ).rejects.toMatchObject({ code: ErrorCode.PARAM_INVALID });
+    const res = (await svc.apply(leader, { amount: 2.06 } as never)) as {
+      receiveAccount: string;
+      receiveType: string;
+    };
+    expect(res.receiveType).toBe('wechat');
+    expect(res.receiveAccount).toBe('');
   });
 
-  it('余额不足仍然是 50004（不让账号判据掩盖真正的拒绝原因）', async () => {
+  it('余额不足仍然是 50004（不让 openid 判据掩盖真正的拒绝原因）', async () => {
     const { svc } = build();
     await expect(svc.apply(leader, { amount: 99 } as never)).rejects.toMatchObject({
       code: ErrorCode.WITHDRAW_BALANCE_NOT_ENOUGH,
@@ -247,6 +263,7 @@ describe('WithdrawAdminService.decorate：后台出参同样脱敏', () => {
       { find: async () => [] } as never,
       { find: async () => [] } as never,
       { find: async () => [] } as never,
+      {} as never,
       {} as never,
       {} as never,
     );

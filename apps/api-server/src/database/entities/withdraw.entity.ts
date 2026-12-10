@@ -90,6 +90,22 @@ export class Withdraw {
   })
   payoutBatchNo?: string | null;
 
+  /**
+   * 微信「商家转账」待确认收款凭据
+   *
+   * 只在发起转账的响应里出现一次；团长要在 24 小时内用它
+   * （`wx.requestMerchantTransfer({ package })`）确认收款，否则单据自动撤销。
+   * 存不下来 = 钱发出去了但没人领得走。
+   */
+  @Column({
+    name: 'package_info',
+    type: 'varchar',
+    length: 512,
+    nullable: true,
+    comment: '微信商家转账待确认收款 packageInfo（仅 WAIT_USER_CONFIRM 有值，24h 过期）',
+  })
+  packageInfo?: string | null;
+
   /** ---- 收款信息（**全号存储** · 2026-12-09 起；出参一律脱敏） ---- */
   @Column({ name: 'receive_type', type: 'varchar', length: 16, default: 'bank' })
   receiveType!: string;

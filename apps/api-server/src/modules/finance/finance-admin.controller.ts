@@ -2,19 +2,23 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
+  HttpCode,
   Param,
   Post,
   Query,
+  Req,
   Res,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 
 import { HEADER } from '@abox/shared-types';
 
-import { CurrentAdmin, Roles } from '../../common/decorators/auth.decorator';
+import { CurrentAdmin, Public, Roles } from '../../common/decorators/auth.decorator';
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import { RawResponse } from '../../common/decorators/raw-response.decorator';
@@ -374,6 +378,62 @@ export class FinanceAdminController {
     return this.withdraw.markPaid(p.id, dto, operatorId, operatorName);
   }
 
+  // ------------------------------------------------------------ D46d 发起转账（自动通道）
+
+  @Get('withdrawals/transfer-capability')
+  @ApiOperation({
+    summary: 'D46d-0 自动出款通道能力（决定后台是否显示「发起转账」）',
+    description:
+      '`enabled=false` 表示微信商家转账未开通/未配置 —— 此时后台只应显示人工「登记到账」，' +
+      '不该给一个点了必报错的按钮。\n\n' +
+      '⭐ 判别口径与 `initiateTransfer` 的门禁**同一个真源**（`PayoutService`），' +
+      '不会出现「按钮亮着但点了报未开通」。\n\n' +
+      '⚠️ 本路由必须是**静态段**且声明在 `withdrawals/:id/*` 之前风格一致的位置 —— ' +
+      '它只有一个段，与 `:id/transfer`（两段）不冲突。',
+  })
+  withdrawalTransferCapability() {
+    return this.withdraw.transferCapability();
+  }
+
+  @Post('withdrawals/:id/transfer')
+  @UseInterceptors(IdempotentInterceptor)
+  @Idempotent({ scope: 'withdraw-transfer', required: false })
+  @Roles(...FUND_ACTION_ROLES)
+  @OperationLog({ module: 'finance', action: '提现发起转账', targetParam: 'id' })
+  @ApiOperation({
+    summary: 'D46d 发起转账（微信「商家转账」· 自动出款）',
+    description:
+      '`approved|paying → paying`，随后由微信回调收口为 `success` / `failed`。\n\n' +
+      '⭐ **单号即幂等键**：`out_bill_no = 提现单号`。同一张单点两次、或回调丢了再点一次，' +
+      '微信看到的是同一个单号，不会产生第二笔转账（微信原文要求「遇到错误码不许换单重试」）。\n\n' +
+      '⭐⭐ **本步不动钱**：`frozen` 保持不变，只把状态推进到 `paying`（它仍算「未完成提现」，' +
+      '所以 C3 退团守卫不会被绕过）。钱真正出账发生在回调触发 `markPaid` 时，' +
+      '走的是人工通道同一个 `releaseFrozen()` —— 三条资金不变量不写第二遍。\n\n' +
+      '⚠️ `state=SUCCESS` 时（用户已授权自动收款）直接收口，不等回调。\n' +
+      '⚠️ `state=WAIT_USER_CONFIRM` 时出参带 `packageInfo`，端上要用它拉起收款页 —— ' +
+      '团长不点，钱就一直挂在微信侧（超时会自动撤销并解冻）。',
+  })
+  initiateWithdrawalTransfer(
+    @Param() p: WithdrawIdParamDto,
+    @CurrentAdmin('username') operatorName: string,
+  ) {
+    return this.withdraw.initiateTransfer(p.id, operatorName);
+  }
+
+  @Get('withdrawals/:id/transfer')
+  @Roles(...FUND_ACTION_ROLES)
+  @ApiOperation({
+    summary: 'D46d-2 查询转账结果（**「不确定发没发出去」时唯一该点的按钮**）',
+    description:
+      '按提现单号查微信侧转账单状态。查到 `SUCCESS` 直接补收口为 `success`；' +
+      '查到 `FAIL`/`CANCELLED` 原路解冻为 `failed`；其它状态只回报、不动账。\n\n' +
+      '⛔ 微信原文：发起转账遇到错误码**先查单、明确失败后才允许换单重试**，' +
+      '否则有重复转账的资金风险。故本端点不是「锦上添花的工具」，是重试前的强制步骤。',
+  })
+  queryWithdrawalTransfer(@Param() p: WithdrawIdParamDto) {
+    return this.withdraw.queryTransfer(p.id);
+  }
+
   // ------------------------------------------------------------ D46c 打款失败（资金动作 · 收窄）
 
   @Post('withdrawals/:id/fail')
@@ -430,5 +490,39 @@ export class FinanceAdminController {
     res.setHeader('X-Row-Count', String(r.count));
     res.setHeader('X-Missing-Id-Card', String(r.missingIdCard));
     return r.csv;
+  }
+}
+
+/**
+ * 微信「商家转账」结果回调（§七 W3）
+ *
+ * ⚠️ **为什么挂在 finance 模块而不是 payment 模块**：
+ *   收口动作是 `WithdrawAdminService.markPaid / markFailed`（它持有唯一的 `releaseFrozen`），
+ *   挂在 `PaymentModule` 就要让 payment 反向依赖 finance —— 而现在依赖方向是
+ *   `OrderModule → FinanceModule` 单向。回调路径本身与支付回调同域（`/pay/*`），
+ *   两条路由前缀相同、段不同，不冲突。
+ *
+ * ⚠️ **`@Public()` 是必须的**：微信不带 JWT。安全性完全由 `parseNotify` 的验签承担
+ *   （RSA-SHA256 + 5 分钟反重放 + AES-256-GCM 解密，拿不到密钥即抛错，
+ *   绝不退化成「跳过验签」——那等于把回调变成免鉴权的改账入口）。
+ *
+ * ⚠️ **应答必须是 HTTP 200 + 裸 `{code,message}`**：`@HttpCode(200)` 管状态码、
+ *   `@RawResponse()` 管不被 `ResponseInterceptor` 包一层。少了任一个，
+ *   微信都判定「通知失败」并按退避重推最多 8 次。
+ */
+@ApiTags('支付')
+@Controller('pay')
+export class TransferNotifyController {
+  constructor(private readonly withdraw: WithdrawAdminService) {}
+
+  @Public()
+  @Post('transfer-notify')
+  @HttpCode(200)
+  @RawResponse()
+  @ApiOperation({ summary: 'W3 微信商家转账结果通知（免 JWT）' })
+  notify(@Headers() headers: Record<string, unknown>, @Req() req: RawBodyRequest<Request>) {
+    // real 模式必须用**原始报文**验签（main.ts 已开 rawBody）
+    const raw = req.rawBody?.toString('utf8') ?? JSON.stringify(req.body ?? {});
+    return this.withdraw.handleTransferNotify(headers, raw);
   }
 }

@@ -167,6 +167,14 @@ export interface LeaderDetail {
     payoutAccount: string | null;
     payoutName: string | null;
     payoutBound: boolean;
+    /**
+     * 证件号（脱敏，如 `110***********002X`）
+     *
+     * ⛔ 小程序端不采集（微信审核政策），唯一写入点是本页「补录」。
+     *    回显永远是脱敏值，录入时须填完整 18 位。
+     */
+    idCard: string | null;
+    idCardBound: boolean;
     lastOrderAt: string | null;
     createdAt: string | null;
   };
@@ -258,6 +266,13 @@ export interface UpdateLeaderPayload {
   level?: string;
   buildingId?: number;
   floor?: string;
+  /**
+   * 证件号（后台补录 · 全平台唯一写入点）
+   *
+   * ⛔ 小程序端不采集（微信审核判「收集用户身份信息」为平台不支持），
+   *    故只能由运营在团长详情页录入。留空 = 本次不改。
+   */
+  idCard?: string;
   reason: string;
 }
 

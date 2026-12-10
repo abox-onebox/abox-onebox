@@ -12,23 +12,18 @@
       </text>
     </view>
 
-    <!-- ② 收款方式（原型未画，实装保留：未绑卡提交必 40007） -->
-    <view class="card" hover-class="card--hover" @tap="goProfile">
+    <!-- ② 到账方式：微信零钱（2026-12-10 起唯一渠道，不用绑卡） -->
+    <view class="card">
       <view class="card__hd">
-        <text class="card__title">收款方式</text>
-        <text class="card__link">{{ bound ? '修改 ›' : '去绑定 ›' }}</text>
+        <text class="card__title">到账方式</text>
       </view>
-      <template v-if="bound">
-        <view class="kv">
-          <text class="kv__k">{{ payoutTypeLabel }}</text>
-          <text class="kv__v">{{ displayOr(profile?.payoutAccount) }}</text>
-        </view>
-        <view v-if="profile?.payoutName" class="kv">
-          <text class="kv__k">收款人</text>
-          <text class="kv__v">{{ profile.payoutName }}</text>
-        </view>
-      </template>
-      <text v-else class="card__warn">尚未绑定收款方式，绑定后才能提现</text>
+      <view class="kv">
+        <text class="kv__k">微信零钱</text>
+        <text class="kv__v">审批通过后自动转入</text>
+      </view>
+      <text class="card__warn">
+        佣金只发到你的微信零钱，不需要填写银行卡号。到账后可在微信「我 → 服务 → 钱包」查看。
+      </text>
     </view>
 
     <!-- ③ 提现金额 -->
@@ -193,8 +188,8 @@ import { ApiError } from '@/api/request';
 import { apiErrorMessage, toastApiError, useRequest } from '@/composables/use-request';
 import { requestMerchantTransfer } from '@/composables/use-merchant-transfer';
 import { subscribeOutcome, useSubscribeMessage } from '@/composables/use-subscribe-message';
-import { displayOr, fenToYuanText, formatDateTime, uuid } from '@/utils/format';
-import { navigateTo, navigateBack } from '@/utils/router';
+import { fenToYuanText, formatDateTime, uuid } from '@/utils/format';
+import { navigateBack } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 
 const { run } = useRequest();
@@ -219,11 +214,11 @@ let pendingKey = '';
  */
 let confirming = false;
 
-const bound = computed(() => profile.value?.payoutBound === true);
-
-const payoutTypeLabel = computed(() =>
-  profile.value?.payoutType === 'alipay' ? '支付宝' : '银行卡',
-);
+/**
+ * ⛔ 不再有 `bound` / `payoutTypeLabel`（2026-12-10）：
+ *    收款方式固定为微信零钱，收款人身份 = 登录时的 openid，
+ *    团长的 `payoutType/payoutAccount` 只剩历史意义，本页不读也不展示。
+ */
 
 const amountYuan = computed(() => {
   const n = Number(amountText.value);
@@ -263,7 +258,14 @@ const WITHDRAW_DAILY_COUNT = 1;
 /** ¥2,000.00 → 分（写成算式，避免 `200000` 这种一眼看不出单位的字面量） */
 const WITHDRAW_DAILY_LIMIT_FEN = 2000 * 100;
 
-const canSubmit = computed(() => bound.value && amountYuan.value > 0);
+/**
+ * 提交门槛**只看金额**
+ *
+ * ⚠️ 2026-12-10 起不再看「是否绑定收款方式」：佣金一律进微信零钱，
+ *    收款人身份是登录时就有的 openid，团长没有任何要绑的东西。
+ *    原来那句 `bound && amount > 0` 会让没绑卡的人**永远点不动按钮**。
+ */
+const canSubmit = computed(() => amountYuan.value > 0);
 
 /** 记录行只显示日期（原型「09-12 · 平台代发」） */
 function formatDate(iso: string | null): string {
@@ -399,12 +401,16 @@ async function doSubmit(): Promise<void> {
   }
 }
 
-/** 三条拦截分别给引导（低于最低额 / 未绑卡 / 余额不足） */
+/** 三条拦截分别给引导（低于最低额 / 微信身份缺失 / 余额不足） */
 function handleWithdrawError(e: unknown): void {
   if (e instanceof ApiError) {
     if (e.code === 40007) {
-      uni.showToast({ title: '请先绑定收款方式', icon: 'none' });
-      setTimeout(() => goProfile(), 800);
+      /**
+       * 40007 的语义已变（2026-12-10）：过去是「没绑收款方式」。
+       * 现在只可能是**取不到 openid**（登录态异常/从未登录过），
+       * 跳资料页解决不了任何问题 —— 那里已经没有收款的输入项了。
+       */
+      uni.showToast({ title: '请退出小程序重新进入后再试', icon: 'none', duration: 2400 });
       return;
     }
     if (e.code === 40003) {
@@ -421,10 +427,6 @@ function handleWithdrawError(e: unknown): void {
     }
   }
   uni.showToast({ title: apiErrorMessage(e, '提现失败'), icon: 'none', duration: 2400 });
-}
-
-function goProfile(): void {
-  navigateTo('/pages/leader/profile');
 }
 
 function goBack(): void {

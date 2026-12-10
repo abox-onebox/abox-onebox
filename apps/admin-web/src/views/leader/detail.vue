@@ -89,6 +89,20 @@
             <el-tag v-else size="small" type="warning">未绑定（提现会被 40007 拦下）</el-tag>
           </el-descriptions-item>
 
+          <!--
+            证件号：小程序端**不采集**（微信审核判「收集用户身份信息」为平台不支持），
+            这里是全平台唯一录入入口 —— 运营收到团长本人提供的证件号后填。
+          -->
+          <el-descriptions-item label="证件号">
+            <span v-if="detail.profile.idCardBound" class="mono">
+              {{ displayOr(detail.profile.idCard) }}
+            </span>
+            <el-tag v-else size="small" type="warning">未录入</el-tag>
+            <el-button link type="primary" class="idcard-btn" @click="openIdCard()">
+              {{ detail.profile.idCardBound ? '更正' : '补录' }}
+            </el-button>
+          </el-descriptions-item>
+
           <el-descriptions-item label="最近促单">
             {{ detail.profile.lastOrderAt ? formatDateTime(detail.profile.lastOrderAt) : '—' }}
           </el-descriptions-item>
@@ -290,6 +304,42 @@
     </template>
 
     <el-empty v-else description="未找到该团长" />
+
+    <!-- ─────────────── 补录证件号（全平台唯一写入点） ─────────────── -->
+    <el-dialog v-model="idCardVisible" title="补录证件号" width="540px">
+      <el-alert type="warning" :closable="false" class="dialog__tip">
+        <template #title>
+          <b>这是实名信息，必须团长本人确认后再填。</b>
+          证件号仅用于佣金发放的实名核验与个税代扣代缴申报。
+          小程序端<b>不采集</b>证件号（微信平台政策：小程序收集用户身份信息不被允许），
+          所以只能在这里录入 —— 请让团长通过企业微信或当面提供，<b>不要代填猜的号码</b>。
+        </template>
+      </el-alert>
+
+      <el-form label-width="88px" class="dialog__form">
+        <el-form-item label="证件号">
+          <el-input
+            v-model="idCardForm.idCard"
+            maxlength="18"
+            placeholder="18 位身份证号，末位可为 X"
+          />
+        </el-form-item>
+        <el-form-item label="变更原因">
+          <el-input
+            v-model="idCardForm.reason"
+            maxlength="200"
+            placeholder="写入操作日志，至少 2 个字"
+          />
+        </el-form-item>
+      </el-form>
+
+      <template #footer>
+        <el-button @click="idCardVisible = false">取消</el-button>
+        <el-button type="primary" :loading="idCardSubmitting" @click="submitIdCard()">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -298,7 +348,7 @@ import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 
-import { fetchLeaderDetail, type LeaderDetail } from '@/api/leader';
+import { fetchLeaderDetail, updateLeader, type LeaderDetail } from '@/api/leader';
 import { ApiError } from '@/api/request';
 import { displayOr, fenToCny, formatDateTime } from '@/utils/format';
 
@@ -340,6 +390,52 @@ function statusText(status: string): string {
 function goLeader(id: number | null): void {
   if (!id) return;
   router.push({ path: '/leader/detail', query: { id: String(id) } });
+}
+
+// ---------------------------------------------------------------- 证件号补录
+/**
+ * 证件号是**全平台唯一写入点**（小程序端已移除采集，微信审核不支持）
+ *
+ * ⚠️ 前端只挡形态（18 位、末位 X），校验位与出生日期在服务端 `checkIdCard()` ——
+ *    端上再写一份必然漂移，漂移的表现是「端上放行、服务端 400」。
+ * ⚠️ 提交成功后重拉详情：脱敏回显由服务端算，端上自己拼会与服务端口径不一致。
+ */
+const idCardVisible = ref(false);
+const idCardSubmitting = ref(false);
+const idCardForm = ref({ idCard: '', reason: '' });
+
+function openIdCard(): void {
+  idCardForm.value = {
+    idCard: '',
+    reason: '补充实名信息用于佣金发放与个税申报',
+  };
+  idCardVisible.value = true;
+}
+
+async function submitIdCard(): Promise<void> {
+  if (!detail.value) return;
+  const value = idCardForm.value.idCard.trim().toUpperCase();
+  if (!/^\d{17}[\dX]$/.test(value)) {
+    ElMessage.warning('证件号应为 18 位，末位可为 X');
+    return;
+  }
+  const reason = idCardForm.value.reason.trim();
+  if (reason.length < 2) {
+    ElMessage.warning('请填写变更原因（至少 2 个字，会写入操作日志）');
+    return;
+  }
+
+  idCardSubmitting.value = true;
+  try {
+    await updateLeader(detail.value.profile.id, { idCard: value, reason });
+    ElMessage.success('证件号已保存');
+    idCardVisible.value = false;
+    detail.value = await fetchLeaderDetail(detail.value.profile.id);
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? e.message : '保存失败');
+  } finally {
+    idCardSubmitting.value = false;
+  }
 }
 
 onMounted(async () => {
@@ -421,6 +517,21 @@ onMounted(async () => {
 .mono {
   font-family: Consolas, Monaco, monospace;
   font-size: $fs-caption;
+}
+
+// 补录按钮紧跟在「未录入」标签后，靠左对齐不换行
+.idcard-btn {
+  margin-left: $space-1;
+}
+
+.dialog {
+  &__tip {
+    margin-bottom: $space-3;
+  }
+
+  &__form {
+    margin-top: $space-1;
+  }
 }
 
 .muted {

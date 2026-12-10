@@ -1,19 +1,26 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 
-import { WITHDRAW_STATUS_VIEW, WithdrawStatus } from '@abox/shared-types';
+import {
+  PayoutChannel,
+  ReceiveType,
+  WITHDRAW_STATUS_VIEW,
+  WithdrawStatus,
+} from '@abox/shared-types';
 
 import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { BizConfigService } from '../../common/services/biz-config.service';
-import { checkPayoutAccount, maskAccount } from '../../common/utils/crypto';
+import { maskAccount } from '../../common/utils/crypto';
 import { round2 } from '../../common/utils/money';
 import { genWithdrawNo } from '../../common/utils/order-no';
 import { normalizePage, paginate } from '../../common/utils/response';
 import { bjDateTime, todayBj } from '../../common/utils/time';
 import { Balance, BalanceLog } from '../../database/entities/finance.entity';
 import { TeamLeader } from '../../database/entities/leader.entity';
+import { User } from '../../database/entities/user.entity';
 import { Withdraw } from '../../database/entities/withdraw.entity';
 import { WithdrawApplyReqDto, WithdrawalsQueryDto } from './dto/finance.dto';
 
@@ -60,7 +67,19 @@ export class WithdrawService {
     @InjectRepository(Withdraw) private readonly withdrawRepo: Repository<Withdraw>,
     @InjectRepository(Balance) private readonly balanceRepo: Repository<Balance>,
     @InjectRepository(TeamLeader) private readonly leaderRepo: Repository<TeamLeader>,
+    /**
+     * 只为取 `openid`：改走微信零钱后，**收款人身份由 openid 决定**，
+     * 不再是银行卡号/支付宝账号（2026-12-10 晚）。
+     */
+    @InjectRepository(User) private readonly userRepo: Repository<User>,
     private readonly bizConfig: BizConfigService,
+    /**
+     * 只为「待确认收款」出参取 `mchId` / `appId`
+     *
+     * `wx.requestMerchantTransfer` 必须带商户号，而小程序拿不到自己的商户号 ——
+     * 只能由后端给。商户号不是密钥，且团长端本来就在本商户下收钱，外泄无实际风险。
+     */
+    private readonly config: ConfigService,
   ) {}
 
   /**
@@ -96,40 +115,47 @@ export class WithdrawService {
       );
     }
 
-    // 2) 收款方式：本次入参优先，缺省取已绑定
-    const receiveType = dto.receiveType ?? leader.payoutType ?? null;
     /**
-     * ⭐ 2026-12-09：这里拿到的是**全号**（`ab_team_leader.payout_account` 改为全号存储）。
+     * 2) 到账方式：**一律微信零钱**（2026-12-10 晚改）
      *
-     * ⚠️ 含 `*` 必须拒绝：`maskAccount` 是**幂等**的（脱敏值再脱一次还是同一个串），
-     *    所以「把资料页回显的 `6222****1234` 当完整账号提交」这类误操作
-     *    **不会以任何形式报错** —— 它只会把一条本来就残缺的数据当成全号写进提现单，
-     *    而运营照它打款必然失败（`D46c`），且从单子上看不出为什么。
+     * ⛔ 银行卡 / 支付宝**暂停**：平台没走灵活用工，也没有代发通道，
+     *    收上来的卡号根本打不出去（一期那套「导出清单 → 提交平台」是空壳）。
+     *    收一个打不了的卡号，比不收集更糟 —— 团长以为绑了卡就能到卡里。
+     *
+     * ⭐ 微信零钱不需要卡号，需要的是 `ab_user.openid`（本小程序下唯一身份）。
+     *    `receive_account` 存 openid 全值：它要传给微信发起转账，是**出款定位键**；
+     *    出参一律不外露（端上只知道「微信零钱」，看不到 openid）。
+     *
+     * ⚠️ 这里**不再看 `dto.receiveType/receiveAccount`**：入参是团长端传的，
+     *    可伪造；写死的值才是事实。三者保留是为兼容旧端，不再生效。
      */
-    const rawAccount = dto.receiveAccount ?? leader.payoutAccount ?? '';
-    const accountChk = rawAccount ? checkPayoutAccount(rawAccount) : null;
-    if (accountChk?.error) {
-      /**
-       * 两种脏值走**不同错误码**（端上据此给不同引导，见端上 `withdraw.vue` 的 40007 分支）：
-       *   · 本次入参脏 → `40001`：用户刚填错，原地重填即可
-       *   · 已绑定值脏 → `40007`：那是修复前落库的历史脱敏值，端上要把他送去「绑定收款方式」
-       * 若都报 `40001`，端上不会跳转，用户会卡在提现页反复重试一个他没有的输入框。
-       */
-      const fromDto = Boolean(dto.receiveAccount);
+    const user = await this.userRepo.findOne({ where: { id: Number(leader.userId) } });
+    const openid = (user?.openid ?? '').trim();
+    if (!openid) {
       throw new BizException(
-        fromDto ? ErrorCode.PARAM_INVALID : ErrorCode.PAYOUT_NOT_BOUND,
-        accountChk.error,
+        ErrorCode.PAYOUT_NOT_BOUND,
+        '还没有你的微信身份信息，请重新进入小程序后再提现',
         undefined,
-        { field: 'receiveAccount', fromDto },
+        { field: 'openid' },
       );
     }
-    const receiveAccount = accountChk?.value ?? '';
-    const receiveName = (dto.receiveName ?? leader.payoutName ?? '').trim();
-    if (!receiveType || !receiveAccount || !receiveName) {
-      throw new BizException(ErrorCode.PAYOUT_NOT_BOUND, '请先在团长资料中绑定收款方式');
+    const receiveType = ReceiveType.WECHAT;
+    const receiveAccount = openid;
+    const receiveName = (leader.realName ?? '').trim();
+    if (!receiveName) {
+      throw new BizException(ErrorCode.PAYOUT_NOT_BOUND, '团长档案缺少姓名，请先补齐资料');
     }
 
-    const channel = await this.bizConfig.payoutChannel();
+    /**
+     * 出款通道：微信商家转账
+     *
+     * ⚠️ 曾读 `bizConfig.payoutChannel()`（生产库值是 `FLEX_MANUAL`）——
+     *    那个值现在与事实相反：钱既不走灵活用工、也不靠人工导出清单。
+     *    保留读配置会让提现单显示「灵活用工平台 · 清单导出」，
+     *    运营据此去找一个不存在的导出按钮。
+     *    ⇒ 二期真要多通道时，再改回读配置（并把配置值一并改掉）。
+     */
+    const channel = PayoutChannel.WECHAT_TRANSFER;
     const withdrawNo = genWithdrawNo();
 
     // 当日区间：北京自然日 [00:00, 次日 00:00)。hour 传 24 = 次日 0 点，正好作含尾上界。
@@ -221,15 +247,15 @@ export class WithdrawService {
         }),
       );
 
-      // 首次提现顺带绑定收款方式（后续可在团长资料页修改）
-      if (!leader.payoutAccount || !leader.payoutName || !leader.payoutType) {
-        await m.update(
-          TeamLeader,
-          { id: leader.id },
-          { payoutType: receiveType, payoutAccount: receiveAccount, payoutName: receiveName },
-        );
-        this.logger.log(`团长#${leader.id} 首次绑定收款方式（${receiveType}）`);
-      }
+      /**
+       * ⛔ 这里**不再回写 `ab_team_leader.payout_*`**（2026-12-10 晚）。
+       *
+       * 原来「首次提现顺带绑定收款方式」是为了给后续打款留账号；
+       * 改走微信零钱后，收款人身份就是 `ab_user.openid`（登录时就有了），
+       * 提现单自己存一份 openid 足够。再往团长档案里写 `payout_type='wechat'`
+       * 会让资料页显示一个用户没填过、也改不了的"收款方式"。
+       * 历史库里已有的银行卡号**保留不动**——那是过去真实发生过的出款依据。
+       */
 
       return m.save(
         m.create(Withdraw, {
@@ -265,12 +291,15 @@ export class WithdrawService {
       statusText: WITHDRAW_STATUS_VIEW[created.status as WithdrawStatus] ?? created.status,
       payoutChannel: created.payoutChannel,
       receiveType: created.receiveType,
-      /** 库里的全号 → 出参脱敏（团长端只需认出「哪张卡」） */
-      receiveAccount: maskAccount(created.receiveAccount) ?? '',
-      // D3 定稿 T+1：一期只能承诺（无自动打款），故写「1 个工作日内」而非「立即」
+      /**
+       * ⛔ 零钱单不返回账号：`receive_account` 存的是 openid，
+       *    它对团长没有任何可读意义，露出去也只是多一个可被截图的数据点。
+       */
+      receiveAccount: '',
+      // D3 定稿 T+1：审批通过后由后台「发起转账」，钱进微信零钱
       tips:
-        '申请已提交，运营审批后 1 个工作日内到账（节假日顺延）· ' +
-        '平台不收手续费，个税由灵活用工平台依法代扣代缴，到账为税后金额',
+        '申请已提交，运营审批后 1 个工作日内转到你的微信零钱（节假日顺延）· ' +
+        '平台不收手续费；佣金个税由平台依法代扣申报，到账为税后金额',
     };
   }
 
@@ -300,11 +329,31 @@ export class WithdrawService {
         payoutBatchNo: w.payoutBatchNo ?? null,
         receiveType: w.receiveType,
         /**
-         * 库里是全号（2026-12-09 起），出参必须脱敏。
+         * 历史银行卡/支付宝单：库里是全号（2026-12-09 起），出参脱敏。
          * ⚠️ 修复前落库的历史单存的是脱敏值，`maskAccount` 对它**幂等**
          *    （再脱一次还是同一个串），所以新旧数据在这条出参上表现一致。
+         *
+         * 微信零钱单（2026-12-10 起）：`receive_account` 是 openid，
+         * 团长看它没有意义 ⇒ 出参给空串，端上按 `receiveType` 显示「微信零钱」。
          */
-        receiveAccount: maskAccount(w.receiveAccount) ?? '',
+        receiveAccount:
+          w.receiveType === ReceiveType.WECHAT ? '' : (maskAccount(w.receiveAccount) ?? ''),
+        /**
+         * 「待确认收款」三件套（`wx.requestMerchantTransfer({ mchId, appId, package })`）
+         *
+         * ⛔ 只在 `paying` 给：`package_info` 24 小时过期，其它状态下它要么没有、
+         *    要么已作废（转账已成功）。给了会让端上拉起一个必失败的收款页。
+         */
+        packageInfo: w.status === WithdrawStatus.PAYING ? (w.packageInfo ?? null) : null,
+        transferMchId:
+          w.status === WithdrawStatus.PAYING
+            ? (this.config.get<string>('wechat.pay.mchId') ?? null)
+            : null,
+        /** `wx.requestMerchantTransfer` 的 appId（与商户号同源下发，端上不自行探测） */
+        transferAppId:
+          w.status === WithdrawStatus.PAYING
+            ? (this.config.get<string>('wechat.mini.appId') ?? null)
+            : null,
         failReason: w.failReason ?? null,
         auditRemark: w.auditRemark ?? null,
         paidAt: w.paidAt ?? null,

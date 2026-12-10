@@ -33,6 +33,7 @@ import {
 } from './dto/finance.dto';
 import { FUND_ACTION_ROLES } from './finance.constants';
 import { levelLabel } from './commission.service';
+import { PayoutService } from './payout.service';
 
 /**
  * 后台 · 提现审批（《接口规范 v1.0》§6.5 · **D45 列表 / D46 批准 / D46a 驳回 /
@@ -114,6 +115,13 @@ export class WithdrawAdminService {
      * 理由见 `message-template.specs.ts` 里该场景的 `note`（一次性订阅额度稀缺）。
      */
     private readonly message: MessageService,
+    /**
+     * 2026-12-10：自动出款通道（微信商家转账）
+     *
+     * 它**只调用通道**，不写库 —— 状态流转仍全部由本服务收口（见 `payout.service.ts` 头注）。
+     * 这样「谁改了余额」永远只有一个答案：`releaseFrozen()`。
+     */
+    private readonly payout: PayoutService,
   ) {}
 
   /**
@@ -502,6 +510,277 @@ export class WithdrawAdminService {
   }
 
   // ==========================================================================
+  // D46d · 发起转账（自动通道 · 微信「商家转账」）
+  // ==========================================================================
+
+  /**
+   * 自动出款通道能力（后台据此决定**是否显示**「发起转账」按钮）
+   *
+   * ⭐ 有这一条，端上就不用去猜「配置里有没有开」：按钮显示条件与
+   *    `initiateTransfer` 的门禁**同一个真源**（`PayoutService`），不会出现
+   *    「按钮亮着、点了报未开通」或反之。
+   */
+  transferCapability() {
+    return {
+      channel: PayoutChannel.WECHAT_TRANSFER,
+      enabled: this.payout.isReady,
+      isMock: this.payout.isMock,
+      maxFen: this.payout.maxFen,
+      maxYuan: money(toYuan(this.payout.maxFen)),
+      note: this.payout.isMock
+        ? 'mock 通道：点击即成功，但**不会真实出款**（仅本地/联调用）'
+        : '真实通道：发起后由微信回调收口，团长需在提现记录点收款（若为确认模式）',
+    };
+  }
+
+  /**
+   * 发起转账：`approved → paying → success`（或 `→ failed`）
+   *
+   * ## 与 D46b「登记到账」的分工
+   *
+   * `markPaid` 是**人工**通道的回执登记：钱已经由人打出去了，系统只是记账。
+   * 本方法是**自动**通道：系统先把钱发出去，到账由微信回调收口。
+   * 两者共用同一个 `markPaid`，因此三条资金不变量不需要写第二遍。
+   *
+   * ## 状态为什么先落到 `paying`
+   *
+   * `paying` 原本就是为「已提交通道、回执未回来」预留的中间态（见文件头状态机）。
+   * ⭐ 关键差别：`paying` **仍然算「未完成提现」**（`WITHDRAW_FROZEN_STATUS` 含它），
+   * 所以中间态不会让团长的「退出团长」守卫误放行；同时它又能让运营看出
+   * 「这笔已经在路上了，别再点一次」。
+   *
+   * ## ⛔ 单号即幂等键
+   *
+   * `out_bill_no` 用 `withdrawNo`。同一张单被点两次、或回调丢了运营再点一次，
+   * 微信侧看到的是**同一个单号**，不会产生第二笔转账。
+   * 换成 `PB{yyyyMMdd}` 批次号就会在「同一天两笔 + 重试」时撞号 → 重复出款。
+   */
+  async initiateTransfer(id: number, operatorName: string) {
+    const row = await this.mustGet(id);
+    this.assertStatus(row, [WithdrawStatus.APPROVED, WithdrawStatus.PAYING], '发起转账');
+
+    const amountFen = toFen(Number(row.amount));
+
+    const leader = await this.leaderRepo.findOne({ where: { id: row.leaderId } });
+    if (!leader) {
+      throw new BizException(
+        ErrorCode.WITHDRAW_NOT_FOUND,
+        `提现单 ${row.withdrawNo} 找不到对应团长（leaderId=${row.leaderId}）`,
+        undefined,
+        { id },
+      );
+    }
+    const user = await this.userRepo.findOne({ where: { id: leader.userId } });
+
+    const result = await this.payout.submit({
+      outBillNo: row.withdrawNo,
+      openid: user?.openid ?? '',
+      amountFen,
+      remark: `ABox佣金提现 ${row.withdrawNo}`,
+      userName: leader.realName,
+    });
+
+    /**
+     * ⛔ 只有「明确失败 / 明确看不懂」才停手，且**一律不改状态**。
+     *    改了状态就等于替微信做了它没做的结论；而钱可能已经受理（甚至已到账），
+     *    此时解冻会让同一笔钱同时出现在「团长零钱」和「团长可用余额」里。
+     */
+    if (result.state === 'FAIL') {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        `微信明确拒绝该笔转账（${row.withdrawNo}）：${this.failHint(result.raw)}。` +
+          '提现单状态未变，可修正收款信息后重试',
+        undefined,
+        { field: 'state', state: result.state },
+      );
+    }
+    if (result.state === 'UNKNOWN') {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        `微信返回了无法识别的状态（${row.withdrawNo}）：请用「查询转账结果」确认后再操作`,
+        undefined,
+        { field: 'state', state: result.state },
+      );
+    }
+
+    await this.withdrawRepo.update(
+      { id: row.id },
+      {
+        status: WithdrawStatus.PAYING,
+        payoutChannel: PayoutChannel.WECHAT_TRANSFER,
+        payoutBatchNo: result.billNo ?? row.payoutBatchNo ?? null,
+        /**
+         * ⛔ 必须落库：`package_info` 只在发起响应里出现一次，
+         *    团长要拿它在小程序里「确认收款」（24 小时内不点 ⇒ 单据自动撤销）。
+         *    不存 ⇒ 后台显示已发起、团长零钱一分不进、平台资金一直锁着。
+         */
+        packageInfo: result.packageInfo ?? null,
+      },
+    );
+    const billNo = result.billNo ?? null;
+
+    this.logger.log(
+      `D46d 发起转账#${row.id}（${row.withdrawNo}）¥${money(toYuan(amountFen))} ` +
+        `state=${result.state} billNo=${billNo ?? '-'}（操作人 ${operatorName}）`,
+    );
+
+    // 微信偶尔会「发起即到账」（用户已授权自动收款）：那就直接收口，不必等回调
+    if (result.state === 'SUCCESS') {
+      return this.markPaid(row.id, {}, 0, '微信转账（实时到账）');
+    }
+
+    return {
+      id: Number(row.id),
+      withdrawNo: row.withdrawNo,
+      status: WithdrawStatus.PAYING,
+      statusText: WITHDRAW_STATUS_VIEW[WithdrawStatus.PAYING],
+      amountFen,
+      state: result.state,
+      billNo,
+      payoutChannel: PayoutChannel.WECHAT_TRANSFER,
+      /**
+       * ⭐ 端上要拿它调 `wx.requestMerchantTransfer` 拉起收款页；没有这串，
+       *    团长就不知道「钱在哪、点哪里领」。空值必须显式返回 null 而不是省略字段，
+       *    否则端上 `undefined === undefined` 的分支会查出「一切正常」。
+       */
+      packageInfo: result.packageInfo ?? null,
+      moneyMoved: false,
+      tips:
+        result.state === 'WAIT_USER_CONFIRM'
+          ? '已发起转账，等待团长在「提现记录」点收款；到账后由微信回调自动收口'
+          : '已发起转账，等待微信处理结果；到账后由微信回调自动收口',
+    };
+  }
+
+  /**
+   * 查询转账结果（运营在「不确定发没发出去」时唯一该点的按钮）
+   *
+   * ⛔ 微信原文要求：发起遇到错误码时**先查单**，明确为 `FAIL` 才允许换单重试。
+   * 本方法就是那个「查」。查到 `SUCCESS` 会直接把单收口成 `success`。
+   */
+  async queryTransfer(id: number) {
+    const row = await this.mustGet(id);
+    const res = await this.payout.query(row.withdrawNo);
+
+    if (!res.found) {
+      return {
+        id: Number(row.id),
+        withdrawNo: row.withdrawNo,
+        found: false,
+        state: 'UNKNOWN' as const,
+        status: row.status,
+        tips: '微信侧查不到这笔转账单（可能从未送达）。可重新发起，单号相同不会重复出款',
+      };
+    }
+
+    if (res.state === 'SUCCESS' && row.status !== WithdrawStatus.SUCCESS) {
+      await this.markPaid(row.id, { payoutBatchNo: res.billNo }, 0, '微信转账查单补收口');
+    } else if (
+      (res.state === 'FAIL' || res.state === 'CANCELLED') &&
+      (row.status === WithdrawStatus.APPROVED || row.status === WithdrawStatus.PAYING)
+    ) {
+      await this.markFailed(
+        row.id,
+        // ⚠️ 用 `||` 不用 `??`：微信可能给一个空串的 fail_reason，
+        //     `??` 会把它当有效值留下，最终写进 `fail_reason` 的是一句话都没有的空值
+        { failReason: res.failReason || '微信转账失败（查单确认）' },
+        0,
+      );
+    }
+
+    return {
+      id: Number(row.id),
+      withdrawNo: row.withdrawNo,
+      found: true,
+      state: res.state,
+      billNo: res.billNo ?? null,
+      failReason: res.failReason ?? null,
+      // 收口后重新读，避免返回一个「已经变了」的旧状态
+      status: (await this.mustGet(id)).status,
+      tips:
+        res.state === 'SUCCESS'
+          ? '已到账，提现单已收口'
+          : res.state === 'FAIL' || res.state === 'CANCELLED'
+            ? '微信侧已失败，已原路解冻'
+            : '仍在处理中，稍后再查',
+    };
+  }
+
+  /**
+   * 微信转账结果回调（`/pay/transfer-notify`）
+   *
+   * ⛔ **一律回 `SUCCESS`**：回 `FAIL` 会让微信按退避策略重推最多 8 次，形成重推风暴。
+   *    业务上的「失败」是**我们**的解冻动作，与「应答失败」是两件事。
+   */
+  async handleTransferNotify(
+    headers: Record<string, unknown>,
+    rawBody: string,
+  ): Promise<{ code: string; message: string }> {
+    let parsed;
+    try {
+      parsed = await this.payout.parseNotify(headers, rawBody);
+    } catch (e) {
+      this.logger.error(`转账回调验签/解析失败：${(e as Error).message}`);
+      return { code: 'FAIL', message: '验签失败' };
+    }
+
+    if (!parsed.outBillNo) {
+      this.logger.error('转账回调缺 out_bill_no，已忽略');
+      return { code: 'SUCCESS', message: '成功' };
+    }
+
+    const row = await this.withdrawRepo.findOne({ where: { withdrawNo: parsed.outBillNo } });
+    if (!row) {
+      // 单号对不上（可能是历史单/别的环境的单）：记一条，别抛错让微信一直重推
+      this.logger.error(`转账回调找不到提现单 outBillNo=${parsed.outBillNo}`);
+      return { code: 'SUCCESS', message: '成功' };
+    }
+
+    const terminal: string[] = [
+      WithdrawStatus.SUCCESS,
+      WithdrawStatus.FAILED,
+      WithdrawStatus.REJECTED,
+    ];
+
+    try {
+      if (parsed.state === 'SUCCESS') {
+        if (row.status === WithdrawStatus.SUCCESS) {
+          return { code: 'SUCCESS', message: '成功' };
+        }
+        await this.markPaid(row.id, { payoutBatchNo: parsed.billNo }, 0, '微信转账回调');
+      } else if (parsed.state === 'FAIL' || parsed.state === 'CANCELLED') {
+        if (terminal.includes(row.status)) {
+          return { code: 'SUCCESS', message: '成功' };
+        }
+        await this.markFailed(
+          row.id,
+          {
+            failReason:
+              parsed.failReason ||
+              (parsed.state === 'CANCELLED' ? '团长超时未收款，转账已撤销' : '微信转账失败'),
+          },
+          0,
+        );
+      } else {
+        // WAIT_USER_CONFIRM / TRANSFERING / CANCELING：只是过程态，不动账
+        this.logger.log(`转账过程中态 outBillNo=${parsed.outBillNo} state=${parsed.state}`);
+      }
+    } catch (e) {
+      // 收口失败交给查单兜底：回 FAIL 只会让微信重推，问题依旧
+      this.logger.error(`转账回调收口失败 outBillNo=${parsed.outBillNo}：${(e as Error).message}`);
+    }
+
+    return { code: 'SUCCESS', message: '成功' };
+  }
+
+  /** 从微信原始响应里挖一句能给人看的话（失败时用） */
+  private failHint(raw: unknown): string {
+    const r = (raw ?? {}) as { code?: string; message?: string; fail_reason?: string };
+    const parts = [r.fail_reason, r.message, r.code].filter(Boolean);
+    return parts.length ? parts.join(' / ') : '未提供原因';
+  }
+
+  // ==========================================================================
   // D46c · 打款失败（原路解冻）
   // ==========================================================================
 
@@ -880,12 +1159,15 @@ export class WithdrawAdminService {
         receiveType: w.receiveType,
         receiveTypeText: RECEIVE_TYPE_VIEW[w.receiveType as ReceiveType] ?? w.receiveType,
         /**
-         * ⚠️ **2026-12-09 起库里存全号**（此前是「申请时脱敏后落库」，
-         *    导致出款清单里没有可用的完整账号）。展示层一律脱敏，
-         *    与团长端同一口径；全号只走受审计的出款导出通道。
-         *    修复前的历史单存的是脱敏值，`maskAccount` 对它幂等，表现一致。
+         * 历史银行卡/支付宝单：**2026-12-09 起库里存全号**（此前是「申请时脱敏后落库」，
+         * 导致出款清单里没有可用的完整账号）。展示层一律脱敏；
+         * 修复前的历史单存的是脱敏值，`maskAccount` 对它幂等，表现一致。
+         *
+         * 微信零钱单（2026-12-10 起）：`receive_account` 是 openid，
+         * 运营不需要它（转账由后端发起、用的是单子上的值）⇒ 出参给空串。
          */
-        receiveAccount: maskAccount(w.receiveAccount) ?? '',
+        receiveAccount:
+          w.receiveType === ReceiveType.WECHAT ? '' : (maskAccount(w.receiveAccount) ?? ''),
         receiveName: w.receiveName,
 
         user: {
