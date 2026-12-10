@@ -106,6 +106,22 @@
         </block>
       </view>
 
+      <!-- ⓵ 余额条（2026-12-10 新增）
+           ⚠️ 为什么必须加：提现入口原先**只**挂在等级卡的描边按钮「佣金与等级」上，
+              而四宫格四格是「分享拉单 / 本办公楼订单 / 今日取货 / 团长资料」——
+              **一格跟钱都没有**。实测 12-10 有团长反馈「没找到提现入口」，
+              一路点下来才发现要先进「等级」才见得到「提现」。
+           ⚠️ 只在 `balanceFen > 0` 时渲染：0 元时点进去是一张空页，
+              比不出现更让人困惑（且「0 元还能提」本身是个假承诺）。
+           ⚠️ 金额取 `profile.balanceFen`（整数分），**不是** `leader.balance`
+              （后者是恒 0 的快照列，见项目铁律）。取不到就不渲染，不猜。 -->
+      <view v-if="withdrawableFen > 0" class="wallet" hover-class="wallet--hover" @tap="goWithdraw">
+        <text class="abi abi-16 wallet__icon">{{ I.cash }}</text>
+        <text class="wallet__label">可提现余额</text>
+        <text class="wallet__amount">{{ fenToYuanText(withdrawableFen) }}</text>
+        <text class="wallet__cta">去提现 ›</text>
+      </view>
+
       <!-- ② 等级卡（深棕 → 金渐变 + 进度条 + 双按钮） -->
       <view class="level">
         <view class="level__top">
@@ -129,16 +145,20 @@
           <text class="level__meta-item">已推荐 {{ invitedFormalCount }} 名团长</text>
         </view>
 
+        <!-- ⚠️ 2026-12-10 主次对调：「佣金 · 提现」升为实心、「请人当团长」降为描边。
+             原因是实测反馈「找不到提现入口」——钱的动作必须比拉新更重。
+             把拉新降级不会丢转化：四宫格第一格「分享拉单」与首页卡片都还在。
+             文案由「佣金与等级」改为「佣金 · 提现」：前者是模块名，后者才是他要做的事。 -->
         <view class="level__acts">
-          <button class="level__btn" hover-class="level__btn--hover" @tap="goShare">
-            <text class="abi abi-20">{{ I.share }}</text> 请人当团长
-          </button>
           <button
             class="level__btn level__btn--ghost"
             hover-class="level__btn--hover"
-            @tap="goCommission"
+            @tap="goShare"
           >
-            <text class="abi abi-20">{{ I.cash }}</text> 佣金与等级
+            <text class="abi abi-20">{{ I.share }}</text> 请人当团长
+          </button>
+          <button class="level__btn" hover-class="level__btn--hover" @tap="goCommission">
+            <text class="abi abi-20">{{ I.cash }}</text> 佣金 · 提现
           </button>
         </view>
       </view>
@@ -270,6 +290,23 @@ const levelLabel = computed(
 const isTopLevel = computed(() => (profile.value?.level ?? data.value?.today.level) === 'chief');
 const monthOrders = computed(() => profile.value?.monthOrders ?? data.value?.today.orderCount ?? 0);
 const invitedFormalCount = computed(() => profile.value?.invitedFormalCount ?? 0);
+
+/**
+ * 余额条金额（整数分）· 2026-12-10
+ *
+ * ⚠️ 取值顺序：`profile.balanceFen` → `leaderStore.info.balanceFen` → 0
+ *    `profile` 来自 L14 `GET /leader/profile`，在工作台是 **best-effort**
+ *    （失败不阻断页面）。若只依赖它，一旦该请求失败，余额条直接不渲染 ——
+ *    这次改动的目的（让人看见提现入口）会**静默失效**，且没有任何报错。
+ *    而 store 里的 `balanceFen` 是登录 / 前台对账时由 `/auth/me` 写入的权威快照
+ *    （**整数分**），正好补这个缺口。两者都取不到才退 0（不渲染）。
+ * ⚠️ 仍然**不取** `ab_team_leader.balance`（恒 0 快照列，项目铁律）。
+ * ⚠️ 取不到就渲染不出 ⇒ **不猜、不兜底成假数字**：对一个正在等钱的人
+ *    展示错误余额，比不显示更糟。
+ */
+const withdrawableFen = computed(
+  () => profile.value?.balanceFen ?? leaderStore.info?.balanceFen ?? 0,
+);
 
 /**
  * 进度条：首席 = 100%；其余按**首席门槛（月 100 单）**折算相对进度。
@@ -447,6 +484,17 @@ function goShare(): void {
 
 function goCommission(): void {
   navigateTo('/pages/leader/commission');
+}
+
+/**
+ * 余额条直达提现页（2026-12-10）
+ *
+ * ⚠️ 直达 `withdraw` 而不是先进 `commission`：点「去提现」的人的意图已经确定，
+ *    中间那一页只是多一次点击。反过来，等级卡按钮仍走 `goCommission` ——
+ *    那个入口的语义是「看佣金体系和等级」，不是「立刻提钱」。
+ */
+function goWithdraw(): void {
+  navigateTo('/pages/leader/withdraw');
 }
 
 /**
@@ -673,6 +721,52 @@ useShareHome();
   }
 }
 
+// ---- ⓵ 余额条 ----
+// 定位：夹在战报卡与等级卡之间的一条窄卡。**刻意压得很轻**——
+// 战报卡仍是一屏主角，这条只负责「钱在这里、点它就能提」。
+// 配色取 `$c-gold-bg` / `$c-gold-bd` / `$c-gold-fg`（米色底 4.63:1，达标），
+// 与等级卡的深棕渐变形成主次，且不引入新的色值。
+.wallet {
+  display: flex;
+  align-items: center;
+  margin-top: $space-3;
+  padding: $space-2 $space-4;
+  background: $c-gold-bg;
+  border: 1px solid $c-gold-bd;
+  border-radius: $radius-lg;
+
+  &--hover {
+    opacity: 0.85;
+  }
+
+  &__icon {
+    flex: none;
+    color: $c-gold-fg;
+  }
+
+  &__label {
+    flex: none;
+    margin-left: 10rpx;
+    color: $c-gold-fg;
+    font-size: $fs-caption;
+  }
+
+  &__amount {
+    flex: 1;
+    margin-left: $space-2;
+    color: $c-gold-fg;
+    font-size: $fs-h2;
+    font-weight: bold;
+  }
+
+  &__cta {
+    flex: none;
+    color: $c-gold-fg;
+    font-size: $fs-caption;
+    font-weight: bold;
+  }
+}
+
 // ---- ② 等级卡 ----
 .level {
   margin-top: $space-3;
@@ -769,10 +863,16 @@ useShareHome();
     }
 
     &--ghost {
-      margin-left: $space-2;
       font-weight: normal;
       background: transparent;
       border: 1px solid rgba(255, 255, 255, 0.45);
+    }
+
+    // 两个按钮之间的间距：原先写在 `--ghost` 上（描边恒在右侧，靠它隔开）。
+    // 2026-12-10 主次对调后描边跑到**左侧**，继续挂在 `--ghost` 会让整行右移。
+    // 改成相邻兄弟规则，与谁是描边无关。
+    & + & {
+      margin-left: $space-2;
     }
   }
 }
