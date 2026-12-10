@@ -198,6 +198,15 @@ const loadingRecords = ref(false);
 /** 当前「提交意图」的幂等键（失败重试沿用；成功后作废） */
 let pendingKey = '';
 
+/**
+ * 二次确认框是否还开着（**非响应式**，只防重入）
+ *
+ * 授权回调与直接调用都会进 `doSubmit`，而 `submitting` 在原逻辑里是
+ * 「确认之后」才置位 —— 两处入口若同时进入，会弹出两个确认框。
+ * 故用独立标志守住，不借用 `submitting`（那会让确认框期间按钮显示「提交中…」）。
+ */
+let confirming = false;
+
 const bound = computed(() => profile.value?.payoutBound === true);
 
 const payoutTypeLabel = computed(() =>
@@ -281,7 +290,24 @@ function fillAll(): void {
   amountText.value = (balance.value.balanceFen / 100).toFixed(2);
 }
 
-async function submit(): Promise<void> {
+/**
+ * 提交提现（**同步入口** —— 订阅授权必须在这个 tap 手势里发起）
+ *
+ * ## 为什么把授权并在提交上（2026-12-09 改）
+ *
+ * 改前是两个动作：先在页面底部点「开启微信提醒」，再回来点「确认提现」。
+ * 用户反馈「必须点允许、不友好」，真因不在弹窗本身 —— 微信一次性订阅**必须**
+ * 由用户点击触发，没有任何接口能绕过 —— 而在**把它拆成了两步、入口还很不显眼**。
+ *
+ * 现在点「确认提现」时会顺带请求授权：勾了「总是保持以上选择」后，
+ * 此后这一步**不再弹窗**，但仍按上次选择静默 +1 条额度（微信官方口径：
+ * 用户不再点击就不加，点了就加）。这就是「只点一次、之后无感」的正解。
+ *
+ * ⚠️ 顺序不可颠倒：`showModal` 的 success 回调已脱离 tap 手势，
+ *    在那里调 `requestSubscribeMessage` 必被拒（`fail can only be invoked by user TAP gesture`）。
+ * ⚠️ 校验必须在授权**之前**：金额不达标还弹一个「要不要收通知」，是纯打扰。
+ */
+function submit(): void {
   if (submitting.value || !canSubmit.value) return;
 
   // 门槛为 0 时本分支恒不成立（`amountYuan < 0` 不可能）⇒ 交由后端 DTO `@Min(0.01)` 兜；
@@ -292,6 +318,16 @@ async function submit(): Promise<void> {
     return;
   }
 
+  // 有可请求的模板 → 由授权回调接着走；清单为空（未配 ID / 未就绪）→ 直接走
+  const ids = subscribe.requestFor(['withdraw_result'], () => void doSubmit());
+  if (!ids.length) void doSubmit();
+}
+
+/** 二次确认 + 提交（原 `submit()` 主体，抽出以便被授权回调接续） */
+async function doSubmit(): Promise<void> {
+  if (submitting.value || confirming) return;
+  confirming = true;
+
   const confirmed = await new Promise<boolean>((resolve) => {
     uni.showModal({
       title: '确认提现',
@@ -301,6 +337,7 @@ async function submit(): Promise<void> {
       fail: () => resolve(false),
     });
   });
+  confirming = false;
   if (!confirmed) return;
 
   submitting.value = true;
@@ -353,19 +390,15 @@ function goBack(): void {
 }
 
 /**
- * 开启「提现结果」订阅通知（`withdraw_result`）
+ * 兜底入口：手动开启「提现结果」订阅通知（`withdraw_result`）
  *
- * ## 为什么是独立链接，而不是提交时顺手要授权
+ * ⚠️ 2026-12-09 起**主路径已并入提交按钮**（见 `submit()`）：点「确认提现」时
+ *    顺手完成授权，不必再自己找这个链接。保留本入口只为两种情况 ——
+ *    ① 只想开通知、暂不提现；② 提交时清单尚未就绪（`ids` 为空）。
  *
- * `submit()` 第一步就是 `await showModal()` 二次确认 —— 微信的
- * `requestSubscribeMessage` 只能在**用户点击的同步流程**里调用，
- * `await` 之后手势已失效，再调必被拒（`fail can only be invoked by user TAP gesture`）。
- * 与 `pickup.vue` 的「到账通知」是同一约束、同一解法：挂在页面上的显式链接。
- *
- * ## 为什么值得单独给一个入口
- *
- * 提现要过「审批 → 打款」两道人工关，还可能被驳回或打款失败。
- * 不给通知，他只能自己反复进来刷这一页 —— 钱的事让人靠猜，猜错一次就是投诉。
+ * 当初之所以只能做成独立链接，是因为 `submit()` 第一步就 `await showModal()`，
+ * 手势失效后调 `requestSubscribeMessage` 必被拒；现在把授权挪到 `showModal`
+ * **之前**，这条约束就不成立了。
  */
 function askWithdrawNotify(): void {
   const ids = subscribe.requestFor(['withdraw_result'], (results) => {
@@ -377,7 +410,8 @@ function askWithdrawNotify(): void {
     } else if (outcome === 'partial') {
       uni.showToast({ title: '已开启部分提醒（每次授权可收 1 条）', icon: 'none' });
     } else {
-      uni.showToast({ title: '未开启，后续不会收到提醒', icon: 'none' });
+      // 不吓人、也不撒谎：没授权就收不到推送，但结果仍能在提现记录里看到
+      uni.showToast({ title: '未开启通知，可在提现记录查看结果', icon: 'none' });
     }
   });
   if (!ids.length) {

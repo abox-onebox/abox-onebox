@@ -244,6 +244,14 @@ const subscribe = useSubscribeMessage();
 let pendingKey = '';
 
 /**
+ * 二次确认框是否还开着（**非响应式**，只防重入）
+ *
+ * 授权回调与直接调用都会进 `doConfirm`；`submitting` 在原逻辑里是确认之后才置位，
+ * 两个入口同时进入会弹出两个确认框。故用独立标志守住。
+ */
+let confirming = false;
+
+/**
  * 可确认（分发）的订单状态 —— ⚠️ 与后端 `leader-confirm-gate.ts` 的
  * `CONFIRMABLE_FROM_STATUSES` **同源**，改一处必改两处。
  *
@@ -365,8 +373,34 @@ async function reload(): Promise<void> {
   }
 }
 
-async function confirm(): Promise<void> {
+/**
+ * 确认分发（**同步入口** —— 订阅授权必须在这个 tap 手势里发起）
+ *
+ * ## 2026-12-09：授权并入本按钮（与 `withdraw.vue` 同一改法）
+ *
+ * 改前要用户先在完成卡片上点「到账/晋级通知」，再点「确认分发」—— 两个动作。
+ * 现在点「确认分发」时顺带请求，勾了「总是保持以上选择」后不再弹窗，
+ * 但仍按上次选择静默 +1 条额度（微信官方口径：不再次点击就不加，点了就加）。
+ *
+ * ⚠️ 顺序不可颠倒：`showModal` 的 success 回调已脱离 tap 手势，
+ *    在那里调 `requestSubscribeMessage` 必被拒（`fail can only be invoked by user TAP gesture`）。
+ * ⚠️ 校验（是否已选订单）必须在授权**之前**：没选中任何单还弹通知授权是纯打扰。
+ */
+function confirm(): void {
   if (submitting.value || !selected.value.length) return;
+
+  // 分发确认正是晋级审计的触发点：到账与晋级两个模板一次授权拿完（≤3 个上限）
+  const ids = subscribe.requestFor(
+    ['commission_settled', 'leader_promoted'],
+    () => void doConfirm(),
+  );
+  if (!ids.length) void doConfirm();
+}
+
+/** 二次确认 + 分发（原 `confirm()` 主体，抽出以便被授权回调接续） */
+async function doConfirm(): Promise<void> {
+  if (submitting.value || confirming) return;
+  confirming = true;
 
   const confirmed = await new Promise<boolean>((resolve) => {
     uni.showModal({
@@ -377,6 +411,7 @@ async function confirm(): Promise<void> {
       fail: () => resolve(false),
     });
   });
+  confirming = false;
   if (!confirmed) return;
 
   submitting.value = true;
@@ -412,24 +447,18 @@ function goOrders(): void {
 }
 
 /**
- * 开启「佣金到账」订阅通知（`commission_settled`）
+ * 兜底入口：手动开启「到账 / 晋级」订阅通知
  *
- * ## 为什么做成「用户主动点一下」而不是分发时自动弹
+ * ⚠️ 2026-12-09 起**主路径已并入「确认分发」按钮**（见 `confirm()`）。
+ *    保留本入口只为：① 只想开通知、暂时不确认分发；② 提交时清单未就绪。
  *
- * 微信订阅消息是**一次性授权**，且 `requestSubscribeMessage` 只能在用户点击的
- * **同步流程**里调用。本页的 `confirm()` 第一步就是 `await showModal()` ——
- * 手势已失效，在那里调必被拒；若挪到 `confirm()` 最前面，又会和「确认分发」
- * 弹窗叠在一起（两个原生框互相打断）。
+ * ## 当初为什么只能做成链接、现在为什么可以并进按钮
  *
- * 所以挂在分发完成卡片的链接上：那一刻团长刚看到「¥X 将于次日 02:00 入账」，
- * 正是「到账了能通知我吗」这个念头最强的时候，点一下语义自然、也不骚扰。
- *
- * ## 2026-11-18 扩展为「到账 + 晋级」两个场景
- *
- * 分发确认**正是晋级审计的触发点**（`LeaderOrderService` 在事务外跑一次审计），
- * 所以这一屏既是「钱什么时候到」的时刻，也是「我会不会升级」的时刻 ——
- * 两个授权一次拿完，比让他在两个页面各点一次省一半打扰。
- * ⚠️ 加上这两项仍是 **2 个**，没超过微信「单次最多 3 个」的上限。
+ * 当初的顾虑是「若挪到 `confirm()` 最前面，会和『确认分发』弹窗叠在一起，
+ * 两个原生框互相打断」。这条**依然成立**，只是代价变了：
+ * 用户在授权框勾「总是保持以上选择」后，此后这一步**不再弹窗**，
+ * 「两框打架」只在**首次**发生一次 —— 用一次性代价换掉「每单都要自己找链接」，
+ * 这个交换是划算的。
  */
 function askCommissionNotify(): void {
   const ids = subscribe.requestFor(['commission_settled', 'leader_promoted'], (results) => {
@@ -441,7 +470,8 @@ function askCommissionNotify(): void {
     } else if (outcome === 'partial') {
       uni.showToast({ title: '已开启部分提醒（每次授权可收 1 条）', icon: 'none' });
     } else {
-      uni.showToast({ title: '未开启，后续不会收到提醒', icon: 'none' });
+      // 不吓人、也不撒谎：没授权收不到推送，但佣金与状态仍可在佣金页看到
+      uni.showToast({ title: '未开启通知，可在佣金页查看结果', icon: 'none' });
     }
   });
   if (!ids.length) {
