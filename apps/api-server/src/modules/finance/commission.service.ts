@@ -2,7 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, DataSource, EntityManager, FindOptionsWhere, In, Repository } from 'typeorm';
 
-import { LEADER_LEVEL_META, LeaderLevel, WITHDRAW_FROZEN_STATUS } from '@abox/shared-types';
+import {
+  LEADER_LEVEL_META,
+  LeaderLevel,
+  PayoutChannel,
+  WITHDRAW_FROZEN_STATUS,
+} from '@abox/shared-types';
 
 import { ErrorCode } from '../../common/constants/error-code';
 import { BALANCE_LOG_TYPE_LABEL } from '../../common/constants/balance-log';
@@ -514,7 +519,14 @@ export class CommissionService {
       level: leader.level,
       levelLabel: levelLabel(leader.level),
       rate: Number(leader.commissionRate),
-      payoutChannel: await this.bizConfig.payoutChannel(),
+      /**
+       * ⛔ 不再读 `bizConfig.payoutChannel()`（2026-12-10）
+       *
+       * 生产库里那个值是 `FLEX_MANUAL`（= 灵活用工人工打款），而事实是：
+       * 平台没走灵活用工，佣金由后台「发起转账」直接进团长微信零钱。
+       * 继续下发旧值会让端上/后台显示一个不存在的出款方式。
+       */
+      payoutChannel: PayoutChannel.WECHAT_TRANSFER,
     };
   }
 
