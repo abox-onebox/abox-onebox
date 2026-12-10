@@ -352,11 +352,10 @@ export class WithdrawAdminService {
     );
 
     // 通知放在事务之后（回滚了却已通知「被驳回」= 假消息）
-    await this.notifyResult(
-      row,
-      WithdrawStatus.REJECTED,
-      `提现被驳回，¥${money(before / 100)} 已退回`,
-    );
+    // ⚠️ 文案必须是 **≤5 个纯汉字**：模板关键词 `phrase3` 的类型是 `phrase`，
+    //    微信硬上限 5 个汉字（超了投递报 47003，且只在**生产投递时**才失败，
+    //    本地一切正常）。金额留给小程序提现页，通知只讲「结果」这一件事。
+    await this.notifyResult(row, WithdrawStatus.REJECTED, '已驳回');
 
     return {
       id: Number(row.id),
@@ -477,13 +476,11 @@ export class WithdrawAdminService {
     /**
      * ⚠️ 报的是 **实付**（`actualFen`），不是申请金额：代扣个税后到账金额不同，
      *    发申请金额会让他对银行短信里的数字产生怀疑 —— 而这正是本条通知要消灭的怀疑。
+     * ⚠️ 但 `phrase3` 只容得下 5 个汉字，报不了「¥实付金额」这种带币种符号与数字的值
+     *    （`phrase` 类型要求纯汉字，塞 `¥49.80` 会 47003）。故本句只报「到账」事实，
+     *    金额的权威展示点在提现页 —— 通知负责**让人知道该去看**，不负责承载账目。
      */
-    await this.notifyResult(
-      row,
-      WithdrawStatus.SUCCESS,
-      `¥${money(toYuan(actualFen))} 已到账`,
-      paidAt,
-    );
+    await this.notifyResult(row, WithdrawStatus.SUCCESS, '已到账', paidAt);
 
     return {
       id: Number(row.id),
@@ -539,11 +536,9 @@ export class WithdrawAdminService {
 
     // ⚠️ 与 `reject` 的措辞必须可区分：失败多为「收款信息有误」，
     //    他下一步是**改收款方式**再提，而不是直接重提一次。
-    await this.notifyResult(
-      row,
-      WithdrawStatus.FAILED,
-      `打款失败，¥${money(amountFen / 100)} 已退回`,
-    );
+    // ⚠️ 同驳回：`phrase3` 限 5 个纯汉字，带金额的写法必被微信 47003 拒掉。
+    //    与「已驳回」措辞必须不同 —— 驳回可原样再提，打款失败的下一步是改收款方式。
+    await this.notifyResult(row, WithdrawStatus.FAILED, '打款失败');
 
     return {
       id: Number(row.id),
@@ -583,7 +578,12 @@ export class WithdrawAdminService {
         userId: Number(row.userId),
         page: NOTIFY_PAGES.leaderWithdraw,
         wxData: {
-          noticeTitle: { value: title.slice(0, 20) },
+          /**
+           * ⚠️ 不可再截 20 —— 那是 `thing` 类规则，本字段是 `phrase3`（`phrase` 类）。
+           *    `phrase` 的上限是 **5 个汉字**，多截或少截都不是保护，真正的保护是
+           *    调用方给的值本身就 ≤5 个汉字（见本方法上方三条终态文案）。
+           */
+          noticeTitle: { value: title },
           resultAt: { value: resultAt },
         },
         variables: { noticeTitle: title, resultAt },
