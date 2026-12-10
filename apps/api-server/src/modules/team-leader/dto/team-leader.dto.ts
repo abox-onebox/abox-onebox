@@ -131,7 +131,10 @@ export class UpdateLeaderProfileReqDto {
   @IsIn(Object.values(ReceiveType), { message: '收款方式需为 bank 或 alipay' })
   payoutType?: string;
 
-  @ApiPropertyOptional({ description: '收款账号（落库脱敏）', example: '6222021234567890123' })
+  @ApiPropertyOptional({
+    description: '收款账号（**存全号**，出参脱敏）',
+    example: '6222021234567890123',
+  })
   @IsOptional()
   @IsString()
   @MinLength(4, { message: '收款账号过短' })
@@ -143,6 +146,22 @@ export class UpdateLeaderProfileReqDto {
   @IsString()
   @MaxLength(32)
   payoutName?: string;
+
+  /**
+   * 身份证号（2026-12-10）
+   *
+   * ⚠️ DTO 这里**只挡形态**（长度 + 字符集），真正的判据在 `checkIdCard()`：
+   *    校验位、出生日期、拒绝脱敏值三条都必须在服务层做 —— 放 DTO 里会和
+   *    「显式清空 = 解绑」分支打架（清空时不该进校验）。
+   */
+  @ApiPropertyOptional({
+    description: '身份证号（存全号，出参脱敏；末位可为 X）',
+    example: '11010519491231002X',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  idCard?: string;
 }
 
 /**

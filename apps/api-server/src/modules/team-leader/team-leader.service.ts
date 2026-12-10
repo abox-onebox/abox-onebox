@@ -13,7 +13,12 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
-import { checkPayoutAccount, maskAccount } from '../../common/utils/crypto';
+import {
+  checkIdCard,
+  checkPayoutAccount,
+  maskAccount,
+  maskIdCard,
+} from '../../common/utils/crypto';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { money, toYuan } from '../../common/utils/money';
 import { now, toBjIso } from '../../common/utils/time';
@@ -399,6 +404,21 @@ export class TeamLeaderService {
     }
     if (dto.payoutName !== undefined) leader.payoutName = dto.payoutName || null;
 
+    /**
+     * 身份证号（2026-12-10）
+     *
+     * ⚠️ 与 `payoutAccount` 同一模式：**存全号**、出参脱敏。
+     *    空白串视为「未填写」而非「解绑」—— 证件号没有「解绑」语义，
+     *    清空它等于把已报过税的凭证抹掉，只允许覆盖不允许置空。
+     */
+    if (dto.idCard !== undefined && dto.idCard.trim()) {
+      const chk = checkIdCard(dto.idCard);
+      if (chk.error) {
+        throw new BizException(ErrorCode.PARAM_INVALID, chk.error, undefined, { field: 'idCard' });
+      }
+      leader.idCard = chk.value;
+    }
+
     const saved = await this.leaderRepo.save(leader);
     return this.toProfile(saved);
   }
@@ -714,6 +734,15 @@ export class TeamLeaderService {
       payoutAccount: maskAccount(leader.payoutAccount),
       payoutName: leader.payoutName ?? null,
       payoutBound: Boolean(leader.payoutType && leader.payoutAccount && leader.payoutName),
+      /**
+       * 身份证号（2026-12-10 · 税务报送与代发实名用）
+       *
+       * ⚠️ 同 `payoutAccount`：**库里存全号，出参脱敏**。
+       *    `idCardBound` 判库里有没有（与 `payoutBound` 同一理由：脱敏值恒非空，
+       *    不能拿它当「已填」的证据）。
+       */
+      idCard: maskIdCard(leader.idCard),
+      idCardBound: Boolean(leader.idCard),
     };
   }
 }

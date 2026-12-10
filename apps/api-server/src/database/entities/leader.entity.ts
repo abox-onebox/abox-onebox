@@ -29,11 +29,33 @@ export class TeamLeader {
   @Column({ name: 'building_id', type: 'bigint', transformer: bigintTransformer })
   buildingId!: number;
 
-  @Column({ type: 'varchar', length: 20, comment: '必填（脱敏存储）' })
+  @Column({ type: 'varchar', length: 20, comment: '必填（存全号，出参 maskPhone）' })
   phone!: string;
 
   @Column({ name: 'real_name', type: 'varchar', length: 32 })
   realName!: string;
+
+  /**
+   * 身份证号（2026-12-10 新增）
+   *
+   * 用途只有两个，但两个都是**不可替代**的：
+   *   1. 税务报送 —— 平台企业须报送从业人员的「姓名 + 证件类型 + 证件号码」；
+   *   2. 灵活用工平台代发 —— 代征个税要求收款人实名到身份证（四要素核验）。
+   *
+   * ⚠️ **存全号**（`varchar(32)` 留出余量，便于将来兼容港澳台居住证等更长证件号），
+   *    ⛔ **出参一律 `maskIdCard()`**；校验单点 `checkIdCard()`。
+   *    与 `payout_account` 同一口径：脱敏存储 = 永久丢掉「报给谁」这个事实。
+   * ⚠️ 允许 NULL：存量团长与新团长注册时都没有，属「待补录」而非「非法」。
+   *    是否强制、何时强制（提现前置？晋级前置？）由业务决定，本列不设门槛。
+   */
+  @Column({
+    name: 'id_card',
+    type: 'varchar',
+    length: 32,
+    nullable: true,
+    comment: '身份证号（全号存储 · 出参脱敏 · 税务报送与代发实名用）',
+  })
+  idCard?: string | null;
 
   /**
    * 楼层（如 `12F`）

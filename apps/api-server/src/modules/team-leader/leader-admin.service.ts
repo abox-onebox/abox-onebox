@@ -16,7 +16,7 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { LeaderMoneyService } from '../../common/services/leader-money.service';
 import { BizConfigService } from '../../common/services/biz-config.service';
 import { BizException } from '../../common/exceptions/biz.exception';
-import { maskAccount, maskPhone } from '../../common/utils/crypto';
+import { maskAccount, maskIdCard, maskPhone } from '../../common/utils/crypto';
 import { logLeaderStatusChange } from '../../common/utils/leader-status-log';
 import { toFen } from '../../common/utils/money';
 import { normalizePage, paginate, PageResult } from '../../common/utils/response';
@@ -356,6 +356,9 @@ export class LeaderAdminService {
         payoutAccount: maskAccount(leader.payoutAccount),
         payoutName: leader.payoutName ?? null,
         payoutBound: Boolean(leader.payoutType && leader.payoutAccount && leader.payoutName),
+        /** 身份证号（2026-12-10）· 同 `payoutAccount` 口径：库内全号、出参脱敏 */
+        idCard: maskIdCard(leader.idCard),
+        idCardBound: Boolean(leader.idCard),
         lastOrderAt: toBjIso(leader.lastOrderAt),
         createdAt: toBjIso(leader.createdAt),
       },
