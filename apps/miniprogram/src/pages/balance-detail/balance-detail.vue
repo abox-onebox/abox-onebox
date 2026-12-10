@@ -16,8 +16,32 @@
         <view v-if="frozenText" class="hero__frozen">
           <text class="hero__frozen-text">其中冻结 {{ frozenText }}（提现 / 平台冻结）</text>
         </view>
+        <!-- 2026-12-10：本页此前是提现的「死胡同」—— 从「我的」点账户余额进来，
+             只有「去使用」，没有出口去提现。团长要提钱得记住另一条路
+             （工作台 → 等级卡 → 佣金 · 提现），实测有人因此找不到入口。
+
+             ⚠️ 提现**只有团长能做**（`POST /leader/withdrawals` 走 LeaderGuard，
+                普通用户无此能力）。故按钮以 `leaderStore.isLeader` 为闸：
+                非团长只看「去使用」，不会点进一个必然 403 的页面。
+             ⚠️ 团长态下「去提现」为实心、「去使用」降描边：他是来取钱的，
+                不是来消费的（余额抵扣发生在下单流程里，不在本页）。 -->
         <view class="hero__acts">
-          <button class="hero__btn" hover-class="hero__btn--hover" @tap="goUse">去使用</button>
+          <button
+            v-if="leaderStore.isLeader"
+            class="hero__btn"
+            hover-class="hero__btn--hover"
+            @tap="goWithdraw"
+          >
+            去提现
+          </button>
+          <button
+            class="hero__btn"
+            :class="{ 'hero__btn--ghost': leaderStore.isLeader }"
+            hover-class="hero__btn--hover"
+            @tap="goUse"
+          >
+            去使用
+          </button>
         </view>
       </view>
 
@@ -117,8 +141,19 @@ import type { MyBalanceLogItem, MyBalanceLogsData, UserBalanceData } from '@/api
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { fenToYuanText, formatDateTime } from '@/utils/format';
 import { PAGE_SIZE } from '@/constants';
-import { switchTab } from '@/utils/router';
+import { navigateTo, switchTab } from '@/utils/router';
+import { useLeaderStore } from '@/stores/leader';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
+
+/**
+ * 团长身份（决定是否出现「去提现」）
+ *
+ * ⚠️ 用 store 的 `isLeader` 而非再发一次请求：`App.vue` 在冷启动与每次前台
+ *    都会用 `GET /auth/me` 对账并写回这里，陈旧值最长只活一个前台周期。
+ * ⚠️ 这只是**入口可见性**，不是权限 —— 真正的闸在服务端 `LeaderGuard`。
+ *    即便有人绕过端上判定，接口照样 403。
+ */
+const leaderStore = useLeaderStore();
 
 const balance = ref<UserBalanceData | null>(null);
 const list = ref<MyBalanceLogItem[]>([]);
@@ -173,6 +208,25 @@ function goUse(): void {
     return;
   }
   switchTab('/pages/index/index');
+}
+
+/**
+ * 「去提现」= 团长提现页（2026-12-10）
+ *
+ * ⚠️ 直接跳 `pages/leader/withdraw`，**不经**佣金页：意图已确定，多一跳没意义。
+ * ⚠️ 判据是「可用余额 **或** 冻结额 > 0」而不是只看可用余额：
+ *    冻结额 > 0 说明正有一笔提现在审批中，此时进提现页能看到进度与记录，
+ *    拦下来反而让人以为钱没了。
+ * ⚠️ 两个都是 0 才提示 —— 一张 0 元的提现页比一句 toast 更让人困惑。
+ */
+function goWithdraw(): void {
+  const usable = balance.value?.balanceFen ?? 0;
+  const frozen = balance.value?.frozenFen ?? 0;
+  if (usable <= 0 && frozen <= 0) {
+    uni.showToast({ title: '当前无可提现余额', icon: 'none' });
+    return;
+  }
+  navigateTo('/pages/leader/withdraw');
 }
 
 onShow(() => {
@@ -230,6 +284,9 @@ onShow(() => {
   }
 
   &__acts {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     margin-top: $space-4;
   }
 
@@ -245,6 +302,20 @@ onShow(() => {
 
     &::after {
       border: none;
+    }
+
+    // 间距用相邻兄弟（单向），`gap` 在低版本基础库上不可靠
+    & + & {
+      margin-left: $space-2;
+    }
+
+    // 团长态下「去使用」降为描边，主位让给「去提现」
+    // ⚠️ 底色是深棕渐变，描边与文字都必须取白色系；
+    //    沿用 `$c-text` 会在深底上糊成一片
+    &--ghost {
+      color: #ffffff;
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.6);
     }
 
     &--hover {
