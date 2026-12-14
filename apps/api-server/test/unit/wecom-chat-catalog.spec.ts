@@ -118,7 +118,8 @@ describe('搜索 → 选中 → 逐个问参数', () => {
     expect(calls).toHaveLength(0);
 
     const done = await svc.reply('o3', '1', OWNER);
-    expect(done).toContain('办好了');
+    // 统一呈现协议：写操作成功头部是 [完成]（旧文案「办好了：」已下线）
+    expect(done).toContain('[完成]');
     expect(calls).toHaveLength(1);
     expect(calls[0].code).toBe('post_admin_meal_assignments');
     expect(calls[0].params).toMatchObject({
@@ -174,7 +175,8 @@ describe('只读端点：选中就查，不逼人填筛选', () => {
     const said = await svc.reply('o6', '1', OWNER);
     expect(calls).toHaveLength(1);
     expect(calls[0].code).toBe('get_admin_orders');
-    expect(said).toContain('结果');
+    // 统一呈现协议：只读查询头部是 [查询]（旧文案「…的结果：」已下线）
+    expect(said).toContain('[查询]');
   });
 
   /**

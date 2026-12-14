@@ -42,10 +42,23 @@ function mkSvc(opts: {
   const adminRepo = { find: jest.fn(async () => opts.admins ?? []) };
   const notify = {
     enabled: opts.notifyEnabled ?? true,
+    entryUrl: 'https://staff.xunlizhinian.cn/entry',
     emit: jest.fn(async (content: string, toUser?: string | null) => {
       emitted.push({ content, toUser });
       return { ok: true };
     }),
+    // L1 协议入口：用真实渲染器把 Payload 降级成正文，让下面针对文案的断言仍有效
+    emitNotice: jest.fn(
+      async (
+        payload: import('../../src/modules/wecom-kb/notice-format').NoticePayload,
+        toUser?: string | null,
+      ) => {
+        const { buildNotice, renderAppMarkdown } =
+          await import('../../src/modules/wecom-kb/notice-format');
+        emitted.push({ content: renderAppMarkdown(buildNotice(payload)), toUser });
+        return { ok: true };
+      },
+    ),
   };
 
   const svc = new DeliveryService(
@@ -150,13 +163,18 @@ describe('送达通知收件人：排除操作人本人', () => {
     expect(emitted[0].toUser).not.toBe('@all');
   });
 
-  it('文案是**内部口径**：带楼群、份数、到达时刻，并指向「复制团长群文案」', async () => {
-    const { svc, emitted } = mkSvc({ admins: [{ id: 30, wecomUserId: 'YunYing01' }] });
+  it('L1 协议文案：状态前置 + 楼群/份数/到达时刻对齐 + 操作收敛成单一动作', async () => {
+    const { svc, emitted, notify } = mkSvc({ admins: [{ id: 30, wecomUserId: 'YunYing01' }] });
     await internals(svc).notifyArrived(ARRIVED_REC, { groupName: '国贸三期 A 座', operatorId: 28 });
     const c = emitted[0].content;
+    // 状态前置：第一行就是 [完成]，扫一眼即知送达
+    expect(c.split('\n')[0]).toContain('[完成]');
     expect(c).toContain('国贸三期 A 座');
     expect(c).toContain('23 份');
+    // 操作指引收敛成动作按钮，不再是一段操作说明混在正文里
     expect(c).toContain('复制团长群文案');
+    expect(notify.emitNotice).toHaveBeenCalledTimes(1);
+    expect(notify.emit).not.toHaveBeenCalled();
   });
 
   it('通道未配置 ⇒ 直接返回，连收件人都不查', async () => {

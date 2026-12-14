@@ -2,6 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { WecomAppNotifyService } from '../../providers/wecom-app-notify/wecom-app-notify.service';
 import { WecomGroupService } from '../../providers/wecom-group/wecom-group.service';
+import {
+  buildNotice,
+  renderAppCard,
+  renderAppMarkdown,
+  renderGroupMarkdown,
+  type NoticePayload,
+} from '../wecom-kb/notice-format';
 import type { WecomTextCard } from '../wecom-kb/wecom-token.service';
 
 /**
@@ -76,6 +83,47 @@ export class DeliveryNotifyService {
     if (this.group.enabled) {
       // 群机器人不支持 textcard，退回 markdown 链接（同样点得动）
       return this.group.sendMarkdown(url ? `${content}\n\n[👉 进入现场作业](${url})` : content);
+    }
+    return { ok: false, skipped: true };
+  }
+
+  /**
+   * 发一条**结构化**通知（L1 协议入口，与 {@link emit} 通道语义完全一致）
+   *
+   * ## 与 `emit()` 的关系
+   * `emit()` 收「已拼好的正文」，给尚未改造的调用点用；本方法收 {@link NoticePayload}，
+   * 由协议层统一渲染。两者共用同一套通道互斥规则（应用优先、群兜底、都不可用 skipped），
+   * **不新增通道、不改变收件人规则、不碰业务事实**。
+   *
+   * ## 通道差异（同一 Payload，三种降级）
+   * - 应用 + 有链接 ⇒ `textcard`：状态标题 + 纯文本字段 + 单按钮；
+   * - 应用 + 无链接 ⇒ markdown：状态 + 字段 + 行内链接；
+   * - 群 ⇒ markdown：字段表 + 行内链接（群没有按钮）。
+   *
+   * ## 失败策略
+   * 渲染抛错（畸形 Payload）⇒ 回退到 `buildNotice` 的最低限度标题，
+   * **保证消息一定发出去**，不让呈现层的 bug 把通知整条吃掉。
+   */
+  async emitNotice(
+    payload: NoticePayload,
+    toUser?: string | null,
+    link?: string | null,
+  ): Promise<{ ok: boolean; skipped?: boolean; errMsg?: string }> {
+    const url = link === undefined ? this.entryUrl : (link ?? '');
+    // build 是纯函数且内部已逐项降级、永不抛错；这里再兜一层，确保万无一失
+    let p: NoticePayload;
+    try {
+      p = buildNotice(payload);
+    } catch {
+      p = buildNotice({ tone: 'info', kind: 'notice', title: '现场作业', fields: [] });
+    }
+
+    if (this.app.enabled) {
+      if (url) return this.app.sendCard(toUser, renderAppCard(p, url));
+      return this.app.send(toUser, renderAppMarkdown(p));
+    }
+    if (this.group.enabled) {
+      return this.group.sendMarkdown(renderGroupMarkdown(p));
     }
     return { ok: false, skipped: true };
   }

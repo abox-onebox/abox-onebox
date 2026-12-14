@@ -14,7 +14,7 @@ import { BizException } from '../../common/exceptions/biz.exception';
 import { bjMinuteText, toBizDateStr, toBjIso } from '../../common/utils/time';
 import { BuildingGroup } from '../../database/entities/building.entity';
 import { AdminUser } from '../../database/entities/system.entity';
-import { WecomGroupService } from '../../providers/wecom-group/wecom-group.service';
+import type { NoticeField, NoticePayload } from '../wecom-kb/notice-format';
 import { DeliveryNotifyService } from './delivery-notify.service';
 import { DeliveryIncident, DeliveryRecord } from '../../database/entities/order.entity';
 import {
@@ -325,19 +325,26 @@ export class DeliveryIncidentService {
     if (!this.notify.enabled) return;
     try {
       const who = await this.nameOf(operatorId);
-      const lines = [
-        `**现场异常 · ${incidentTypeText(row.type)}**`,
-        `> 楼群：${groupName ?? '本楼'}`,
-        `> 交付日：${toBizDateStr(row.mealDate)}`,
+      // L1 协议：状态前置（异常=warning）、字段对齐、处理入口收敛成单一动作。
+      // 可空 ≠ 0：`absent` / `wrong` 这类本来就没有份数，省略该字段而非写「0 份」。
+      const fields: NoticeField[] = [
+        { label: '楼群', value: groupName ?? '本楼' },
+        { label: '交付日', value: toBizDateStr(row.mealDate) },
       ];
-      // 可空 ≠ 0：`absent` / `wrong` 这类本来就没有份数，不写「0 份」
-      if (row.quantity != null) lines.push(`> 涉及份数：${row.quantity} 份`);
-      if (row.note) lines.push(`> 说明：${row.note}`);
-      lines.push(`> 照片：${photosOf(row.photos).length} 张`);
-      lines.push(`> 上报：${who} · ${bjMinuteText(row.createdAt)}`);
-      lines.push(`> 处理入口：后台 → 交付 → 异常 #${row.id}`);
+      if (row.quantity != null) fields.push({ label: '涉及份数', value: `${row.quantity} 份` });
+      if (row.note) fields.push({ label: '说明', value: row.note });
+      fields.push({ label: '照片', value: `${photosOf(row.photos).length} 张` });
+      fields.push({ label: '上报', value: `${who} ${bjMinuteText(row.createdAt)}` });
 
-      const r = await this.notify.emit(lines.join('\n'));
+      const payload: NoticePayload = {
+        tone: 'warning',
+        kind: 'delivery.incident.reported',
+        title: `现场异常 · ${incidentTypeText(row.type)}`,
+        fields,
+        action: { label: '去处理', url: this.notify.entryUrl },
+      };
+
+      const r = await this.notify.emitNotice(payload);
       if (!r.ok && !r.skipped) {
         this.logger.warn(`异常上报通知未发出 incident=${row.id} err=${r.errMsg ?? '-'}`);
       }
@@ -363,23 +370,32 @@ export class DeliveryIncidentService {
     try {
       const who = await this.nameOf(operatorId);
       const isHandled = row.status === 'handled';
-      const lines = [
-        `**${isHandled ? '异常已处理' : '异常被退回待处理'} · ${incidentTypeText(row.type)}**`,
-        `> 楼群：${groupName ?? '本楼'}`,
-        `> 交付日：${toBizDateStr(row.mealDate)}`,
+      const fields: NoticeField[] = [
+        { label: '楼群', value: groupName ?? '本楼' },
+        { label: '交付日', value: toBizDateStr(row.mealDate) },
       ];
-      if (row.quantity != null) lines.push(`> 涉及份数：${row.quantity} 份`);
+      if (row.quantity != null) fields.push({ label: '涉及份数', value: `${row.quantity} 份` });
       if (isHandled) {
-        if (row.handleNote) lines.push(`> 结论：${row.handleNote}`);
-        lines.push(`> 处理人：${who} · ${row.handledAt ? bjMinuteText(row.handledAt) : '刚刚'}`);
+        if (row.handleNote) fields.push({ label: '结论', value: row.handleNote });
+        fields.push({
+          label: '处理人',
+          value: `${who} ${row.handledAt ? bjMinuteText(row.handledAt) : '刚刚'}`,
+        });
       } else {
-        lines.push(`> 操作：${who} 把它退回了「待处理」`);
+        fields.push({ label: '操作', value: `${who} 把它退回了「待处理」` });
       }
+
+      const payload: NoticePayload = {
+        tone: isHandled ? 'success' : 'warning',
+        kind: isHandled ? 'delivery.incident.handled' : 'delivery.incident.reopened',
+        title: `${isHandled ? '异常已处理' : '异常被退回待处理'} · ${incidentTypeText(row.type)}`,
+        fields,
+      };
 
       // 回执定向给**上报人本人**：他报的问题，结论只对他有意义。
       // 查不到企微身份（未绑定）才退回 `@all`，宁可多发一条也不让反馈石沉大海。
       const reporter = await this.wecomOf(row.reportedBy);
-      const r = await this.notify.emit(lines.join('\n'), reporter);
+      const r = await this.notify.emitNotice(payload, reporter);
       if (!r.ok && !r.skipped) {
         this.logger.warn(`异常处理回执未发出 incident=${row.id} err=${r.errMsg ?? '-'}`);
       }

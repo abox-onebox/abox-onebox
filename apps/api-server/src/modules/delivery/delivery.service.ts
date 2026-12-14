@@ -30,6 +30,7 @@ import {
 } from '../../database/entities/order.entity';
 import { AdminUser, MessageTemplate, OperationLog } from '../../database/entities/system.entity';
 import { renderGroupTemplate } from '../../providers/wecom-group/wecom-group.service';
+import type { NoticePayload } from '../wecom-kb/notice-format';
 import { DeliveryNotifyService } from './delivery-notify.service';
 import {
   DeliveryCompleteDto,
@@ -1800,14 +1801,21 @@ export class DeliveryService {
       const quantity = Number(opts.quantity ?? rec.totalQuantity ?? 0);
       const arriveTime = shownAt ? bjMinuteText(shownAt) : '刚刚';
       const title = opts.buildingName ?? opts.groupName ?? '本楼';
-      const content = [
-        `**送达 · ${title}**`,
-        `> ${quantity} 份 · ${arriveTime} 到达`,
-        '',
-        '团长群文案已备好：后台「配送」页 → 该楼群「复制团长群文案」→ 粘贴到客户群。',
-      ].join('\n');
+      // L1 协议：状态前置、字段对齐、操作指引收敛成单一动作按钮。
+      // 收件人（排除操作人本人）与通道选择完全不变，只改呈现层。
+      const payload: NoticePayload = {
+        tone: 'success',
+        kind: 'delivery.arrived',
+        title: `送达 · ${title}`,
+        fields: [
+          { label: '份数', value: `${quantity} 份` },
+          { label: '到楼', value: arriveTime },
+        ],
+        // 完整文案进 markdown 链接；卡片按钮用 ≤4 汉字的短文案（企微 btntxt 限制）
+        action: { label: '复制团长群文案', btnLabel: '去复制', url: this.notify.entryUrl },
+      };
 
-      const r = await this.notify.emit(content, targets.join('|'));
+      const r = await this.notify.emitNotice(payload, targets.join('|'));
       if (!r.ok && !r.skipped) {
         this.logger.warn(`送达通知未发出 delivery=${rec.id} err=${r.errMsg ?? '-'}`);
       }

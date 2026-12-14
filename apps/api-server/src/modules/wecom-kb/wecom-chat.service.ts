@@ -75,6 +75,7 @@ import {
   compareDashboard,
 } from './stats-summary';
 import { summarizeData } from './result-summary';
+import { renderAssistantHeader } from './notice-format';
 import { callLLM, retrieveKB, isLlmAssistEnabled } from './llm.adapter';
 import { summarizeLeaderHealth, describeLeader, type LeaderHealthItem } from './leader-health';
 import { computeHealthScore, weakestDimension, type HealthScoreInput } from './health-score';
@@ -5069,7 +5070,8 @@ export class WecomChatService {
 
     const res = await this.proxy.execCatalog(op.code, op.params, binding, nl);
     if (res.code === 0) {
-      return `办好了：${displayName(item.entry)}\n${this.summarizeResult(res.data, op.code)}`;
+      // 统一头部（呈现层）；摘要正文由 summarizeData 原样产出，语义分毫不动
+      return `${renderAssistantHeader(displayName(item.entry), 'done')}\n${this.summarizeResult(res.data, op.code)}`;
     }
     return `没成功：${chatErrorText(res.code, res.message)}\n（${item.entry.method} ${item.entry.path}）`;
   }
@@ -5081,7 +5083,8 @@ export class WecomChatService {
     if (!item) return '这个操作找不到了。发「操作目录」重来。';
     const res = await this.proxy.execCatalog(op.code, op.params, binding, displayName(item.entry));
     if (res.code !== 0) return `没查到：${chatErrorText(res.code, res.message)}`;
-    return `「${displayName(item.entry)}」的结果：\n${this.summarizeResult(res.data, op.code)}`;
+    // 统一头部（呈现层）；摘要正文由 summarizeData 原样产出，语义分毫不动
+    return `${renderAssistantHeader(displayName(item.entry), 'query')}\n${this.summarizeResult(res.data, op.code)}`;
   }
 
   /**
