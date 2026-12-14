@@ -307,7 +307,7 @@ import { useSubscribeMessage } from '@/composables/use-subscribe-message';
 import { useWechatPay } from '@/composables/use-wechat-pay';
 import { ORDER_MAX_QUANTITY, SALES_PAUSED_UNAFFECTED_NOTICE } from '@/constants';
 import { useUserStore } from '@/stores/user';
-import { fenToYuan, formatTime, uuid } from '@/utils/format';
+import { fenToYuan, formatCutoffTime, uuid } from '@/utils/format';
 import {
   buildUrl,
   navigateBack,
@@ -608,7 +608,9 @@ const isBlocked = computed(() => !!daily.value && !daily.value.canOrder);
  *       回落值等于把同一个缺陷换个位置留下。
  */
 const cutoffRefundHint = computed(() => {
-  const t = formatTime(daily.value?.cutoffAt);
+  // ⭐ 2026-12-14：用 `formatCutoffTime`（`00:00` → `24:00`）。
+  //    原 `formatTime` 会写成「T-1 00:00」，比实际的「T-1 24:00」早了整整一天。
+  const t = formatCutoffTime(daily.value?.cutoffAt);
   const when = t && t !== '--' ? `截单后（T-1 ${t}）` : '截单后';
   return `${when}订单进入备货流程，不支持自助退款，需由团长发起代退申请，平台审批后原路退回。`;
 });

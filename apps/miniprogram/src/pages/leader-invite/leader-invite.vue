@@ -90,13 +90,15 @@
  *    故 `bindLeaderByInvite` 捕获后**回落成普通登录**，只把「没绑上」如实告诉用户。
  */
 import { ref } from 'vue';
-import { onLoad } from '@dcloudio/uni-app';
+import { onLoad, onShareAppMessage } from '@dcloudio/uni-app';
 import type { LeaderInviteLanding } from '@abox/shared-types';
 
 import { fetchInviteLanding } from '@/api/meal';
 import { ApiError } from '@/api/request';
+import { SHARE_COVER } from '@/constants';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { bindLeaderByInvite } from '@/utils/auth';
+import { setPendingInviteCode } from '@/utils/invite-entry';
 import { pageQuery, switchTab } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 
@@ -187,8 +189,48 @@ onLoad((options) => {
   const rawScene = (options as Record<string, unknown> | undefined)?.scene;
   const fromScene = rawScene == null ? '' : safeDecode(String(rawScene));
   leaderCode.value = fromQuery || fromScene;
+
+  /**
+   * ⭐⭐ 2026-12-14：带码进来 → **立刻转首页**，不再停在这个中间页。
+   *
+   * 为什么：旧分享卡片的 `path` 固化在已发出的微信消息里，改代码改不回来
+   * （见文件头注释）。此前只能被动等用户重新转发新卡，实测结果是
+   * 「领导反复说卡片还是邀请页」—— 因为群里那条老消息永远点到这里。
+   *
+   * 改成转首页后：老卡片与新卡片**表现一致**（首页 + 「XX 邀请你一起订」提示条
+   * + 自动跟随），这一页只剩「无码兜底」一条职责，不用再靠用户换卡。
+   *
+   * ⚠️ 首页是 tabBar 页，`switchTab` **不能带 query**，所以邀请码只能走
+   *    `setPendingInviteCode` 这条内存通道（与热启动点卡片同一机制，见
+   *    `utils/invite-entry.ts`），由首页 `onShow` 取走消费。
+   */
+  if (leaderCode.value) {
+    setPendingInviteCode(leaderCode.value);
+    switchTab('/pages/index/index');
+    return;
+  }
   void load();
 });
+
+/**
+ * 本页理论上已不会再被停留（带码即转首页），但**旧卡片转发**这条路径仍然存在：
+ * 用户点开老卡片 → 本页 → 右上角「转发」。若不注册分享，微信默认分享**本页**
+ * （落点和封面都是邀请页）。这里显式兜住落点。
+ *
+ * ⭐ 2026-12-14 补 `imageUrl`：此前不传 ⇒ 微信截本页作封面 ⇒ 卡片上显示的是
+ *    **邀请落地页**的样子，接收方看着不知所以（用户反复反馈的那一条）。
+ *    封面与落点互不影响，落点仍然是「首页 + 邀请码」。口径见 `constants/index.ts#SHARE_COVER`。
+ */
+onShareAppMessage(() => ({
+  // ⚠️ 标题不重复封面主张（图上已有「每天替你挑好一盒」），只说图上没有的信息。
+  //    本页没有用户昵称上下文（未引 user store），用无名字的退化版；
+  //    带名字的版本由服务端 L2 物料下发（`XX 邀请你一起订明天的午饭`）。
+  title: 'ABox 一盒 · 明天中午的午饭',
+  path: leaderCode.value
+    ? `/pages/index/index?leaderCode=${leaderCode.value}`
+    : '/pages/index/index',
+  imageUrl: SHARE_COVER,
+}));
 </script>
 
 <style lang="scss" scoped>

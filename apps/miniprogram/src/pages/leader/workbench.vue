@@ -240,7 +240,7 @@ import {
   formatCountdown,
   formatDateTime,
   formatMealDate,
-  formatTime,
+  formatCutoffTime,
 } from '@/utils/format';
 import { navigateTo } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
@@ -371,7 +371,9 @@ const war = computed<{
     head: `明日 ${formatMealDate(d.tomorrow.mealDate)}`,
     mainIcon: 'clock',
     main: '等待开始接单',
-    sub: d.tomorrow.cutoffAt ? `本日截单 ${formatTime(d.tomorrow.cutoffAt)}` : '下单窗口未开放',
+    sub: d.tomorrow.cutoffAt
+      ? `本日截单 ${formatCutoffTime(d.tomorrow.cutoffAt)}`
+      : '下单窗口未开放',
   };
 });
 

@@ -140,6 +140,7 @@ import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
 
 import { fetchMyInvites, fetchShareMaterial } from '@/api/leader';
 import type { LeaderInvitesResult, LeaderInviteItem, LeaderShareMaterialData } from '@/api/leader';
+import { SHARE_COVER } from '@/constants';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { displayOr, formatDateTime } from '@/utils/format';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
@@ -207,8 +208,13 @@ function loadMoreInvites(): void {
 /**
  * 转发分流：靠触发分享的按钮 `data-kind`
  *
- * ⚠️ 不传 `imageUrl`：2026-11-29 已去掉自定义封面（原 `/static/share-cover.jpg` 是
- *    热食实拍，与预包装快照对不上，且暗示错误的经营定性）。由微信截当前页作封面。
+ * ⚠️ 2026-11-29 曾**不传** `imageUrl`（原 `/static/share-cover.jpg` 是热食实拍，与
+ *    预包装快照对不上）。代价是微信截当前页当封面 —— 团长在这一页点转发，接收方
+ *    看到的就是**分享物料页**的样子（邀请码 / 二维码 / 我的邀请列表），不知所以。
+ *
+ * ⭐ 2026-12-14 两张卡都接上同一个封面（品牌 + 一句主张 + 一句配送事实，**不含价格/商品构成/日期**）。
+ *    封面与落点是**两个独立字段**：团长不必换页，还在这一页点同一个按钮，
+ *    只是卡片封面不再由「当前页长什么样」决定。口径见 `constants/index.ts#SHARE_COVER`。
  */
 onShareAppMessage((res) => {
   const kind = (res?.target as { dataset?: { kind?: string } } | undefined)?.dataset?.kind;
@@ -217,14 +223,17 @@ onShareAppMessage((res) => {
     return {
       title: 'ABox 一盒 · 楼里招团长，点开就能申请',
       path: `${APPLY_PATH}?ref=${material.value?.inviteCode ?? ''}`,
+      imageUrl: SHARE_COVER,
     };
   }
 
+  // ⚠️ 兜底同样**不带价格**：售价是 C1 可配置项、多套餐不同价，写死数字调价后即错。
   return {
-    title: material.value?.title ?? 'ABox 一盒 · 本日精选 ¥25.80',
+    title: material.value?.title ?? 'ABox 一盒 · 明天中午的午饭',
     path: material.value
       ? `${material.value.path}?${material.value.shareQuery}`
       : '/pages/index/index',
+    imageUrl: SHARE_COVER,
   };
 });
 

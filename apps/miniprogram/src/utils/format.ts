@@ -106,6 +106,28 @@ export function formatTime(iso: string | null | undefined): string {
   return m ? `${m[1]}:${m[2]}` : '--';
 }
 
+/**
+ * ISO → 截单时刻「HH:mm」，把 `00:00` 归一为 `24:00`
+ *
+ * ⚠️ 2026-12-14 线上实测：`cutoffAt = 2026-12-15T00:00:00+08:00`（= 今晚 24 点截单）。
+ *    直接用 `formatTime` 得到 `00:00`，首页横幅就成了「**00:00 后将无法下单**」——
+ *    读者只会理解成「今天零点」，而今天零点早就过去了，「后」字完全说不通。
+ *    团长工作台同时显示成「本日截单 00:00」，下单页显示成「T-1 00:00」（比实际的
+ *    T-1 24:00 早了一整天）。四处同一族缺陷，根因是**只取 HH:mm、跨天信息丢失**。
+ *
+ * 为什么不在 `formatTime` 里改：它是通用时刻格式（`refund.createdAt` 等也在用），
+ *    把全局的 `00:00` 都改写成 `24:00` 会污染「某条记录发生在零点」这类正常表述。
+ *    只有**截单时刻**这个语义下，「当日终点」写成 `24:00` 才无歧义。
+ *
+ * 为什么不在端上比较日期（判断是「今天零点」还是「明天零点」）：
+ *    端上比日期要碰设备时区与旧 WebView 的解析差异（见本文件 `formatMealDate` 头注）；
+ *    而截单时刻在业务上恒为「送达日前一日终点」，`24:00` 对两种读法都成立。
+ */
+export function formatCutoffTime(iso: string | null | undefined): string {
+  const t = formatTime(iso);
+  return t === '00:00' ? '24:00' : t;
+}
+
 /** 剩余秒数 → 倒计时文本（天/时/分/秒，逐级省略） */
 export function formatCountdown(sec: number): string {
   const s = Math.max(0, Math.floor(sec));

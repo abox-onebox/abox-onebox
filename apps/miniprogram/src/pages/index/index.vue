@@ -357,8 +357,8 @@ import { useCountdown } from '@/composables/use-countdown';
 import { buildUrl, navigateTo, pageQuery } from '@/utils/router';
 import { bindLeaderByInvite } from '@/utils/auth';
 import { takePendingInviteCode } from '@/utils/invite-entry';
-import { formatMealDate, formatTime } from '@/utils/format';
-import { ORDER_MAX_QUANTITY, SALES_PAUSED_UNAFFECTED_NOTICE } from '@/constants';
+import { formatCutoffTime, formatMealDate } from '@/utils/format';
+import { ORDER_MAX_QUANTITY, SALES_PAUSED_UNAFFECTED_NOTICE, SHARE_COVER } from '@/constants';
 import { useLeaderStore } from '@/stores/leader';
 import { useUserStore } from '@/stores/user';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
@@ -550,9 +550,14 @@ const emptyHint = computed(() => {
  *
  * ⚠️ 取不到时返回空串 ⇒ **整行不显示**，而不是回落到某个写死值 ——
  *    回落值就是新的硬编码，等于把同一个缺陷换个位置留下来。
+ *
+ * ⭐ 2026-12-14：改用 `formatCutoffTime`。线上 `cutoffAt = 次日 00:00`，
+ *    只取 `HH:mm` 会让横幅写成「**00:00 后将无法下单**」——读成「今天零点已过」，
+ *    语义正好相反。归一到 `24:00`（= 今晚 24 点截单）。同族的另 3 处
+ *    （下单页 / 支付结果页 / 团长工作台）已一并切换，全仓只留一份口径。
  */
 const cutoffTimeText = computed(() => {
-  const t = formatTime(daily.value?.cutoffAt);
+  const t = formatCutoffTime(daily.value?.cutoffAt);
   return t && t !== '--' ? t : '';
 });
 
@@ -1027,15 +1032,31 @@ onShow(() => {
   if (inviteCode) void loadInviteBanner(inviteCode);
 });
 
-// 首页右上角「···→转发」出标准小程序卡片：落到首页，封面用微信默认截屏。
-// ⚠️ 2026-11-29 去掉自定义 imageUrl：原指向 `/static/share-cover.jpg`，
-//    那是「四菜一饭」的热食实拍（11-21 换入），而小程序内在售的是预包装食品——
-//    卡片上放一个我们并不卖的东西，既对不上商品，也在持续提示「这家在做热食」。
-//    宁可用微信截的当前页（首页本身是品牌配色 + 真实套餐），也不放错图。
-onShareAppMessage(() => ({
-  title: 'ABox 一盒 · ¥25.80 / 份',
-  path: '/pages/index/index',
-}));
+// 首页右上角「···→转发」出标准小程序卡片：落到首页。
+//
+// ⚠️ 2026-11-29 曾**去掉**自定义 imageUrl：当时那张 `/static/share-cover.jpg` 是「四菜一饭」
+//    热食实拍（11-21 换入），而小程序内在售的是预包装食品 —— 卡片上放一个我们不卖的东西，
+//    既对不上商品，也在持续提示「这家在做热食」。当时宁可退回微信截当前页。
+//
+// ⭐ 2026-12-14 重新接上 imageUrl，但**换了图**：新封面是「品牌 + 一句主张 + 一句配送事实」，
+//    **不放**价格 / 商品构成 / 日期 / 倒计时 —— 这些每期都变，冻进图里就得到期重做，
+//    还可能和实际发出的东西对不上。图在服务端 `/static/`，换图覆盖文件即可生效，不用发版。
+//    三处分享（首页 / 团长分享页 / 邀请落地页）共用同一张，口径见 `constants/index.ts#SHARE_COVER`。
+//
+// ⚠️ 标题不重复封面主张：封面缩略后只读得清两行大字（「每天替你挑好一盒」已占满），
+//    而标题是系统字体、13px、2 行 —— 缩略不影响可读性，是卡片里唯一一定读得清的文字位。
+//    所以标题说图上说不了的：**谁在叫你**。
+//    名字取转发者自己的微信昵称（普通用户转发同样成立）；昵称为空时退化成无主语句。
+//    ⚠️ 用「邀请」不用「请你」：单一个「请」在群里会被读成「他请客 / 他买单」，
+//    实际是各付各的 AA，这种误解点开才发现（2026-12-14）。
+onShareAppMessage(() => {
+  const who = (userStore.info?.nickname || '').trim();
+  return {
+    title: who ? `${who}邀请你一起订明天的午饭` : 'ABox 一盒 · 明天中午的午饭',
+    path: '/pages/index/index',
+    imageUrl: SHARE_COVER,
+  };
+});
 </script>
 
 <style lang="scss" scoped>

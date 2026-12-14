@@ -30,10 +30,19 @@
 import { onShareAppMessage } from '@dcloudio/uni-app';
 
 import { fetchShareMaterial } from '@/api/leader';
+import { SHARE_COVER } from '@/constants';
 import { useLeaderStore } from '@/stores/leader';
 
-/** 兜底标题：物料没到 / 非团长时用（与 L2 下发口径同一句） */
-const FALLBACK_TITLE = 'ABox 一盒 · ¥25.80 / 份';
+/**
+ * 兜底标题：物料没到 / 非团长时用
+ *
+ * ⚠️ **不带价格**（2026-12-14）：售价是 C1 可配置项、且多套餐不同价，
+ *    写死某个数字调价后就会错；封面也不放价格，卡片图与标题口径必须一致。
+ * ⚠️ **不重复封面主张**：图上已有「每天替你挑好一盒」，标题只补图上没有的信息。
+ *    拿到物料（`cached.title`）时用服务端下发的「XX 邀请你一起订明天的午饭」；
+ *    这里是没有名字上下文的退化版。
+ */
+const FALLBACK_TITLE = 'ABox 一盒 · 明天中午的午饭';
 
 interface ShareMaterialCache {
   path: string;
@@ -72,17 +81,18 @@ export function useShareHome(): void {
 
   onShareAppMessage(() => {
     if (!leaderStore.isLeader) {
-      return { title: FALLBACK_TITLE, path: '/pages/index/index' };
+      return { title: FALLBACK_TITLE, path: '/pages/index/index', imageUrl: SHARE_COVER };
     }
     if (!cached) {
       // 首次转发时物料可能还在路上：先落首页，下一次转发就带上码
-      return { title: FALLBACK_TITLE, path: '/pages/index/index' };
+      return { title: FALLBACK_TITLE, path: '/pages/index/index', imageUrl: SHARE_COVER };
     }
     return {
       title: cached.title || FALLBACK_TITLE,
       // `path` 由服务端下发且**不带前导斜杠**（`pages/index/index`），
       // 与 `pages/leader/share.vue` 的拼法逐字一致，别在这里补 `/`。
       path: cached.shareQuery ? `${cached.path}?${cached.shareQuery}` : `/${cached.path}`,
+      imageUrl: SHARE_COVER,
     };
   });
 }

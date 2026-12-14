@@ -120,7 +120,7 @@ import type { PayResultView } from '@abox/shared-types';
 import { ApiError } from '@/api/request';
 import { toastApiError, useRequest } from '@/composables/use-request';
 import { useWechatPay } from '@/composables/use-wechat-pay';
-import { fenToYuan, formatDateTime, formatTime } from '@/utils/format';
+import { fenToYuan, formatCutoffTime, formatDateTime } from '@/utils/format';
 import { buildUrl, navigateTo, pageQuery, switchTab } from '@/utils/router';
 import { ABOX_ICON_CHARS as I } from '@abox/shared-utils';
 
@@ -141,7 +141,7 @@ const canRetry = computed(() => result.value?.status === 'pending_pay');
  *    ⚠️ 取不到时返回空串 ⇒ **整行不显示**，绝不回落写死值。
  */
 const cutoffText = computed(() => {
-  const t = formatTime(result.value?.cutoffAt);
+  const t = formatCutoffTime(result.value?.cutoffAt);
   return t && t !== '--' ? t : '';
 });
 
