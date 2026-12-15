@@ -81,12 +81,17 @@ export class Withdraw {
   })
   payoutChannel!: string;
 
+  /**
+   * ⛔ 长度必须 ≥ 34：微信 `transfer_bill_no` 实测 34 位
+   * （`1330001001207072612140091066921290`）。写成 32 会在**发起成功的瞬间**
+   * 因写库失败把单据卡在「微信已建单、本地还是 approved」的中间态。
+   */
   @Column({
     name: 'payout_batch_no',
     type: 'varchar',
-    length: 32,
+    length: 64,
     nullable: true,
-    comment: '出款批次号（人工登记）',
+    comment: '微信转账单号（transfer_bill_no，34 位）/ 历史人工批次号',
   })
   payoutBatchNo?: string | null;
 

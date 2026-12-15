@@ -131,6 +131,68 @@ export function defaultSceneReportInfos(
   ];
 }
 
+/**
+ * 免确认收款授权状态（微信 `state` 原样，未知归 `UNKNOWN`）
+ *
+ * ⭐ `TAKING_EFFECT` = 授权已生效，**后续转账可不再让用户点收款**。
+ *    这是解决「每笔都要团长点一次、点不到就来问」的唯一官方途径。
+ * ⚠️ `WAIT_USER_CONFIRM` 的授权单 **24 小时**内不确认即失效，
+ *    且同一用户在同一场景最多 5 个「待确认 + 已生效」授权单 —— 超了会 `INVALID_REQUEST`。
+ */
+export type WxAuthState = 'WAIT_USER_CONFIRM' | 'TAKING_EFFECT' | 'CLOSED' | 'UNKNOWN';
+
+/** 申请免确认收款授权（`POST /v3/fund-app/mch-transfer/user-confirm-authorization`） */
+export interface AuthorizeInput {
+  /** 商户侧授权单号（≤32，系统内唯一；**一个用户对应唯一生效授权**） */
+  outAuthorizationNo: string;
+  openid: string;
+  /** 授权详情里展示的「开通账号」名称（≤32，微信要求必填，不支持表情） */
+  userDisplayName: string;
+  /** 授权结果回调（HTTPS、公网、不带参数）——授权成功靠它回传 `authorization_id` */
+  notifyUrl: string;
+}
+
+export interface AuthorizeResult {
+  state: WxAuthState;
+  /**
+   * 拉起「免确认收款授权页」的凭据
+   *
+   * ⚠️ 与转账的 `package_info` **同样只在应答里出现一次**，且同样用
+   *    `wx.requestMerchantTransfer` 拉起 —— 只是微信渲染成「授权」而不是「收款」。
+   */
+  packageInfo?: string;
+  authorizationId?: string;
+  raw?: unknown;
+}
+
+export interface AuthorizationQueryResult {
+  found: boolean;
+  state: WxAuthState;
+  authorizationId?: string;
+  raw?: unknown;
+}
+
+/** 授权结果通知（`event_type = MCHTRANSFER.AUTHORIZATION.CONFIRMED`） */
+export interface AuthorizationNotifyResult {
+  outAuthorizationNo: string;
+  authorizationId?: string;
+  state: WxAuthState;
+  /** 仅 `TAKING_EFFECT` 为 true（调用方不该自己比较字符串） */
+  effective: boolean;
+  raw?: unknown;
+}
+
+/**
+ * 「用户授权后转账」入参
+ *
+ * ⛔ 与 `TransferInput` 的差别：**没有 openid**。收款人由授权单决定
+ *    （文档 body 里就没有 openid 字段），多传只会 `PARAM_ERROR`。
+ */
+export interface AuthorizedTransferInput extends Omit<TransferInput, 'openid'> {
+  /** 微信免确认收款授权单号（授权回调里拿到的那个） */
+  authorizationId: string;
+}
+
 export abstract class WxTransferProvider {
   abstract get isMock(): boolean;
 
@@ -152,4 +214,39 @@ export abstract class WxTransferProvider {
     headers: Record<string, unknown>,
     rawBody: string,
   ): Promise<TransferNotifyResult>;
+
+  // ==========================================================================
+  // 免确认收款授权（2026-12-14）
+  //
+  // 解决的是运营侧真实痛点：确认模式下**每一笔**佣金都要团长进小程序点「立即收款」，
+  // 而那个按钮在提现记录第三屏，团长找不到就来问，客服触点随团长数线性增长。
+  // 授权一次之后，转账直接进零钱 —— 没有 24 小时过期，也没有「点了没看见」。
+  // ==========================================================================
+
+  /**
+   * 申请免确认收款授权
+   *
+   * @throws Error 通道不可用 / 网络异常 / 微信拒绝（调用方按「未创建」处理，可换号重试）
+   */
+  abstract authorize(input: AuthorizeInput): Promise<AuthorizeResult>;
+
+  /** 查授权结果（回调丢了时的兜底；保留期 30 天） */
+  abstract queryAuthorization(outAuthorizationNo: string): Promise<AuthorizationQueryResult>;
+
+  /** 解除授权（后台「取消自动到账」用；解除后该用户回到确认模式） */
+  abstract revokeAuthorization(outAuthorizationNo: string): Promise<void>;
+
+  /**
+   * 用户授权后转账 —— **无需用户确认，直接到零钱**
+   *
+   * ⛔ 幂等键仍是 `outBillNo`（提现单号）；返回 `SUCCESS` 才算成功，
+   *    其余状态一律按「非终态/需查单」处理，不得据此解冻。
+   */
+  abstract transferByAuthorization(input: AuthorizedTransferInput): Promise<TransferResult>;
+
+  /** 解析并验签授权结果通知（`/pay/authorization-notify`） */
+  abstract parseAuthorizationNotify(
+    headers: Record<string, unknown>,
+    rawBody: string,
+  ): Promise<AuthorizationNotifyResult>;
 }

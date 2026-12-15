@@ -19,11 +19,53 @@
       </view>
       <view class="kv">
         <text class="kv__k">微信零钱</text>
-        <text class="kv__v">审批通过后自动转入</text>
+        <text class="kv__v">{{
+          auth?.authorized ? '审批通过后自动转入' : '审批通过后在提现记录点「立即收款」'
+        }}</text>
       </view>
       <text class="card__warn">
         佣金只发到你的微信零钱，不需要填写银行卡号。到账后可在微信「我 → 服务 → 钱包」查看。
       </text>
+    </view>
+
+    <!-- ②-B 自动到账（免确认收款授权 · 2026-12-15）
+         团长点一次「同意」，此后审批通过即直接转账进零钱，不必每笔回提现记录点「立即收款」。
+         ⚠️ 授权是**可选**的：不开通也照常提现（回到逐笔确认）。
+         ⚠️ 读不到状态（auth=null）或通道不可用（available=false）时整块不挡提现主路径：
+            `available=false` 只展示说明，不给按钮 —— 不给一个点了必报错的入口。
+         ⚠️ 微信开发者工具不支持 `wx.requestMerchantTransfer`，必须真机验证。 -->
+    <view v-if="auth" class="card auth">
+      <view class="card__hd">
+        <text class="card__title">自动到账</text>
+        <text class="auth__state" :class="{ 'auth__state--on': auth.authorized }">
+          {{ authStateText }}
+        </text>
+      </view>
+
+      <text class="auth__note">{{ auth.note }}</text>
+
+      <button
+        v-if="canAuthorize"
+        class="auth__btn"
+        :disabled="authBusy"
+        hover-class="auth__btn--hover"
+        @tap="authorize"
+      >
+        {{ authBusy ? '处理中…' : authButtonText }}
+      </button>
+
+      <view v-if="auth.authorized" class="auth__row">
+        <text class="auth__refresh" @tap="syncAuth()">{{
+          authSyncing ? '刷新中…' : '刷新状态'
+        }}</text>
+        <text class="auth__link" @tap="revoke">关闭自动到账</text>
+      </view>
+      <view v-else-if="auth.available" class="auth__row">
+        <text class="auth__tip">不开通也能照常提现</text>
+        <text class="auth__refresh" @tap="syncAuth()">{{
+          authSyncing ? '刷新中…' : '刷新状态'
+        }}</text>
+      </view>
     </view>
 
     <!-- ③ 提现金额 -->
@@ -182,8 +224,16 @@ import { useShareHome } from '@/composables/use-share-home';
 
 import { fetchLeaderProfile } from '@/api/leader';
 import type { LeaderProfile } from '@/api/leader';
-import { applyWithdraw, fetchLeaderBalance, fetchWithdrawals } from '@/api/leader-finance';
-import type { LeaderBalanceData, LeaderWithdrawalItem } from '@/api/leader-finance';
+import {
+  applyPayoutAuthorization,
+  applyWithdraw,
+  fetchLeaderBalance,
+  fetchPayoutAuthorization,
+  fetchWithdrawals,
+  revokePayoutAuthorization,
+  syncPayoutAuthorization,
+} from '@/api/leader-finance';
+import type { LeaderBalanceData, LeaderWithdrawalItem, PayoutAuthView } from '@/api/leader-finance';
 import { ApiError } from '@/api/request';
 import { apiErrorMessage, toastApiError, useRequest } from '@/composables/use-request';
 import { requestMerchantTransfer } from '@/composables/use-merchant-transfer';
@@ -201,6 +251,15 @@ const amountText = ref('');
 const submitting = ref(false);
 const records = ref<LeaderWithdrawalItem[]>([]);
 const loadingRecords = ref(false);
+
+/**
+ * 「自动到账」授权状态（免确认收款 · L20）
+ *
+ * ⚠️ `null` = 还没读到 / 读取失败：整块不渲染，**不挡提现**（默认路径仍是逐笔确认）。
+ */
+const auth = ref<PayoutAuthView | null>(null);
+const authBusy = ref(false);
+const authSyncing = ref(false);
 
 /** 当前「提交意图」的幂等键（失败重试沿用；成功后作废） */
 let pendingKey = '';
@@ -327,6 +386,139 @@ async function collect(r: LeaderWithdrawalItem): Promise<void> {
     uni.showToast({ title: '收款未完成，可稍后在记录里再点', icon: 'none' });
   }
   await loadRecords();
+}
+
+// ---------------------------------------------------------------- 自动到账（免确认收款授权）
+
+/** 状态标签（只做展示；真正的判断一律看 `authorized` / `available`） */
+const authStateText = computed(() => {
+  const a = auth.value;
+  if (!a) return '';
+  if (a.authorized) return '已开通';
+  if (!a.available) return '暂未开放';
+  if (a.state === 'WAIT_USER_CONFIRM') return '待确认';
+  return '未开通';
+});
+
+/** 只有通道可用且未生效时才给开通/去确认按钮（不给点了必报错的入口） */
+const canAuthorize = computed(() => !!auth.value && auth.value.available && !auth.value.authorized);
+
+const authButtonText = computed(() =>
+  auth.value?.state === 'WAIT_USER_CONFIRM' ? '去微信确认' : '开通自动到账',
+);
+
+async function loadAuth(): Promise<void> {
+  try {
+    auth.value = await run(() => fetchPayoutAuthorization());
+  } catch {
+    // 读不到就不展示这一块：默认的逐笔确认路径不受影响
+    auth.value = null;
+  }
+}
+
+/** 最近一次查单时刻（进页自动查单的节流，避免每次切回页面都打微信） */
+let authSyncAt = 0;
+
+/**
+ * 开通 / 去微信确认
+ *
+ * ⭐ 拉起的就是同一个 `wx.requestMerchantTransfer`（与「立即收款」同一 API），
+ *    区别仅在 `package` 来自「申请授权」而不是「发起转账」的应答。
+ * ⚠️ `ok` 只代表授权页走完了，**不代表授权成功** —— 以 L22 查单 / 回调结果为准，
+ *    所以成功后要查单，并把「还没确认」如实告诉用户，不能直接弹「已开通」。
+ */
+async function authorize(): Promise<void> {
+  if (authBusy.value) return;
+  authBusy.value = true;
+  try {
+    const res = await run(() => applyPayoutAuthorization());
+    if (res.authorized) {
+      // mock 通道或服务端已判定生效：不需要拉起授权页
+      uni.showToast({ title: '已开通自动到账', icon: 'success' });
+      await loadAuth();
+      return;
+    }
+    if (!res.packageInfo || !res.mchId || !res.appId) {
+      uni.showToast({ title: '授权信息不完整，请稍后重试', icon: 'none' });
+      await loadAuth();
+      return;
+    }
+
+    const r = await requestMerchantTransfer({
+      mchId: res.mchId,
+      appId: res.appId,
+      packageInfo: res.packageInfo,
+    });
+
+    if (r.ok) {
+      // 回调可能晚到几秒：最多查 3 次，仍未生效就如实说「确认中」，不撒谎
+      for (let i = 0; i < 3 && !auth.value?.authorized; i++) {
+        await syncAuth(true);
+        if (auth.value?.authorized) break;
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+      uni.showToast({
+        title: auth.value?.authorized ? '已开通自动到账' : '授权确认中，稍后可点刷新状态',
+        icon: auth.value?.authorized ? 'success' : 'none',
+      });
+    } else if (r.reason === 'cancel') {
+      uni.showToast({ title: '还没有授权，可随时再来', icon: 'none' });
+    } else if (r.reason === 'unsupported') {
+      uni.showToast({ title: '请升级微信到最新版本后再试', icon: 'none' });
+    } else {
+      uni.showToast({ title: '授权未完成，可稍后重试', icon: 'none' });
+    }
+    await loadAuth();
+  } catch (e) {
+    toastApiError(e, '开通失败，可稍后重试');
+  } finally {
+    authBusy.value = false;
+  }
+}
+
+/** 刷新授权状态（L22 查单兜底；`quiet` 时由调用方统一提示） */
+async function syncAuth(quiet = false): Promise<void> {
+  if (authSyncing.value) return;
+  authSyncing.value = true;
+  try {
+    auth.value = await run(() => syncPayoutAuthorization());
+    authSyncAt = Date.now();
+    if (!quiet) {
+      uni.showToast({
+        title: auth.value?.authorized ? '已开通自动到账' : '状态已刷新',
+        icon: 'none',
+      });
+    }
+  } catch (e) {
+    if (!quiet) toastApiError(e, '刷新失败');
+  } finally {
+    authSyncing.value = false;
+  }
+}
+
+/** 解除授权（L23）：回到逐笔「立即收款」的确认模式 */
+async function revoke(): Promise<void> {
+  if (authBusy.value) return;
+  const ok = await new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: '关闭自动到账',
+      content: '关闭后，每笔提现审批通过都需要你在提现记录里点「立即收款」领取。已到账的不受影响。',
+      confirmText: '确认关闭',
+      success: (r) => resolve(!!r.confirm),
+      fail: () => resolve(false),
+    });
+  });
+  if (!ok) return;
+
+  authBusy.value = true;
+  try {
+    auth.value = await run(() => revokePayoutAuthorization());
+    uni.showToast({ title: '已关闭自动到账', icon: 'none' });
+  } catch (e) {
+    toastApiError(e, '关闭失败');
+  } finally {
+    authBusy.value = false;
+  }
 }
 
 function fillAll(): void {
@@ -468,6 +660,13 @@ onShow(() => {
   // 预加载模板清单：链接点击时才能同步调用（不在点击里 await 拉清单）
   void subscribe.preload();
   void loadAll();
+  void (async () => {
+    await loadAuth();
+    // 待确认状态：进页时向微信查一次（回调丢失的兜底），30 秒内不重复查
+    if (auth.value?.state === 'WAIT_USER_CONFIRM' && Date.now() - authSyncAt > 30_000) {
+      void syncAuth(true);
+    }
+  })();
 });
 
 /* 团长在哪一页转发，卡片都落首页并带上自己的邀请码（2026-12-08） */
@@ -761,5 +960,66 @@ useShareHome();
   padding: 0 $space-1;
   font-size: $fs-caption;
   color: $c-gold-fg;
+}
+
+/* ---- ②-B 自动到账（免确认收款授权）---- */
+.auth {
+  &__state {
+    flex: none;
+    padding: 4rpx 16rpx;
+    font-size: 22rpx;
+    color: $c-text-weak;
+    background: $c-surface-3;
+    border-radius: $radius-pill;
+
+    &--on {
+      color: $c-gold-fg;
+      background: $c-gold-bg;
+    }
+  }
+
+  &__note {
+    display: block;
+    font-size: $fs-caption;
+    line-height: 1.7;
+    color: $c-text;
+  }
+
+  &__btn {
+    margin-top: $space-3;
+    height: 72rpx;
+    line-height: 72rpx;
+    font-size: $fs-body;
+    font-weight: bold;
+    color: #ffffff;
+    background: $c-gold-deepest;
+    border-radius: $radius-pill;
+
+    &--hover {
+      filter: brightness(1.08);
+    }
+
+    &[disabled] {
+      opacity: 0.6;
+    }
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: $space-2;
+  }
+
+  &__tip,
+  &__refresh {
+    font-size: 22rpx;
+    color: $c-text-weak;
+  }
+
+  &__link {
+    font-size: $fs-caption;
+    color: $c-gold-fg;
+  }
 }
 </style>

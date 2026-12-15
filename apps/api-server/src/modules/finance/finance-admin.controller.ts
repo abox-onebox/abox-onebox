@@ -5,6 +5,7 @@ import {
   Headers,
   HttpCode,
   Param,
+  ParseIntPipe,
   Post,
   Query,
   Req,
@@ -49,6 +50,7 @@ import {
 import { FUND_ACTION_ROLES } from './finance.constants';
 import { FinanceService } from './finance.service';
 import { InvoiceService } from './invoice.service';
+import { PayoutAuthorizationService } from './payout-authorization.service';
 import { ReconciliationService } from './reconciliation.service';
 import { TaxReportService } from './tax-report.service';
 import { WithdrawAdminService } from './withdraw-admin.service';
@@ -101,6 +103,13 @@ export class FinanceAdminController {
     private readonly invoice: InvoiceService,
     private readonly withdraw: WithdrawAdminService,
     private readonly taxReport: TaxReportService,
+    /**
+     * 2026-12-14：「自动到账」授权（只读列表 + 代团长解除）
+     *
+     * 后台要能回答两个运营必问的问题：①这个团长开了自动到账没有；
+     * ②他换微信号了，怎么让他回到「每笔点收款」。二者都不涉及资金动作。
+     */
+    private readonly payoutAuth: PayoutAuthorizationService,
   ) {}
 
   // ------------------------------------------------------------ D33 资金总览
@@ -458,6 +467,37 @@ export class FinanceAdminController {
     return this.withdraw.markFailed(p.id, dto, operatorId);
   }
 
+  // ------------------------------------------------------------ 自动到账授权（只读 + 代解除）
+
+  @Get('payout-authorizations')
+  @ApiOperation({
+    summary: '自动到账授权列表（免确认收款）',
+    description:
+      '回答运营两个必问问题：①这个团长开了自动到账没有；②他换微信号了怎么退回确认模式。\n\n' +
+      '只读，**不含** `authorization_id` / `package_info` 这类凭据（后台不需要也不该拿到）。\n' +
+      '`state`：`NONE` 未申请 / `WAIT_USER_CONFIRM` 等团长在微信里点同意 / ' +
+      '`TAKING_EFFECT` 已生效 / `CLOSED` 已解除或超期。',
+  })
+  listPayoutAuthorizations() {
+    return this.payoutAuth.adminList();
+  }
+
+  @Post('payout-authorizations/:leaderId/revoke')
+  @UseInterceptors(IdempotentInterceptor)
+  @Idempotent({ scope: 'payout-auth-revoke', required: false })
+  @Roles(...FUND_ACTION_ROLES)
+  @OperationLog({ module: 'finance', action: '代团长解除自动到账授权', targetParam: 'leaderId' })
+  @ApiOperation({
+    summary: '代团长解除自动到账授权',
+    description:
+      '团长换微信号或主动要求时，后台把他退回「每笔点收款」的确认模式。\n\n' +
+      '解除只影响**后续**转账，已发起的照常；微信侧解除失败不阻断本地（本地先标 CLOSED，' +
+      '之后不再走免确认通道 —— 更保守的方向）。',
+  })
+  revokePayoutAuthorization(@Param('leaderId', ParseIntPipe) leaderId: number) {
+    return this.payoutAuth.revoke(leaderId);
+  }
+
   // ------------------------------------------------------------ 平台涉税信息导出
 
   @Get('platform-tax/export')
@@ -524,5 +564,31 @@ export class TransferNotifyController {
     // real 模式必须用**原始报文**验签（main.ts 已开 rawBody）
     const raw = req.rawBody?.toString('utf8') ?? JSON.stringify(req.body ?? {});
     return this.withdraw.handleTransferNotify(headers, raw);
+  }
+}
+
+/**
+ * 微信「免确认收款授权」结果回调（`/pay/authorization-notify`）
+ *
+ * 与上面的转账回调同域同风格：`@Public()`（微信不带 JWT）+ 验签承担安全 +
+ * HTTP 200 裸 `{code,message}`（少了任一项微信都会重推）。
+ *
+ * ⚠️ 这条回调是**拿到 `authorization_id` 的唯一途径**：团长在微信里点「同意」后，
+ *   微信只把这个值推到这里。没有接收端，`effectiveAuthorizationId()` 永远是 null，
+ *   自动到账会静默退化成「每笔点收款」——功能等于没做。
+ */
+@ApiTags('支付')
+@Controller('pay')
+export class AuthorizationNotifyController {
+  constructor(private readonly payoutAuth: PayoutAuthorizationService) {}
+
+  @Public()
+  @Post('authorization-notify')
+  @HttpCode(200)
+  @RawResponse()
+  @ApiOperation({ summary: '免确认收款授权结果通知（免 JWT）' })
+  notify(@Headers() headers: Record<string, unknown>, @Req() req: RawBodyRequest<Request>) {
+    const raw = req.rawBody?.toString('utf8') ?? JSON.stringify(req.body ?? {});
+    return this.payoutAuth.handleNotify(headers, raw);
   }
 }

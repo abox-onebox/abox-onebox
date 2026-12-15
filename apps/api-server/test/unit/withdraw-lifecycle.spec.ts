@@ -159,6 +159,8 @@ function harness(input: { row: Partial<Row>; bal: Partial<Bal> | null; affected?
     } as never,
     // 2026-12-10：第 8 个参数 = 微信商家转账编排（本套件不跑自动通道，给空实现）
     {} as never,
+    // 2026-12-15：第 9 个参数 = 免确认收款授权查询（本套件不跑自动到账，给空实现）
+    {} as never,
   );
 
   /** 恒等式：`total_in − total_out === balance + frozen`（三条不变量被破坏时必红） */

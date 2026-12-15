@@ -9,6 +9,16 @@
  * 使「一期清单导出 + 回执登记」与「二期平台 API 直连」可平滑切换，
  * 且不阻塞 M1 开发（产品形态始终是「佣金余额 → 提现」，仅通道不同）。
  *
+ * ⭐ **2026-12-10 C11 变更：主通道改为 `WECHAT_TRANSFER`（平台直发）**
+ *
+ * 原口径「佣金不由平台发放，委托灵活用工平台代发 + 代扣个税」的事实前提已不成立：
+ * 税总 2025 年第 16 号公告把从业人员劳务报酬统一到累计预扣法（收入×20% 作费用
+ * + 5000 元/月减除），月佣金 ≤6250 元者**预扣个税精确为 0**。本平台团长月佣金在
+ * 2–310 元量级 ⇒ 走灵活用工平台是「税仍是 0，却要照付 6.9% 服务费」，
+ * 等于把佣金总额再赔一遍。故改为平台自营扣缴 + 微信商家转账直发。
+ *   · `FLEX_MANUAL` 保留：历史单据口径，且 `ab_config.commission.payout_channel` 仍可切回
+ *   · `FLEX_API` 未实现（空壳占位，勿据此判断具备能力）
+ *
  * ⚠️ **2026-09-17（M4-4）修正：枚举值一律用大写，与落库值一致。**
  *    本枚举原先写成小写（`'flex_manual'`），而**实际链路上全是大写**：
  *    `ab_withdraw.payout_channel` 的列默认值、`BizConfigService.payoutChannel()`
@@ -24,7 +34,7 @@ export enum PayoutChannel {
   FLEX_MANUAL = 'FLEX_MANUAL',
   /** 灵活用工平台 · API 直连（二期） */
   FLEX_API = 'FLEX_API',
-  /** 微信「商家转账到零钱」——C11 后停用，仅兼容历史流水 */
+  /** 平台直发 · 微信「商家转账」（2026-12-10 启用，见该枚举头注「C11 变更」） */
   WECHAT_TRANSFER = 'WECHAT_TRANSFER',
 }
 
@@ -43,9 +53,9 @@ export const PAYOUT_CHANNEL_META: Record<
     note: '二期：需平台提供打款 API',
   },
   [PayoutChannel.WECHAT_TRANSFER]: {
-    label: '微信商家转账（已停用）',
-    enabled: false,
-    note: 'C11 后不再使用，仅用于解释历史流水',
+    label: '微信商家转账（平台直发）',
+    enabled: true,
+    note: '自动：后台发起转账 → 团长零钱到账 → 回调收口；单笔受场景上限约束',
   },
 };
 

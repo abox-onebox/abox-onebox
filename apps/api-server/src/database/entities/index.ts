@@ -35,6 +35,7 @@ export * from './meal.entity';
 export * from './order.entity';
 export * from './finance.entity';
 export * from './withdraw.entity';
+export * from './payout-authorization.entity';
 export * from './coupon.entity';
 export * from './system.entity';
 export * from './ai-insight.entity';
@@ -77,6 +78,7 @@ import {
 } from './system.entity';
 import { AiInsight } from './ai-insight.entity';
 import { ExportTask } from './export-task.entity';
+import { PayoutAuthorization } from './payout-authorization.entity';
 
 /**
  * 企微绑定表（`ab_wecom_binding`）的实体住在功能模块里，不在本目录。
@@ -134,4 +136,5 @@ export const ALL_ENTITIES = [
   WecomBinding,
   AiInsight,
   ExportTask,
+  PayoutAuthorization,
 ];

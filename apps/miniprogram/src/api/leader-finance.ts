@@ -281,3 +281,58 @@ export function fetchWithdrawals(
     })}`,
   );
 }
+
+// ---------------------------------------------------------------------------
+// L20–L23 · 「自动到账」授权（免确认收款，2026-12-15 接端）
+//
+// ⚠️ 授权是**可选**的：不开通则仍是逐笔「立即收款」的确认模式。
+//    四个接口全部挂在 `/leader` 前缀 + LeaderGuard 下。
+// ⚠️ `packageInfo` 只出现在 L21 的应答里（一次性凭据），状态接口 L20/L22/L23 刻意不下发。
+// ---------------------------------------------------------------------------
+
+/** 授权状态：未申请 / 等团长在微信点同意 / 已生效 / 已解除或超期 */
+export type PayoutAuthState = 'NONE' | 'WAIT_USER_CONFIRM' | 'TAKING_EFFECT' | 'CLOSED';
+
+export interface PayoutAuthView {
+  state: PayoutAuthState | string;
+  /** 是否已开通自动到账（每笔佣金无需再点收款） */
+  authorized: boolean;
+  /** 转账通道是否可用；false 时端上不展示开通入口 */
+  available: boolean;
+  /** 本地是否已存到微信授权单号（不返回原值） */
+  hasAuthorizationId: boolean;
+  /** UTC ISO */
+  authorizedAt: string | null;
+  /** 给团长看的一句话说明 */
+  note: string;
+}
+
+export interface ApplyPayoutAuthView {
+  state: PayoutAuthState | string;
+  authorized: boolean;
+  /** 拉起微信授权页的 `package_info`；已生效或 mock 时为 null */
+  packageInfo: string | null;
+  mchId: string | null;
+  appId: string | null;
+  note: string;
+}
+
+/** L20 · 查询「自动到账」授权状态 */
+export function fetchPayoutAuthorization(): Promise<PayoutAuthView> {
+  return http.get<PayoutAuthView>('/leader/payout-authorization');
+}
+
+/** L21 · 申请「自动到账」授权（返回拉起授权页的三件套；24h 内重复调用复用原单） */
+export function applyPayoutAuthorization(): Promise<ApplyPayoutAuthView> {
+  return http.post<ApplyPayoutAuthView>('/leader/payout-authorization', {});
+}
+
+/** L22 · 刷新授权状态（回调丢失时向微信查单兜底；有副作用故用 POST） */
+export function syncPayoutAuthorization(): Promise<PayoutAuthView> {
+  return http.post<PayoutAuthView>('/leader/payout-authorization/sync', {});
+}
+
+/** L23 · 解除「自动到账」授权（回到逐笔确认） */
+export function revokePayoutAuthorization(): Promise<PayoutAuthView> {
+  return http.delete<PayoutAuthView>('/leader/payout-authorization');
+}

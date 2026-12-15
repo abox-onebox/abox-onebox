@@ -51,6 +51,13 @@ export interface WechatConfig {
       /** 转账结果回调地址；留空则由 `WXPAY_NOTIFY_URL` 派生为 `/pay/transfer-notify` */
       notifyUrl: string;
       /**
+       * 免确认收款授权结果回调；留空则派生为 `/pay/authorization-notify`
+       *
+       * ⚠️ 微信要求该地址**必填**（HTTPS、公网、不带参数）。不配的话用户授权成功了
+       *    也收不到 `authorization_id` —— 等于白让用户点一次，下一笔仍要确认。
+       */
+      authNotifyUrl: string;
+      /**
        * 单笔上限（分）—— 场景硬上限，**以商户平台「商家转账」页显示为准**
        * （「分销返佣」500 元/笔；「佣金报酬」额度更高，但同一用户单日另有上限）
        */
@@ -89,6 +96,19 @@ function deriveTransferNotifyUrl(notifyUrl?: string): string {
   return base.replace(/\/pay\/notify\/?$/, '/pay/transfer-notify');
 }
 
+/**
+ * 授权结果回调地址：与转账回调同源派生，理由同上（少一个要让运营记住的地址）
+ *
+ * 同样派生失败即留空 —— 由 provider 在申请授权时**显式报错**，
+ * 而不是悄悄发一个空 notify_url 过去（微信会直接 PARAM_ERROR）。
+ */
+function deriveAuthNotifyUrl(notifyUrl?: string): string {
+  const base = (notifyUrl ?? '').trim();
+  if (!base) return '';
+  if (!/\/pay\/notify\/?$/.test(base)) return '';
+  return base.replace(/\/pay\/notify\/?$/, '/pay/authorization-notify');
+}
+
 export default registerAs('wechat', (): WechatConfig => ({
   mini: {
     appId: process.env.WX_MINI_APPID ?? '',
@@ -114,6 +134,9 @@ export default registerAs('wechat', (): WechatConfig => ({
       notifyUrl:
         process.env.WXPAY_TRANSFER_NOTIFY_URL ??
         deriveTransferNotifyUrl(process.env.WXPAY_NOTIFY_URL),
+      authNotifyUrl:
+        process.env.WXPAY_TRANSFER_AUTH_NOTIFY_URL ??
+        deriveAuthNotifyUrl(process.env.WXPAY_NOTIFY_URL),
       /**
        * ⛔ 默认取 **20_000 分（200 元）**，不是 500 元：那是旧版「分销返佣」的单笔上限。
        *    新版商家转账默认额度就是「单笔 200 / 单日单用户 2000 / 单日 5 万」，

@@ -16,6 +16,7 @@ import { Item, Supplier, SupplierItemDaily } from '../../database/entities/suppl
 import { OperationLog } from '../../database/entities/system.entity';
 import { User } from '../../database/entities/user.entity';
 import { Withdraw } from '../../database/entities/withdraw.entity';
+import { PayoutAuthorization } from '../../database/entities/payout-authorization.entity';
 // 代金券（2026-10-23）：`RefundService.settleRefundDb` 在退款审批通过时**退券**
 //   （券在建单时已核销，不退则用户白丢一张）。依赖方向 `FinanceModule → CouponModule`
 //   单向：CouponModule 只依赖 DataSource，不回指 Finance，无环。
@@ -24,11 +25,16 @@ import { MessageModule } from '../message/message.module';
 import { StatsModule } from '../stats/stats.module';
 import { BalanceAdminService } from './balance-admin.service';
 import { CommissionService } from './commission.service';
-import { FinanceAdminController, TransferNotifyController } from './finance-admin.controller';
+import {
+  FinanceAdminController,
+  TransferNotifyController,
+  AuthorizationNotifyController,
+} from './finance-admin.controller';
 import { FinanceService } from './finance.service';
 import { InvoiceService } from './invoice.service';
 import { LeaderFinanceController } from './leader-finance.controller';
 import { PayoutService } from './payout.service';
+import { PayoutAuthorizationService } from './payout-authorization.service';
 import { ReconciliationService } from './reconciliation.service';
 import { RefundAdminController } from './refund-admin.controller';
 import { RefundAdminService } from './refund-admin.service';
@@ -110,6 +116,8 @@ import { WithdrawAdminService } from './withdraw-admin.service';
       // M3-15：D43 对账要读**支付流水**（本地微信支付落痕）—— 与订单/退款三头核对
       PaymentLog,
       User,
+      // 2026-12-15：免确认收款授权（`ab_payout_authorization`，一团长一行）
+      PayoutAuthorization,
       // M3-9 应付结算（S9）读取口径所需
       Supplier,
       Item,
@@ -137,6 +145,8 @@ import { WithdrawAdminService } from './withdraw-admin.service';
     FinanceAdminController,
     // 2026-12-10：微信商家转账结果回调（/pay/transfer-notify，免 JWT）
     TransferNotifyController,
+    // 2026-12-15：免确认收款授权结果回调（/pay/authorization-notify，免 JWT）
+    AuthorizationNotifyController,
     LeaderFinanceController,
     RefundAdminController,
     SupplierShareAdminController,
@@ -153,6 +163,8 @@ import { WithdrawAdminService } from './withdraw-admin.service';
     WithdrawAdminService,
     // 2026-12-10：C11 出款通道编排（微信商家转账）—— 此前是 `export {}` 空壳
     PayoutService,
+    // 2026-12-15：免确认收款授权（申请 / 回调 / 查询 / 解除 / 出款取授权单号）
+    PayoutAuthorizationService,
     RefundService,
     ReversalService,
     RefundAdminService,

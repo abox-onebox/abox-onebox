@@ -1149,3 +1149,28 @@ export interface QueryWithdrawTransferResult {
 export function queryWithdrawTransfer(id: number): Promise<QueryWithdrawTransferResult> {
   return http.get<QueryWithdrawTransferResult>(`/admin/finance/withdrawals/${id}/transfer`);
 }
+
+// ---------------------------------------------------------------------------
+// 自动到账授权（免确认收款 · 2026-12-15）
+//
+// 后台只读状态 + 代团长解除；出参**不含** authorization_id / package_info 凭据。
+// `state`：NONE 未申请 / WAIT_USER_CONFIRM 等团长在微信点同意 / TAKING_EFFECT 已生效 / CLOSED 已解除或超期
+// ---------------------------------------------------------------------------
+
+export interface PayoutAuthorizationRow {
+  leaderId: number;
+  leaderName: string | null;
+  state: string;
+  authorizedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** 自动到账授权列表（只读，最多 200 条，按更新时间倒序） */
+export function fetchPayoutAuthorizations(): Promise<PayoutAuthorizationRow[]> {
+  return http.get<PayoutAuthorizationRow[]>('/admin/finance/payout-authorizations');
+}
+
+/** 代团长解除自动到账授权（退回逐笔「立即收款」的确认模式） */
+export function revokePayoutAuthorization(leaderId: number): Promise<unknown> {
+  return http.post<unknown>(`/admin/finance/payout-authorizations/${leaderId}/revoke`, {});
+}

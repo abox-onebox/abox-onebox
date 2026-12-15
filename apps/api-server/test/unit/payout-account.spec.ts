@@ -266,6 +266,8 @@ describe('WithdrawAdminService.decorate：后台出参同样脱敏', () => {
       {} as never,
       {} as never,
       {} as never,
+      // 2026-12-15：第 9 个参数 = 免确认收款授权查询（本套件不跑自动到账，给空实现）
+      {} as never,
     );
     const row = {
       id: 1,

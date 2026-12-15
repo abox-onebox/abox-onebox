@@ -5,6 +5,9 @@ import { ErrorCode } from '../../common/constants/error-code';
 import { BizException } from '../../common/exceptions/biz.exception';
 import { money } from '../../common/utils/money';
 import {
+  AuthorizationNotifyResult,
+  AuthorizationQueryResult,
+  AuthorizeResult,
   TransferNotifyResult,
   TransferQueryResult,
   TransferResult,
@@ -162,10 +165,151 @@ export class PayoutService {
     return this.channel.query(outBillNo);
   }
 
+  // ==========================================================================
+  // 免确认收款授权（2026-12-14）
+  //
+  // 与转账**共用同一套门禁**：通道未开通、单笔超限、缺 openid 都在这里拒绝，
+  // 不把「能不能发钱」的判断散到两处 —— 授权只是「免掉用户点击」，
+  // 出款的资金约束一条都不减少。
+  // ==========================================================================
+
+  /** 申请免确认收款授权（用户在微信授权页点「同意」后才生效） */
+  async authorize(args: {
+    outAuthorizationNo: string;
+    openid: string;
+    userDisplayName: string;
+    notifyUrl: string;
+  }): Promise<AuthorizeResult> {
+    if (!this.enabled) {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        '转账通道未开通，无法申请「自动到账」授权',
+        undefined,
+        { field: 'channel', enabled: false },
+      );
+    }
+    if (!args.openid) {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        '该团长没有 openid，无法申请微信零钱自动到账授权',
+        undefined,
+        { field: 'openid' },
+      );
+    }
+    try {
+      return await this.channel.authorize({
+        outAuthorizationNo: args.outAuthorizationNo,
+        openid: args.openid,
+        userDisplayName: args.userDisplayName,
+        notifyUrl: args.notifyUrl,
+      });
+    } catch (e) {
+      this.logger.error(
+        `申请免确认授权失败 outAuthNo=${args.outAuthorizationNo}：${(e as Error).message}`,
+      );
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        `申请「自动到账」授权未受理：${(e as Error).message}`,
+        undefined,
+        { field: 'outAuthorizationNo', outAuthorizationNo: args.outAuthorizationNo },
+      );
+    }
+  }
+
+  async queryAuthorization(outAuthorizationNo: string): Promise<AuthorizationQueryResult> {
+    return this.channel.queryAuthorization(outAuthorizationNo);
+  }
+
+  async revokeAuthorization(outAuthorizationNo: string): Promise<void> {
+    await this.channel.revokeAuthorization(outAuthorizationNo);
+  }
+
+  /**
+   * 用户授权后转账（**用户无需再点收款**）
+   *
+   * ⛔ 与 `submit` 的唯一差别是「谁决定收款人」：这里由 `authorizationId` 决定，
+   *    不传 openid。金额上限、单号幂等、失败不换单三条规则完全相同。
+   */
+  async submitByAuthorization(args: {
+    outBillNo: string;
+    amountFen: number;
+    remark: string;
+    authorizationId: string;
+    reportInfos?: Array<{ infoType: string; infoContent: string }>;
+  }): Promise<TransferResult> {
+    if (!this.enabled) {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        '转账通道未开通：无法发起转账',
+        undefined,
+        { field: 'channel', enabled: false },
+      );
+    }
+    this.assertAmount(args.amountFen);
+    if (!args.authorizationId) {
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        '缺少免确认收款授权单号，无法走自动到账通道',
+        undefined,
+        { field: 'authorizationId' },
+      );
+    }
+
+    try {
+      return await this.channel.transferByAuthorization({
+        outBillNo: args.outBillNo,
+        amountFen: args.amountFen,
+        remark: args.remark,
+        authorizationId: args.authorizationId,
+        reportInfos: args.reportInfos,
+      });
+    } catch (e) {
+      this.logger.error(
+        `授权后转账失败 outBillNo=${args.outBillNo} 金额=${args.amountFen}分：${(e as Error).message}`,
+      );
+      throw new BizException(
+        ErrorCode.PAY_CREATE_FAILED,
+        `微信转账未受理：${(e as Error).message}。⚠️ 请先用「查询转账结果」确认，` +
+          '不要直接换单重发（可能重复出款）',
+        undefined,
+        { field: 'outBillNo', outBillNo: args.outBillNo },
+      );
+    }
+  }
+
+  /** 金额门禁（授权模式下没有 openid 可校验，单笔上限照旧） */
+  private assertAmount(amountFen: number): void {
+    if (amountFen <= 0) {
+      throw new BizException(ErrorCode.PARAM_INVALID, '转账金额必须大于 0', undefined, {
+        field: 'amountFen',
+        amountFen,
+      });
+    }
+    if (amountFen > this.maxFen) {
+      throw new BizException(
+        ErrorCode.PARAM_INVALID,
+        `单笔 ¥${money(amountFen / 100)} 超过通道上限 ¥${money(this.maxFen / 100)}：` +
+          '这是微信商户平台「商家转账 → 转账额度」里的单笔上限（默认 200 元），' +
+          '不是代码限制。需先在商户平台「修改额度 → 提高限制额度」并通过审核，' +
+          '再同步调整 WXPAY_TRANSFER_MAX_FEN；在此之前请拆成多笔提现',
+        undefined,
+        { field: 'amountFen', amountFen, maxFen: this.maxFen },
+      );
+    }
+  }
+
   async parseNotify(
     headers: Record<string, unknown>,
     rawBody: string,
   ): Promise<TransferNotifyResult> {
     return this.channel.parseNotify(headers, rawBody);
+  }
+
+  /** 解析并验签授权结果通知（`/pay/authorization-notify`） */
+  async parseAuthorizationNotify(
+    headers: Record<string, unknown>,
+    rawBody: string,
+  ): Promise<AuthorizationNotifyResult> {
+    return this.channel.parseAuthorizationNotify(headers, rawBody);
   }
 }

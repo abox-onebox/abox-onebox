@@ -276,6 +276,9 @@ export const http = {
     data?: Record<string, unknown>,
     options: Omit<RequestOptions, 'url' | 'method' | 'data'> = {},
   ) => request<T>({ url, method: 'PUT', data, ...options }),
+  /** DELETE —— 用于解除「自动到账」授权（L23）；幂等、无请求体 */
+  delete: <T>(url: string, options: Omit<RequestOptions, 'url' | 'method' | 'data'> = {}) =>
+    request<T>({ url, method: 'DELETE', ...options }),
 };
 
 /** 查询串拼装（含 undefined 跳过与编码） */

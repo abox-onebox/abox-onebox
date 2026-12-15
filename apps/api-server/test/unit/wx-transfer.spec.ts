@@ -12,6 +12,11 @@ import {
 } from '../../src/providers/wx-transfer/wx-v3-signer';
 import { buildTransferBody } from '../../src/providers/wx-transfer/real-wx-transfer.provider';
 import {
+  AuthorizedTransferInput,
+  AuthorizationNotifyResult,
+  AuthorizationQueryResult,
+  AuthorizeInput,
+  AuthorizeResult,
   TRANSFER_SCENE_COMMISSION,
   TransferInput,
   TransferNotifyResult,
@@ -133,6 +138,24 @@ class FakeChannel extends WxTransferProvider {
   async parseNotify(): Promise<TransferNotifyResult> {
     return { outBillNo: 'WD1', state: 'SUCCESS', success: true };
   }
+
+  // ---- 2026-12-15：免确认收款授权（新增的 5 个抽象方法）----
+  async authorize(input: AuthorizeInput): Promise<AuthorizeResult> {
+    return { state: 'WAIT_USER_CONFIRM', packageInfo: `PKG-${input.outAuthorizationNo}` };
+  }
+  async queryAuthorization(): Promise<AuthorizationQueryResult> {
+    return { found: false, state: 'UNKNOWN' };
+  }
+  async revokeAuthorization(): Promise<void> {
+    // 假通道无需动作
+  }
+  async transferByAuthorization(input: AuthorizedTransferInput): Promise<TransferResult> {
+    this.calls.push({ ...input, openid: '' });
+    return { billNo: `BILL-${input.outBillNo}`, state: 'WAIT_USER_CONFIRM' };
+  }
+  async parseAuthorizationNotify(): Promise<AuthorizationNotifyResult> {
+    return { outAuthorizationNo: 'PA1', state: 'TAKING_EFFECT', effective: true };
+  }
 }
 
 function svc(opts: { enabled: boolean; isMock?: boolean; maxFen?: number }) {
@@ -242,6 +265,22 @@ describe('PayoutService 透传', () => {
       }
       async parseNotify(): Promise<TransferNotifyResult> {
         return { outBillNo: '', state: 'UNKNOWN', success: false };
+      }
+      // 免确认收款授权：Boom 只用测 transfer 抛错，其余方法不被调用
+      async authorize(): Promise<AuthorizeResult> {
+        throw new Error('Boom.authorize');
+      }
+      async queryAuthorization(): Promise<AuthorizationQueryResult> {
+        throw new Error('Boom.queryAuthorization');
+      }
+      async revokeAuthorization(): Promise<void> {
+        throw new Error('Boom.revokeAuthorization');
+      }
+      async transferByAuthorization(): Promise<TransferResult> {
+        throw new Error('Boom.transferByAuthorization');
+      }
+      async parseAuthorizationNotify(): Promise<AuthorizationNotifyResult> {
+        throw new Error('Boom.parseAuthorizationNotify');
       }
     }
     const cfg = {

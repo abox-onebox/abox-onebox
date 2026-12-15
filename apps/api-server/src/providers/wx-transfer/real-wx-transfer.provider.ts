@@ -13,17 +13,27 @@ import { ConfigService } from '@nestjs/config';
 
 import { buildAuthorization, verifySignature, WxV3Creds } from './wx-v3-signer';
 import {
+  AuthorizationNotifyResult,
+  AuthorizationQueryResult,
+  AuthorizeInput,
+  AuthorizeResult,
+  AuthorizedTransferInput,
   defaultSceneReportInfos,
   TransferInput,
   TransferNotifyResult,
   TransferQueryResult,
   TransferResult,
+  WxAuthState,
   WxTransferProvider,
   WxTransferState,
 } from './wx-transfer.provider';
 
 const DEFAULT_API_BASE = 'https://api.mch.weixin.qq.com';
 const TRANSFER_PATH = '/v3/fund-app/mch-transfer/transfer-bills';
+/** 免确认收款授权（申请 / 查询 / 解除） */
+const AUTH_PATH = '/v3/fund-app/mch-transfer/user-confirm-authorization';
+/** 用户授权后转账（body 无 openid，收款人由授权单决定） */
+const AUTHORIZED_TRANSFER_PATH = '/v3/fund-app/mch-transfer/transfer-bills/transfer';
 /** 回调时间戳容差（秒）—— 与支付回调同口径，见 `real-wx-pay.provider.ts` */
 const NOTIFY_MAX_SKEW_SEC = 300;
 const HTTP_TIMEOUT_MS = 10_000;
@@ -38,9 +48,25 @@ const KNOWN_STATES: WxTransferState[] = [
   'CANCELLED',
 ];
 
+/** 授权单状态全集（`CLOSED` = 用户超期未确认或已解除） */
+const KNOWN_AUTH_STATES: WxAuthState[] = ['WAIT_USER_CONFIRM', 'TAKING_EFFECT', 'CLOSED'];
+
+/**
+ * 转账单状态解析（`WxTransferState`）
+ *
+ * ⚠️ 2026-12-15：**不要**把它和下面的 `toAuthState` 合并 —— 两者是两套枚举
+ *    （转账单有 TRANSFERING/SUCCESS/FAIL，授权单有 TAKING_EFFECT/CLOSED）。
+ *    先前把本函数改名成 `toAuthState` 后，4 处转账解析调用（295/329/384/521）
+ *    找不到 `toState`，其中 384 行是**已在线上跑的收款回调**解析路径。
+ */
 function toState(raw: unknown): WxTransferState {
   const s = String(raw ?? '').toUpperCase();
   return (KNOWN_STATES as string[]).includes(s) ? (s as WxTransferState) : 'UNKNOWN';
+}
+
+function toAuthState(raw: unknown): WxAuthState {
+  const s = String(raw ?? '').toUpperCase();
+  return (KNOWN_AUTH_STATES as string[]).includes(s) ? (s as WxAuthState) : 'UNKNOWN';
 }
 
 /**
@@ -98,6 +124,44 @@ export function buildTransferBody(
       ? {
           transfer_scene_report_infos: reportInfos.map((r) => ({
             // 微信长度限制：info_type 1–15、info_content 1–32（按字符）
+            info_type: r.infoType.slice(0, 15),
+            info_content: r.infoContent.slice(0, 32),
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * 组装「用户授权后转账」请求体（纯函数，便于单测锁死必填参数）
+ *
+ * ⛔ 与 `buildTransferBody` 的**唯一但致命**的差别：**不带 `openid`**。
+ *    微信该接口 body 里没有 openid 字段，收款人由 `authorization_id` 决定。
+ *    把 openid 一起发过去会得到 `PARAM_ERROR`，而报错不会指出「多了个字段」。
+ */
+export function buildAuthorizedTransferBody(
+  input: AuthorizedTransferInput,
+  ctx: {
+    appId: string;
+    sceneId: string;
+    notifyUrl: string;
+    reportJobType: string;
+    reportJobDesc: string;
+  },
+): Record<string, unknown> {
+  const reportInfos =
+    input.reportInfos ?? defaultSceneReportInfos(ctx.sceneId, ctx.reportJobType, ctx.reportJobDesc);
+  return {
+    appid: ctx.appId,
+    out_bill_no: input.outBillNo,
+    transfer_scene_id: ctx.sceneId,
+    authorization_id: input.authorizationId,
+    transfer_amount: input.amountFen,
+    transfer_remark: input.remark.slice(0, 32),
+    ...(ctx.notifyUrl ? { notify_url: ctx.notifyUrl } : {}),
+    ...(reportInfos.length
+      ? {
+          transfer_scene_report_infos: reportInfos.map((r) => ({
             info_type: r.infoType.slice(0, 15),
             info_content: r.infoContent.slice(0, 32),
           })),
@@ -340,6 +404,208 @@ export class RealWxTransferProvider extends WxTransferProvider {
       failReason: plain.fail_reason ? String(plain.fail_reason) : undefined,
       raw: plain,
     };
+  }
+
+  // ==========================================================================
+  // ④ 免确认收款授权（申请 / 查 / 解除 / 授权后转账 / 回调）
+  // ==========================================================================
+
+  /**
+   * 申请免确认收款授权
+   *
+   * ⚠️ 微信要求 `authorization_notify_url` **必填**（HTTPS、公网、不带参数）。
+   *    没配就 fail-closed：授权成功也收不到 `authorization_id`，等于白让用户点一次。
+   */
+  async authorize(input: AuthorizeInput): Promise<AuthorizeResult> {
+    const creds = this.ensureCreds();
+    if (!this.sceneId) {
+      throw new Error('缺少 WXPAY_TRANSFER_SCENE_ID —— 授权必须与转账场景一致，不能猜');
+    }
+    if (!input.notifyUrl) {
+      throw new Error(
+        '缺少授权结果回调地址（WXPAY_TRANSFER_AUTH_NOTIFY_URL）——' +
+          '不配则用户授权后拿不到 authorization_id，后续转账仍要用户逐笔确认',
+      );
+    }
+
+    const res = await this.post(
+      AUTH_PATH,
+      {
+        out_authorization_no: input.outAuthorizationNo,
+        appid: this.appId,
+        openid: input.openid,
+        transfer_scene_id: this.sceneId,
+        // 授权详情里展示的「开通账号」：用团长姓名，用户能认出是自己在哪个平台开通的
+        user_display_name: input.userDisplayName.slice(0, 32),
+        authorization_notify_url: input.notifyUrl,
+      },
+      creds,
+      { Accept: 'application/json', 'Content-Type': 'application/json' },
+    );
+
+    const state = toAuthState(res?.state);
+    this.logger.log(
+      `[real] 申请免确认授权 outAuthNo=${input.outAuthorizationNo} state=${state} ` +
+        `pkg=${res?.package_info ? '有' : '无'}`,
+    );
+    return {
+      state,
+      packageInfo: res?.package_info ? String(res.package_info) : undefined,
+      raw: res,
+    };
+  }
+
+  /** 查授权结果（回调丢失时的兜底） */
+  async queryAuthorization(outAuthorizationNo: string): Promise<AuthorizationQueryResult> {
+    const creds = this.ensureCreds();
+    const path = `${AUTH_PATH}/out-authorization-no/${encodeURIComponent(outAuthorizationNo)}`;
+    const res = await this.get(path, creds);
+    if (res.status === 404) {
+      this.logger.warn(`[real] 查授权：微信侧无此授权单 outAuthNo=${outAuthorizationNo}`);
+      return { found: false, state: 'UNKNOWN', raw: res.data };
+    }
+    const data = res.data as { state?: string; authorization_id?: string };
+    const state = toAuthState(data?.state);
+    this.logger.log(`[real] 查授权 outAuthNo=${outAuthorizationNo} state=${state}`);
+    return {
+      found: true,
+      state,
+      authorizationId: data?.authorization_id ? String(data.authorization_id) : undefined,
+      raw: data,
+    };
+  }
+
+  /**
+   * 解除授权（后台「取消自动到账」）
+   *
+   * ⚠️ 解除只影响**后续**转账；已经发起的转账不受影响。
+   */
+  async revokeAuthorization(outAuthorizationNo: string): Promise<void> {
+    const creds = this.ensureCreds();
+    const path = `${AUTH_PATH}/out-authorization-no/${encodeURIComponent(outAuthorizationNo)}/close`;
+    await this.post(path, {}, creds, {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    });
+    this.logger.log(`[real] 解除免确认授权 outAuthNo=${outAuthorizationNo}`);
+  }
+
+  /**
+   * 用户授权后转账 —— 微信直接入零钱，**不需要用户再点**
+   *
+   * ⛔ 单号仍是提现单号；同号重发微信侧幂等。
+   */
+  async transferByAuthorization(input: AuthorizedTransferInput): Promise<TransferResult> {
+    const creds = this.ensureCreds();
+    if (!this.sceneId) {
+      throw new Error('缺少 WXPAY_TRANSFER_SCENE_ID —— 不能猜一个场景编号去发真钱');
+    }
+    if (input.amountFen <= 0) throw new Error(`转账金额必须为正：${input.amountFen}`);
+    if (input.amountFen > this.maxFen) {
+      throw new Error(
+        `单笔 ${input.amountFen / 100} 元超过通道上限 ${this.maxFen / 100} 元` +
+          '（商户平台「转账额度」里的单笔上限）',
+      );
+    }
+
+    const body = buildAuthorizedTransferBody(input, {
+      appId: this.appId,
+      sceneId: this.sceneId,
+      notifyUrl: this.notifyUrl,
+      reportJobType: this.reportJobType,
+      reportJobDesc: this.reportJobDesc,
+    });
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    };
+
+    /**
+     * ⚠️ 授权模式下**不传** `user_name`：文档里这是可选字段，但传了就要加密并带
+     *    `Wechatpay-Serial`；更重要的是授权单已绑定 openid，多传姓名只会多一处失败点。
+     *    （若将来要电子回单，可在此按 sendUserName 打开。）
+     */
+
+    const res = await this.post(AUTHORIZED_TRANSFER_PATH, body, creds, headers);
+
+    const state = toState(res?.state);
+    const billNo = res?.transfer_bill_no ? String(res.transfer_bill_no) : undefined;
+    this.logger.log(
+      `[real] 授权后转账 outBillNo=${input.outBillNo} 金额=${input.amountFen}分 ` +
+        `state=${state} billNo=${billNo ?? '-'}`,
+    );
+
+    return {
+      billNo,
+      state,
+      raw: res,
+    };
+  }
+
+  /** 解析并验签授权结果通知（`/pay/authorization-notify`） */
+  async parseAuthorizationNotify(
+    headers: Record<string, unknown>,
+    rawBody: string,
+  ): Promise<AuthorizationNotifyResult> {
+    const plain = this.verifyAndDecrypt(headers, rawBody, '授权回调');
+    const state = toAuthState(plain.state);
+    const authorizationId = plain.authorization_id ? String(plain.authorization_id) : undefined;
+    /**
+     * ⚠️ 不能只看 `state`：部分报文里 `state` 缺失，但事件类型已明确是 CONFIRMED
+     *    且带了 `authorization_id` —— 那也确实生效了。两者取「或」。
+     */
+    const effective = state === 'TAKING_EFFECT' || (!!authorizationId && state !== 'CLOSED');
+    return {
+      outAuthorizationNo: String(plain.out_authorization_no ?? ''),
+      authorizationId,
+      state,
+      effective,
+      raw: plain,
+    };
+  }
+
+  /**
+   * 验签 + 解密回调（转账回调与授权回调共用）
+   *
+   * ⚠️ 与 `parseNotify` 内部逻辑同源，但**刻意不复用**：`parseNotify` 已在生产验证过，
+   *    抽公共函数要动那条路径；这里新增一份，等两条都稳定后再收敛。
+   */
+  private verifyAndDecrypt(
+    headers: Record<string, unknown>,
+    rawBody: string,
+    tag: string,
+  ): Record<string, unknown> {
+    const timestamp = this.header(headers, 'wechatpay-timestamp');
+    const nonce = this.header(headers, 'wechatpay-nonce');
+    const signature = this.header(headers, 'wechatpay-signature');
+    const serial = this.header(headers, 'wechatpay-serial');
+    if (!timestamp || !nonce || !signature || !serial) {
+      throw new Error(`${tag}缺少验签头（timestamp / nonce / signature / serial）`);
+    }
+    const ts = Number(timestamp);
+    if (!Number.isFinite(ts)) throw new Error(`${tag}时间戳非法：${timestamp}`);
+    const skew = Math.abs(Math.floor(Date.now() / 1000) - ts);
+    if (skew > NOTIFY_MAX_SKEW_SEC) {
+      throw new Error(`${tag}时间戳超出容差（偏离 ${skew}s），疑似重放`);
+    }
+    const message = `${timestamp}\n${nonce}\n${rawBody}\n`;
+    const pem = this.verifyKey(serial);
+    if (!verifySignature(message, signature, pem)) {
+      throw new Error(`${tag}验签失败（Wechatpay-Signature 与报文不匹配）`);
+    }
+
+    let body: { resource?: { ciphertext: string; associated_data?: string; nonce: string } };
+    try {
+      body = JSON.parse(rawBody) as typeof body;
+    } catch {
+      throw new Error(`${tag}报文不是合法 JSON`);
+    }
+    const r = body.resource;
+    if (!r?.ciphertext || !r.nonce) {
+      throw new Error(`${tag}报文缺少 resource.ciphertext / resource.nonce`);
+    }
+    return this.decryptGcm(r.ciphertext, r.associated_data ?? '', r.nonce, this.apiV3Key);
   }
 
   // ==========================================================================

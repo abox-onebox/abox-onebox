@@ -33,6 +33,7 @@ import {
 } from './dto/finance.dto';
 import { FUND_ACTION_ROLES } from './finance.constants';
 import { levelLabel } from './commission.service';
+import { PayoutAuthorizationService } from './payout-authorization.service';
 import { PayoutService } from './payout.service';
 
 /**
@@ -122,6 +123,15 @@ export class WithdrawAdminService {
      * 这样「谁改了余额」永远只有一个答案：`releaseFrozen()`。
      */
     private readonly payout: PayoutService,
+    /**
+     * 2026-12-14：「自动到账」授权查询（只读）
+     *
+     * 发起转账前问它一句「这个团长有没有生效中的免确认授权」：
+     * 有 → 走 `transfer-bills/transfer`（钱直接进零钱，用户不用点）；
+     * 没有 → 走原有确认模式，落 `package_info` 让团长自己领。
+     * ⛔ 两条路共用同一个 `out_bill_no`（提现单号）与同一个资金收口 `releaseFrozen()`。
+     */
+    private readonly payoutAuth: PayoutAuthorizationService,
   ) {}
 
   /**
@@ -572,13 +582,32 @@ export class WithdrawAdminService {
     }
     const user = await this.userRepo.findOne({ where: { id: leader.userId } });
 
-    const result = await this.payout.submit({
-      outBillNo: row.withdrawNo,
-      openid: user?.openid ?? '',
-      amountFen,
-      remark: `ABox佣金提现 ${row.withdrawNo}`,
-      userName: leader.realName,
-    });
+    /**
+     * ⭐ 免确认分支（2026-12-14）
+     *
+     * 团长开通过「自动到账」时，走 `transfer-bills/transfer`：
+     * 钱直接进零钱，**不需要他再点「立即收款」**，也就没有 24 小时过期。
+     * 没开通则完全保持原行为（返回 `package_info`，端上出现收款按钮）。
+     *
+     * ⛔ 两条分支的 `out_bill_no` 相同（提现单号），幂等语义不变：
+     *    哪怕团长中途开了授权、同一张单重试，微信侧认的仍是同一张单。
+     */
+    const authorizationId = await this.payoutAuth.effectiveAuthorizationId(Number(row.leaderId));
+
+    const result = authorizationId
+      ? await this.payout.submitByAuthorization({
+          outBillNo: row.withdrawNo,
+          amountFen,
+          remark: `ABox佣金提现 ${row.withdrawNo}`,
+          authorizationId,
+        })
+      : await this.payout.submit({
+          outBillNo: row.withdrawNo,
+          openid: user?.openid ?? '',
+          amountFen,
+          remark: `ABox佣金提现 ${row.withdrawNo}`,
+          userName: leader.realName,
+        });
 
     /**
      * ⛔ 只有「明确失败 / 明确看不懂」才停手，且**一律不改状态**。
@@ -621,12 +650,18 @@ export class WithdrawAdminService {
 
     this.logger.log(
       `D46d 发起转账#${row.id}（${row.withdrawNo}）¥${money(toYuan(amountFen))} ` +
-        `state=${result.state} billNo=${billNo ?? '-'}（操作人 ${operatorName}）`,
+        `state=${result.state} billNo=${billNo ?? '-'} ` +
+        `模式=${authorizationId ? '免确认授权' : '用户确认'}（操作人 ${operatorName}）`,
     );
 
     // 微信偶尔会「发起即到账」（用户已授权自动收款）：那就直接收口，不必等回调
     if (result.state === 'SUCCESS') {
-      return this.markPaid(row.id, {}, 0, '微信转账（实时到账）');
+      return this.markPaid(
+        row.id,
+        {},
+        0,
+        authorizationId ? '微信转账（授权自动到账）' : '微信转账（实时到账）',
+      );
     }
 
     return {
@@ -644,6 +679,11 @@ export class WithdrawAdminService {
        *    否则端上 `undefined === undefined` 的分支会查出「一切正常」。
        */
       packageInfo: result.packageInfo ?? null,
+      /**
+       * 是否走「免确认授权」—— 运营据此判断「这笔不用催团长去点收款」。
+       * 端上不用它：免确认的单不会下发 packageInfo，本来就不会出现收款按钮。
+       */
+      autoCollect: !!authorizationId,
       moneyMoved: false,
       tips:
         result.state === 'WAIT_USER_CONFIRM'
