@@ -132,6 +132,38 @@ export function defaultSceneReportInfos(
 }
 
 /**
+ * 清洗「用户展示名称」（`user_display_name`）
+ *
+ * 微信规则：`user_display_name` 仅支持 3 字节 UTF-8 字符，**不能包含表情符号或控制字符**。
+ * 实测 2026-12-15：「巡礼之年 大路」中间那个**普通空格**被微信判成控制字符，
+ * 接口直接 HTTP 400 PARAM_ERROR（`/body/user_display_name` 字符串规则校验失败）——
+ * 于是团长只看到一句「微信商家转账未受理」，完全看不出是名字里带空格。
+ *
+ * ⇒ 只保留：CJK 汉字（含扩展 A）+ ASCII 字母/数字；空格、全角空格、标点、表情、
+ *   控制字符、零宽字符、代理对（4 字节 emoji）一律剔除。
+ *   剔除后为空则用 `fallback`（调用方传入带唯一性的兜底名，不能为空串）。
+ *
+ * ⚠️ 必须在发请求**之前**做（provider 的 `authorize` 与服务层各调一次，幂等）：
+ *    这是微信的字段级规则，本地不拦就会变成一团「未受理」的玄学报错。
+ */
+export function sanitizeUserDisplayName(raw: unknown, fallback = 'ABox一盒团长'): string {
+  const s = typeof raw === 'string' ? raw : '';
+  let kept = '';
+  // Array.from 按 code point 迭代：代理对（emoji）整体是一项、落不进区间即被丢弃，
+  // 不会像 slice 那样把 emoji 截成半个代理字符。
+  for (const ch of Array.from(s)) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const asciiAlnum =
+      (cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a);
+    const cjk = (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf);
+    if (asciiAlnum || cjk) kept += ch;
+  }
+  // 微信 string(32) 按字符计；保留结果全是 BMP 字符，直接按码点截断即可
+  const trimmed = Array.from(kept).slice(0, 32).join('');
+  return trimmed || fallback;
+}
+
+/**
  * 免确认收款授权状态（微信 `state` 原样，未知归 `UNKNOWN`）
  *
  * ⭐ `TAKING_EFFECT` = 授权已生效，**后续转账可不再让用户点收款**。

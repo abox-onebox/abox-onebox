@@ -19,6 +19,7 @@ import {
   AuthorizeResult,
   AuthorizedTransferInput,
   defaultSceneReportInfos,
+  sanitizeUserDisplayName,
   TransferInput,
   TransferNotifyResult,
   TransferQueryResult,
@@ -436,7 +437,8 @@ export class RealWxTransferProvider extends WxTransferProvider {
         openid: input.openid,
         transfer_scene_id: this.sceneId,
         // 授权详情里展示的「开通账号」：用团长姓名，用户能认出是自己在哪个平台开通的
-        user_display_name: input.userDisplayName.slice(0, 32),
+        // ⚠️ 必须清洗：微信禁表情/控制字符，普通空格也会被拒（HTTP 400 PARAM_ERROR）
+        user_display_name: sanitizeUserDisplayName(input.userDisplayName),
         authorization_notify_url: input.notifyUrl,
       },
       creds,

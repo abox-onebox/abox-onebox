@@ -8,6 +8,7 @@ import { BizException } from '../../common/exceptions/biz.exception';
 import { TeamLeader } from '../../database/entities/leader.entity';
 import { PayoutAuthorization } from '../../database/entities/payout-authorization.entity';
 import { User } from '../../database/entities/user.entity';
+import { sanitizeUserDisplayName } from '../../providers/wx-transfer/wx-transfer.provider';
 import { ApplyPayoutAuthView, PayoutAuthView } from './dto/payout-authorization.dto';
 import { PayoutService } from './payout.service';
 
@@ -163,7 +164,8 @@ export class PayoutAuthorizationService {
     const result = await this.payout.authorize({
       outAuthorizationNo,
       openid,
-      userDisplayName: (leader.realName ?? '团长').slice(0, 32),
+      // ⚠️ 清洗后再传：微信禁表情/控制字符，普通空格也会被拒（400 PARAM_ERROR）
+      userDisplayName: sanitizeUserDisplayName(leader.realName, `ABox团长${leaderId}`),
       notifyUrl: this.authNotifyUrl,
     });
 

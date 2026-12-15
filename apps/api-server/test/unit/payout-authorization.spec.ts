@@ -2,6 +2,7 @@ import { ErrorCode } from '../../src/common/constants/error-code';
 import { BizException } from '../../src/common/exceptions/biz.exception';
 import { PayoutAuthorizationService } from '../../src/modules/finance/payout-authorization.service';
 import { buildAuthorizedTransferBody } from '../../src/providers/wx-transfer/real-wx-transfer.provider';
+import { sanitizeUserDisplayName } from '../../src/providers/wx-transfer/wx-transfer.provider';
 
 /**
  * 免确认收款授权（自动到账）守卫测试（2026-12-15）
@@ -329,5 +330,48 @@ describe('buildAuthorizedTransferBody · 自动转账请求体', () => {
     expect(body.out_bill_no).toBe('WD1');
     expect(body.transfer_amount).toBe(100);
     expect(body.appid).toBe('wx-1');
+  });
+});
+
+describe('sanitizeUserDisplayName · 用户展示名称清洗（2026-12-15 线上 400）', () => {
+  it('普通空格被微信判为控制字符：必须剔除（巡礼之年 大路 → 巡礼之年大路）', () => {
+    expect(sanitizeUserDisplayName('巡礼之年 大路')).toBe('巡礼之年大路');
+  });
+
+  it('无异常的名字原样保留', () => {
+    expect(sanitizeUserDisplayName('柯昌学')).toBe('柯昌学');
+    expect(sanitizeUserDisplayName('ZhangSan01')).toBe('ZhangSan01');
+  });
+
+  it('表情 / 全角空格 / 零宽 / 控制字符 / 标点一律剔除', () => {
+    expect(sanitizeUserDisplayName('团长🍱\u3000A\u200B-B\u0000C')).toBe('团长ABC');
+  });
+
+  it('只剩非法字符或为空时用兜底名（绝不可空串）', () => {
+    expect(sanitizeUserDisplayName('🍱🍱 ', 'ABox团长7')).toBe('ABox团长7');
+    expect(sanitizeUserDisplayName(null, 'ABox团长7')).toBe('ABox团长7');
+  });
+
+  it('超长截到 32 字符（按码点，不产生半个代理对）', () => {
+    const out = sanitizeUserDisplayName('张'.repeat(40));
+    expect(Array.from(out)).toHaveLength(32);
+  });
+});
+
+describe('PayoutAuthorizationService.apply · 展示名称清洗已接线', () => {
+  it('团长名含空格：传给通道的是清洗后的值', async () => {
+    const { svc, payout } = build();
+    await svc.apply({ id: 6, userId: 21, realName: '巡礼之年 大路' } as never);
+    expect(payout.authorize).toHaveBeenCalledWith(
+      expect.objectContaining({ userDisplayName: '巡礼之年大路' }),
+    );
+  });
+
+  it('团长名为空或全表情：落到带 id 的兜底名', async () => {
+    const { svc, payout } = build();
+    await svc.apply({ id: 9, userId: 21, realName: '🍱' } as never);
+    expect(payout.authorize).toHaveBeenCalledWith(
+      expect.objectContaining({ userDisplayName: 'ABox团长9' }),
+    );
   });
 });
