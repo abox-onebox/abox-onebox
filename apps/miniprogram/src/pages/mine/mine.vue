@@ -378,7 +378,8 @@ async function loadProfile(): Promise<void> {
     if (res.isLeader && res.leader) {
       leaderStore.setLeader({
         id: res.leader.id,
-        realName: res.leaderName,
+        // ⚠️ 用 `res.leader.realName`（自己）；`res.leaderName` 是「跟随团长」姓名（2026-12-15）
+        realName: res.leader.realName ?? null,
         level: res.leader.level,
         commissionRate: res.leader.commissionRate,
         balance: res.leader.balance,

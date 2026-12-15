@@ -153,6 +153,8 @@ export class AuthService {
             id: leader.id,
             level: leader.level,
             commissionRate: leader.commissionRate,
+            /** ⭐ 2026-12-15：**自己**的团长实名（`leaderName` 是「跟随团长」，不是自己） */
+            realName: leader.realName ?? null,
             ...leaderBalanceView(account),
           }
         : null,
@@ -390,6 +392,8 @@ export class AuthService {
             id: leader.id,
             level: leader.level,
             commissionRate: leader.commissionRate,
+            /** ⭐ 2026-12-15：**自己**的团长实名（`leaderName` 是「跟随团长」，不是自己） */
+            realName: leader.realName ?? null,
             ...leaderBalanceView(account),
             totalOrders: leader.totalOrders,
             totalCommission: leader.totalCommission,

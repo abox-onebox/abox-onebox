@@ -46,7 +46,8 @@ export function applyLoginResult(res: LoginResult): void {
 
   const leader = useLeaderStore();
   if (res.isLeader && res.leader) {
-    leader.setLeader({ ...res.leader, realName: null });
+    // realName 用 `leader.realName`（自己）；`leaderName` 是「跟随团长」，不是自己（2026-12-15）
+    leader.setLeader({ ...res.leader, realName: res.leader.realName ?? null });
   } else {
     // 非团长 / 已被取消资格：清掉本地残留，避免 tab 多出一项
     leader.clear();

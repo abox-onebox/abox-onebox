@@ -91,7 +91,8 @@ async function reconcileLeaderOnForeground(): Promise<void> {
     if (me.isLeader && me.leader) {
       leader.setLeader({
         id: me.leader.id,
-        realName: me.leaderName,
+        // ⚠️ 用 `me.leader.realName`（自己）；`me.leaderName` 是「跟随团长」姓名（2026-12-15）
+        realName: me.leader.realName ?? null,
         level: me.leader.level,
         commissionRate: me.leader.commissionRate,
         balance: me.leader.balance,

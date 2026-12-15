@@ -43,6 +43,12 @@ export interface LoginLeaderBrief {
   /** DECIMAL(5,4) 字符串，如 "0.1200" */
   commissionRate: string;
   /**
+   * ⭐ 2026-12-15：**自己**的团长实名（`MeResult.leaderName` 是「跟随团长」姓名，
+   *    不是自己；此前端上把 leaderName 当自己的名字写进 leaderStore → 分享标题
+   *    显示成同楼另一位团长的名字）。旧服务端没有此字段，故可选。
+   */
+  realName?: string | null;
+  /**
    * ⚠️ **已废弃 · 元 · 字符串** —— M4-4 起取 `ab_balance` 真值（此前是
    * `ab_team_leader.balance` 这一从未被写过的列，显示的是种子死数字）。
    * 新代码用 `balanceFen`。
