@@ -796,6 +796,9 @@ export function onUnload() {}
 export function onReady() {}
 export function onPullDownRefresh() {}
 export function onReachBottom() {}
+export function onShareAppMessage() {}
+export function onLaunch() {}
+export function onBackPress() {}
 `,
             loader: 'js',
             resolveDir: REPO,
