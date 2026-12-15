@@ -8,8 +8,6 @@ export * from './env';
 // ⚠️ 协议**正文**在 `./agreements`（唯一真源）；此处在桶文件里再导出一次，便于统一从 `@/constants` 取用。
 export * from './agreements';
 
-import { ENV } from './env';
-
 /**
  * 分享卡片封面（三处共用同一张 · 2026-12-14 立）
  *
@@ -28,8 +26,11 @@ import { ENV } from './env';
  *
  * ⚠️ 换图流程：覆盖服务器 `/app/data/uploads/share-cover.jpg` → 把下面 `v=` **加 1**（防客户端缓存），
  *    下一次发版顺手带上；不换图则永远不用动代码。
+ * ⚠️ 必须保留 `https://` **字符串字面量**（不要再拼 `ENV.apiBaseUrl`）：`share:cover` 门禁在
+ *    静态阶段逐处核对分享回调的 `imageUrl` 是否 https 外链；写成模板串/变量时它判不了指向，
+ *    会把 4 处统一改用本常量的写法全判成违规（2026-12-15 修）。换域名时同步改这一行。
  */
-export const SHARE_COVER = `${ENV.apiBaseUrl.replace(/\/api\/v1\/?$/, '')}/static/share-cover.jpg?v=1`;
+export const SHARE_COVER = 'https://api.xunlizhinian.cn/static/share-cover.jpg?v=1';
 
 /** C1 · 套餐统一价（元） */
 export const UNIT_PRICE = 25.8;

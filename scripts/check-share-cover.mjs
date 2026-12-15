@@ -21,8 +21,10 @@
  *
  * ## 判据（唯一真源 `scanShare`；自证与主流程共用同一个函数）
  *   ① `onShareAppMessage` / `onShareTimeline` 的实参里出现 `imageUrl` ⇒
- *      其值必须是 **`https://` 开头的字符串字面量**（外链，走 CDN / 云存储）。
- *      本地路径（`/static/...`、相对路径）一律违规；模板串 / 变量**也不放行**
+ *      其值必须是 **`https://` 开头的字符串字面量**（外链，走 CDN / 云存储），
+ *      或 `constants/index.ts` 里**显式以 `https://` 字面量定义**的具名常量（如 `SHARE_COVER`，
+ *      门禁解析到该常量并核对值；2026-12-15 增补）。
+ *      本地路径（`/static/...`、相对路径）一律违规；模板串 / 未登记变量**也不放行**
  *      （静态判不了指向，就等于「不知道会不会是热食实拍」）。
  *   ② `apps/miniprogram/src/static/` 下**不得有位图**（png/jpg/jpeg/webp/gif）。
  *      当前真实状态是 0 个 —— 这条是「必须为 0」的断言，不是「无样本」。
@@ -42,6 +44,26 @@ const MP_SRC = join(ROOT, 'apps', 'miniprogram', 'src');
 const STATIC_DIR = join(MP_SRC, 'static');
 const BITMAP_EXT = /\.(png|jpe?g|webp|gif)$/i;
 const SHARE_CALL = /\bon(ShareAppMessage|ShareTimeline)\s*\(/g;
+/** 具名常量白名单的来源文件（`SHARE_COVER` 等） */
+const CONST_FILE = join(MP_SRC, 'constants', 'index.ts');
+
+/**
+ * 收集「值是 https:// 字符串字面量」的导出常量（2026-12-15 增补）
+ *
+ * 背景：12-14 起 4 处分享回调统一写 `imageUrl: SHARE_COVER`，而本门禁原先只认
+ * `imageUrl: 'https://…'` 字面量 ⇒ 4 处全被判「静态无法判定指向」。修法是让常量本身
+ * 保持 https 字面量，并把「解析该常量、核对其值确为 https 外链」纳入判据 ——
+ * 不是绕过检查：常量值仍然被验证，且模板串/未登记变量照旧一律违规。
+ */
+function loadHttpsConstants() {
+  const map = new Map();
+  if (!existsSync(CONST_FILE)) return map;
+  const text = readFileSync(CONST_FILE, 'utf8');
+  const re = /export\s+const\s+([A-Z][A-Z0-9_]*)\s*=\s*(['"])(https:\/\/[^'"\n]+)\2/g;
+  let m;
+  while ((m = re.exec(text)) !== null) map.set(m[1], m[3]);
+  return map;
+}
 
 /** 递归收集 .vue / .ts（跳过 node_modules 与构建产物） */
 function collectSources(dir) {
@@ -83,7 +105,7 @@ function extractArg(src, openIdx) {
  *   `found`   = 出现了 imageUrl 这个键
  *   `literal` = 单/双引号字符串字面量的值；模板串 / 变量 / 简写 ⇒ null
  */
-function readImageUrl(argText) {
+function readImageUrl(argText, consts = new Map()) {
   // 只认「对象属性位」上的 imageUrl：`imageUrl:` 或被清空注释后的 `imageUrl,`（简写）
   const m = /(^|[\s{,(])imageUrl\s*:\s*([\s\S]{0,200})/.exec(argText);
   if (!m) {
@@ -92,9 +114,22 @@ function readImageUrl(argText) {
   }
   const rest = m[2];
   const lit = /^(['"])((?:\\.|(?!\1)[\s\S])*?)\1/.exec(rest);
+  if (lit) {
+    return {
+      found: true,
+      literal: lit[2],
+      snippet: `imageUrl: ${rest.split('\n')[0].trim().slice(0, 80)}`,
+    };
+  }
+  // 具名常量：只放行「值在 constants/index.ts 里是 https:// 字面量」的常量（如 SHARE_COVER）
+  const ident = /^([A-Za-z_$][\w$]*)\s*(?:,|\}|$|\n)/.exec(rest.replace(/^\s+/, ''));
+  if (ident && consts.has(ident[1])) {
+    const value = consts.get(ident[1]);
+    return { found: true, literal: value, snippet: `imageUrl: ${ident[1]}（常量 = ${value}）` };
+  }
   return {
     found: true,
-    literal: lit ? lit[2] : null,
+    literal: null,
     snippet: `imageUrl: ${rest.split('\n')[0].trim().slice(0, 80)}`,
   };
 }
@@ -103,7 +138,7 @@ function readImageUrl(argText) {
  * 唯一真源：扫源码文本，返回分享回调清单与违规项。
  * @param {Array<{file:string, text:string}>} sources
  */
-function scanShare(sources) {
+function scanShare(sources, consts = new Map()) {
   const callbacks = [];
   const violations = [];
   const unparsable = [];
@@ -119,7 +154,7 @@ function scanShare(sources) {
         unparsable.push(`${relative(ROOT, file)}:${line}`);
         continue;
       }
-      const info = readImageUrl(arg);
+      const info = readImageUrl(arg, consts);
       callbacks.push({ file: relative(ROOT, file), line, call: m[1], hasImageUrl: info.found });
       if (!info.found) continue;
       if (info.literal !== null && /^https:\/\//i.test(info.literal)) continue; // 外链，合规
@@ -200,6 +235,32 @@ function selftest() {
 
     // ⑦ 判据：目录不存在 ⇒ null（不许当成「0 个位图」放行）
     cases.push(['⑦ 判据：static 不存在返回 null', scanStaticBitmaps(join(base, 'nope')) === null]);
+
+    // ⑧ 必不报：具名常量，且常量在 constants/index.ts 里是 https 字面量（真实写法 imageUrl: SHARE_COVER）
+    const constOk = scanShare(
+      [mkSrc('const-ok.vue', `onShareAppMessage(() => ({ imageUrl: SHARE_COVER }))`)],
+      new Map([['SHARE_COVER', 'https://api.example.com/static/share-cover.jpg?v=1']]),
+    );
+    cases.push([
+      '⑧ 必不报：具名常量（值为 https 字面量）',
+      constOk.violations.length === 0 && constOk.callbacks.length === 1,
+    ]);
+
+    // ⑨ 必报：具名常量但不在白名单（未知变量 / 未登记常量 ⇒ 判不了指向）
+    const constUnknown = scanShare([
+      mkSrc('const-unknown.vue', `onShareAppMessage(() => ({ imageUrl: SOME_LOCAL_PATH }))`),
+    ]);
+    cases.push([
+      '⑨ 必报：未登记常量（无白名单）',
+      constUnknown.violations.length === 1 && constUnknown.callbacks.length === 1,
+    ]);
+
+    // ⑩ 必报：常量后还有拼接（`SHARE_COVER + '?x'`）—— 不是纯常量引用，仍判违规
+    const constExpr = scanShare(
+      [mkSrc('const-expr.vue', `onShareAppMessage(() => ({ imageUrl: SHARE_COVER + '?x=1' }))`)],
+      new Map([['SHARE_COVER', 'https://api.example.com/static/share-cover.jpg?v=1']]),
+    );
+    cases.push(['⑩ 必报：常量后还有拼接', constExpr.violations.length === 1]);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -222,7 +283,8 @@ if (sources.length === 0) {
   process.exit(2);
 }
 
-const { callbacks, violations, unparsable } = scanShare(sources);
+const HTTPS_CONSTS = loadHttpsConstants();
+const { callbacks, violations, unparsable } = scanShare(sources, HTTPS_CONSTS);
 
 if (unparsable.length) {
   console.log(`✘ 有 ${unparsable.length} 处分享回调括号配平失败（判据无法成立，不许静默跳过）：`);

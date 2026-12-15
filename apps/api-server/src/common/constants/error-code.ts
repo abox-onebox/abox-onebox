@@ -759,6 +759,7 @@ export const ERROR_MESSAGE: Record<number, string> = {
   [ErrorCode.WECOM_ACCOUNT_NOT_STAFF]:
     '这个账号不是现场员工角色，请让管理员把它改成「现场员工」后再绑定',
   [ErrorCode.WECOM_ALREADY_BOUND]: '这个企业微信已绑定在另一个账号上，请先让管理员解绑',
+  [ErrorCode.DELIVERY_BUILDING_NOT_IN_GROUP]: '这栋楼不属于这张配送单的楼群，请刷新后重试',
   [ErrorCode.MEAL_TEMPLATE_IN_USE]:
     '该套餐已排进某天的出餐计划，商品与售价不能再改（可改名称，或另存为新模板）',
   [ErrorCode.BALANCE_AMOUNT_INVALID]: '余额抵扣金额不合法',
