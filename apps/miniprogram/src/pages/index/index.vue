@@ -1046,11 +1046,18 @@ onShow(() => {
 // ⚠️ 标题不重复封面主张：封面缩略后只读得清两行大字（「每天替你挑好一盒」已占满），
 //    而标题是系统字体、13px、2 行 —— 缩略不影响可读性，是卡片里唯一一定读得清的文字位。
 //    所以标题说图上说不了的：**谁在叫你**。
-//    名字取转发者自己的微信昵称（普通用户转发同样成立）；昵称为空时退化成无主语句。
+//    ⚠️ 2026-12-15 修复「微信用户邀请你一起订明天的午饭」：
+//    微信已不返回真实昵称，登录兜底把 `nickname` 落成「微信用户」（auth.service.ts），
+//    端上直接拿它拼标题 ⇒ 卡片上永远是一个叫「微信用户」的人在叫人。
+//    现在优先取团长的实名（入口页 syncLeader 写入 `leaderStore.info.realName`），
+//    其次才用昵称；昵称是占位值（「微信用户」及其变体）时退化成无主语句。
 //    ⚠️ 用「邀请」不用「请你」：单一个「请」在群里会被读成「他请客 / 他买单」，
 //    实际是各付各的 AA，这种误解点开才发现（2026-12-14）。
 onShareAppMessage(() => {
-  const who = (userStore.info?.nickname || '').trim();
+  const leaderName = (leaderStore.info?.realName || '').trim();
+  const nickname = (userStore.info?.nickname || '').trim();
+  const validNickname = nickname && !/^微信用户([_\-\d]*)$/.test(nickname) ? nickname : '';
+  const who = leaderName || validNickname;
   return {
     title: who ? `${who}邀请你一起订明天的午饭` : 'ABox 一盒 · 明天中午的午饭',
     path: '/pages/index/index',
