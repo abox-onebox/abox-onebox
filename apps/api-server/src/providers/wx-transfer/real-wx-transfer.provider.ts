@@ -136,16 +136,18 @@ export function buildTransferBody(
 /**
  * 组装「用户授权后转账」请求体（纯函数，便于单测锁死必填参数）
  *
- * ⛔ 与 `buildTransferBody` 的**唯一但致命**的差别：**不带 `openid`**。
- *    微信该接口 body 里没有 openid 字段，收款人由 `authorization_id` 决定。
- *    把 openid 一起发过去会得到 `PARAM_ERROR`，而报错不会指出「多了个字段」。
+ * ⛔ 与 `buildTransferBody` 的差别有二：
+ *    ① **不带 `openid`**：微信该接口 body 里没有 openid 字段，收款人由 `authorization_id` 决定。
+ *       把 openid 一起发过去会得到 `PARAM_ERROR`，而报错不会指出「多了个字段」。
+ *    ② **不带 `notify_url`**：2026-12-17 线上实测该接口回
+ *       `400 PARAM_ERROR：不支持传入notify_url参数`（普通转账接口才接受）。
+ *       到账结果靠响应里的 `state`（SUCCESS 直接收口）或后台「查结果」查单。
  */
 export function buildAuthorizedTransferBody(
   input: AuthorizedTransferInput,
   ctx: {
     appId: string;
     sceneId: string;
-    notifyUrl: string;
     reportJobType: string;
     reportJobDesc: string;
   },
@@ -159,7 +161,6 @@ export function buildAuthorizedTransferBody(
     authorization_id: input.authorizationId,
     transfer_amount: input.amountFen,
     transfer_remark: input.remark.slice(0, 32),
-    ...(ctx.notifyUrl ? { notify_url: ctx.notifyUrl } : {}),
     ...(reportInfos.length
       ? {
           transfer_scene_report_infos: reportInfos.map((r) => ({
@@ -513,7 +514,6 @@ export class RealWxTransferProvider extends WxTransferProvider {
     const body = buildAuthorizedTransferBody(input, {
       appId: this.appId,
       sceneId: this.sceneId,
-      notifyUrl: this.notifyUrl,
       reportJobType: this.reportJobType,
       reportJobDesc: this.reportJobDesc,
     });

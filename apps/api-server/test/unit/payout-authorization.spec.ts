@@ -310,7 +310,6 @@ describe('buildAuthorizedTransferBody · 自动转账请求体', () => {
   const ctx = {
     appId: 'wx-1',
     sceneId: '1000',
-    notifyUrl: 'https://example.com/notify',
     reportJobType: '返佣',
     reportJobDesc: '团长佣金',
   };
@@ -330,6 +329,19 @@ describe('buildAuthorizedTransferBody · 自动转账请求体', () => {
     expect(body.out_bill_no).toBe('WD1');
     expect(body.transfer_amount).toBe(100);
     expect(body.appid).toBe('wx-1');
+  });
+
+  it('绝不带 notify_url（2026-12-17 微信 400：该接口不支持传入notify_url参数）', () => {
+    const body = buildAuthorizedTransferBody(
+      {
+        outBillNo: 'WD1',
+        authorizationId: 'AUTH-9',
+        amountFen: 100,
+        remark: '佣金',
+      },
+      ctx,
+    );
+    expect('notify_url' in body).toBe(false);
   });
 });
 
