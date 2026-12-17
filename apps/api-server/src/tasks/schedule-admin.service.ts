@@ -25,6 +25,7 @@ import {
 import { ScheduleRegistrar } from './schedule.registrar';
 import { SupplierShareTask } from './supplier-share.task';
 import { TraineeWarnTask } from './trainee-warn.task';
+import { WithdrawTransferReconcileTask } from './withdraw-transfer-reconcile.task';
 
 /** 跑批时刻表的一行（`GET /admin/schedule`） */
 export interface ScheduleRow {
@@ -124,6 +125,7 @@ export class ScheduleAdminService {
     leaderExpire: LeaderExpireTask,
     payReconcile: PayReconcileTask,
     traineeWarn: TraineeWarnTask,
+    withdrawTransferReconcile: WithdrawTransferReconcileTask,
   ) {
     this.runners = new Map<TaskName, (date: string) => Promise<unknown>>([
       ['meal-publish', (d) => mealPublish.runOnce(d)],
@@ -140,11 +142,13 @@ export class ScheduleAdminService {
       ['pay-reconcile', (d) => payReconcile.runOnce(d)],
       // 2026-11-18：见习到期预警 —— 与出餐日无关，`d` 同 `leader-expire` 显式忽略
       ['trainee-warn', (d) => traineeWarn.runOnce(d)],
+      // 2026-12-17：提现转账自动查单（只查单不重发）—— 与出餐日无关，`d` 同样显式忽略
+      ['withdraw-transfer-reconcile', (d) => withdrawTransferReconcile.runOnce(d)],
     ]);
   }
 
   /**
-   * 跑批时刻表（10 行全列出，含未实装项 —— 如实告知，而不是隐藏）
+   * 跑批时刻表（11 行全列出，含未实装项 —— 如实告知，而不是隐藏）
    *
    * ⚠️ 本方法为 **async**：要读生效时间轴（`ab_config` 可覆写时刻），
    *    故 `cron`（出厂）与 `registeredCron`（实际注册）可能不同 —— 这是特性不是 bug。
@@ -265,8 +269,8 @@ const DATE_KIND_LABEL: Record<string, string> = {
 /**
  * 未实装任务的补齐批次说明
  *
- * ⭐ **M4-2 后本表为空** —— 10 个任务全部实装（日切 3 + 结算 3 + 既有 2 + 支付查单 1 + 见习预警 1），
- * `GET /admin/schedule` 的 `summary.implemented` 应为 `10/10`。
+ * ⭐ **M4-2 后本表为空** —— 11 个任务全部实装（日切 3 + 结算 3 + 既有 2 + 支付查单 1 + 见习预警 1 + 提现转账查单 1），
+ * `GET /admin/schedule` 的 `summary.implemented` 应为 `11/11`。
  *
  * ⚠️ **本表刻意保留**（而不是连同 `implemented` 字段一起删掉）：`implemented` 不是
  *    手写常量，而是 `runners.has(task)` 的**派生值** —— 将来若有人只往

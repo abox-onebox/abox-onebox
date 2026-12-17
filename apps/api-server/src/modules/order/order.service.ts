@@ -2663,6 +2663,31 @@ export class OrderService {
     }
   }
 
+  /**
+   * 冻结额扣减前 fail-closed 校验（2026-12-17 · P0-2）
+   *
+   * ⛔ 此前 `releaseBalance` / `consumeBalance` 写 `Math.max(0, frozen − X)`：
+   *    `frozen` 被别的收口（如提现冻结被静默吃掉）多减时，这里**静默截断**成 0，
+   *    不再报错，账面看起来自洽 —— 与提现侧 `releaseFrozen()` 的 `40015` 口径相反。
+   *    改为不足即抛 `40015`（保全事务回滚），让账实不符立刻暴露而不是继续扩散；
+   *    与 `withdraw-admin.service.ts` 的 `releaseFrozen()` 同一判据。
+   */
+  private assertFrozenEnough(
+    row: Balance,
+    amountFen: number,
+    orderNo: string,
+    action: string,
+  ): number {
+    const frozenFen = toFen(row.frozen);
+    if (frozenFen < amountFen) {
+      throw new BizException(
+        ErrorCode.BALANCE_FROZEN_NOT_ENOUGH,
+        `冻结余额 ¥${toYuanStr(frozenFen)} 不足以${action} ¥${toYuanStr(amountFen)}（订单 ${orderNo}）—— 账实不符，请查数据`,
+      );
+    }
+    return frozenFen;
+  }
+
   /** T1 · 冻结余额（可用 → 冻结） */
   private async freezeBalance(
     m: EntityManager,
@@ -2697,7 +2722,7 @@ export class OrderService {
     orderNo: string,
   ): Promise<void> {
     const row = await this.getOrCreateBalance(m, userId);
-    const frozen = Math.max(0, toFen(row.frozen) - amountFen);
+    const frozen = this.assertFrozenEnough(row, amountFen, orderNo, '解冻') - amountFen;
     const balance = toFen(row.balance) + amountFen;
     await this.updateBalanceRow(m, row, {
       balance: toYuanStr(balance),
@@ -2723,7 +2748,7 @@ export class OrderService {
     orderNo: string,
   ): Promise<void> {
     const row = await this.getOrCreateBalance(m, userId);
-    const frozen = Math.max(0, toFen(row.frozen) - amountFen);
+    const frozen = this.assertFrozenEnough(row, amountFen, orderNo, '消费冻结') - amountFen;
     const totalOut = toFen(row.totalOut) + amountFen;
     await this.updateBalanceRow(m, row, {
       frozen: toYuanStr(frozen),

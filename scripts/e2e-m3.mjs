@@ -11320,8 +11320,8 @@ async function main() {
       const rows28 = sched28.body?.data?.list ?? [];
       const t28 = (n) => rows28.find((r) => r.task === n) ?? null;
       assert(
-        sched28.body?.code === 0 && rows28.length === 10,
-        '§28 时刻表一次列出全部 10 个定时任务（含未实装项 —— 不隐藏；第 9 个是 `pay-reconcile` 每 30 分钟高频补单，第 10 个是 `trainee-warn` 每日 10:00 固定跑批）',
+        sched28.body?.code === 0 && rows28.length === 11,
+        '§28 时刻表一次列出全部 11 个定时任务（含未实装项 —— 不隐藏；第 9 个是 `pay-reconcile` 每 30 分钟高频补单，第 10 个是 `trainee-warn` 每日 10:00 固定跑批，第 11 个是 `withdraw-transfer-reconcile` 每 30 分钟提现转账自动查单）',
         `code=${sched28.body?.code} rows=${rows28.length}`,
       );
       const pub28 = t28('meal-publish');
@@ -11353,11 +11353,13 @@ async function main() {
         'pay-reconcile',
         // 2026-11-18：见习到期预警 —— 第 10 个任务，固定 10:00 全量扫描
         'trainee-warn',
+        // 2026-12-17：提现转账自动查单补齐 —— 第 11 个任务，每 30 分钟（:15/:45）只查单不重发
+        'withdraw-transfer-reconcile',
       ];
       const notImpl28 = allTasks28.filter((n) => t28(n)?.implemented !== true);
       assert(
         sched28.body?.data?.summary?.implemented === allTasks28.length && notImpl28.length === 0,
-        '⭐ §28 M4-2 后 **10 个任务全部实装**（`summary.implemented = 10/10`，无 `pendingNote` 残留）—— `implemented` 是执行口 `runners.has()` 的**派生值**而非手写常量：将来只往声明表加任务却不写执行口，这里会如实暴露，而不是让占位任务冒充已上线',
+        '⭐ §28 M4-2 后 **11 个任务全部实装**（`summary.implemented = 11/11`，无 `pendingNote` 残留）—— `implemented` 是执行口 `runners.has()` 的**派生值**而非手写常量：将来只往声明表加任务却不写执行口，这里会如实暴露，而不是让占位任务冒充已上线',
         `implemented=${sched28.body?.data?.summary?.implemented} 未实装：${notImpl28.join(',') || '无'}`,
       );
 
@@ -11365,7 +11367,7 @@ async function main() {
       const notReg28 = allTasks28.filter((n) => !t28(n)?.registeredCron);
       assert(
         sched28.body?.data?.summary?.registered === allTasks28.length && notReg28.length === 0,
-        '⭐⭐ §28 **10 个任务的 cron 全部真的注册进了调度器**（`registeredCron` 非空）—— cron 改由 `ScheduleRegistrar` 运行时注册（#49）后，「注册环节坏了」的表现是**任务永远不跑、且没有任何报错**（e2e 全走补跑接口，发现不了）；故把**实际注册值**下发出来作外部可观测证据。⚠️ 高频任务 `pay-reconcile`（每 30 分钟）也在此列 —— 它 `timelineKey: null`，注册值直接来自声明表的 cron 字面量',
+        '⭐⭐ §28 **11 个任务的 cron 全部真的注册进了调度器**（`registeredCron` 非空）—— cron 改由 `ScheduleRegistrar` 运行时注册（#49）后，「注册环节坏了」的表现是**任务永远不跑、且没有任何报错**（e2e 全走补跑接口，发现不了）；故把**实际注册值**下发出来作外部可观测证据。⚠️ 高频任务 `pay-reconcile` / `withdraw-transfer-reconcile` 也在此列 —— 它们 `timelineKey: null`，注册值直接来自声明表的 cron 字面量',
         `registered=${sched28.body?.data?.summary?.registered} 未注册：${notReg28.join(',') || '无'}`,
       );
       assert(
@@ -15411,22 +15413,25 @@ async function main() {
     };
 
     /**
-     * ⭐ **高频任务**（`pay-reconcile` · P3 2026-10-29 新增）—— 第 9 个任务（之后 11-18 又增了第 10 个每日型 `trainee-warn`），**刻意不进 `FACTORY`**
+     * ⭐ **高频任务**表（任务名 → 出厂 cron）—— **刻意不进 `FACTORY`**
      *
      * `FACTORY` 的语义是「**每天某个时刻**」，它的值会被 `cronOf()` 翻译成 `0 m h * * *`。
-     * 而支付查单补齐是「**每 30 分钟**」的分钟级节奏（回调丢了要分钟级发现；等到次日的
-     * 话订单已被截单取消，补齐毫无意义）。把「每 30 分钟」硬塞进一张 `HH:mm` 表有两条歧路：
-     * 写一个假时刻（如 `'00:30'` ⇒ 断言恒真、覆盖归零），或者让 `cronOf()` 去 split 一个
-     * 分钟位并非数字的串 ⇒ `NaN` 分钟（断言恒假、且崩在 `split` 之外的地方）。
-     * ⇒ 单列常量；它的 `effectiveAt` 恒为 `null`，正是服务端 `timelineKey: null` 的直接兑现。
+     * 而分钟级节奏（支付查单 `pay-reconcile` 每 30 分钟；提现转账查单
+     * `withdraw-transfer-reconcile` 每 30 分钟、错开到 :15/:45）：
+     * 把「每 30 分钟」硬塞进一张 `HH:mm` 表有两条歧路：写一个假时刻（如 `'00:30'` ⇒ 断言恒真、
+     * 覆盖归零），或者让 `cronOf()` 去 split 一个分钟位并非数字的串 ⇒ `NaN` 分钟（断言恒假）。
+     * ⇒ 单列本表；它们的 `effectiveAt` 恒为 `null`，正是服务端 `timelineKey: null` 的直接兑现。
      */
-    const HIGH_FREQ = { task: 'pay-reconcile', cron: '0 */30 * * * *' };
-    /** 时刻表**应有**的行数 = 每日型 9 + 高频 1 */
-    const TASK_COUNT = Object.keys(FACTORY).length + 1;
+    const HIGH_FREQ = {
+      'pay-reconcile': '0 */30 * * * *',
+      'withdraw-transfer-reconcile': '0 15,45 * * * *',
+    };
+    /** 时刻表**应有**的行数 = 每日型 9 + 高频 2 */
+    const TASK_COUNT = Object.keys(FACTORY).length + Object.keys(HIGH_FREQ).length;
     /** 出厂口径的 `effectiveAt`（高频任务为 `null` —— 它不对应任何业务时刻，故不是「偏离」） */
-    // `timelineKey: null` 的任务（pay-reconcile 每 30 分钟、trainee-warn 固定 10:00）
+    // `timelineKey: null` 的任务（两个高频任务 + trainee-warn 固定 10:00）
     // 在时刻表里 `effectiveAt` 恒为 null；FACTORY 里仍保留 10:00 供 factoryCronOf 派生 cron。
-    const NO_TIMELINE_TASKS = new Set([HIGH_FREQ.task, 'trainee-warn']);
+    const NO_TIMELINE_TASKS = new Set([...Object.keys(HIGH_FREQ), 'trainee-warn']);
     const factoryAtOf = (task) => (NO_TIMELINE_TASKS.has(task) ? null : FACTORY[task]);
     /**
      * 出厂口径的 cron。
@@ -15437,7 +15442,7 @@ async function main() {
      *    新任务出现时必须点名到「请同步本节出厂口径」，否则下一个人还得再查一遍。
      */
     const factoryCronOf = (task) => {
-      if (task === HIGH_FREQ.task) return HIGH_FREQ.cron;
+      if (HIGH_FREQ[task]) return HIGH_FREQ[task];
       const at = FACTORY[task];
       if (!at) {
         throw new Error(
@@ -15521,7 +15526,7 @@ async function main() {
             t.registeredCron === t.cron &&
             t.effectiveAt === factoryAtOf(t.task),
         ),
-      '§36(A) 起点归一：5 个可配时刻写回出厂值后，**10 个任务（9 每日型 + 1 高频）全部处于出厂口径且全部已注册**（`registeredCron === cron` 即「无配置覆写」· `effectiveAt` 逐任务等于出厂值；高频任务的 `effectiveAt` 恒为 `null`），归一本身也是断言的一部分，否则本节不可反复跑',
+      '§36(A) 起点归一：5 个可配时刻写回出厂值后，**11 个任务（9 每日型 + 2 高频）全部处于出厂口径且全部已注册**（`registeredCron === cron` 即「无配置覆写」· `effectiveAt` 逐任务等于出厂值；高频任务的 `effectiveAt` 恒为 `null`），归一本身也是断言的一部分，否则本节不可反复跑',
       `code=${norm.body?.code} rows=${s0.list.length} 未注册=${s0.list.filter((t) => !t.registeredCron).length} 偏离=${
         s0.list
           .filter((t) => t.effectiveAt !== factoryAtOf(t.task))
@@ -15597,7 +15602,7 @@ async function main() {
     // 出厂口径列**不被覆写污染**（三个字段各司其职，端上才能一眼看出「生没生效」）
     assert(
       s1.list.every((t) => t.cron === factoryCronOf(t.task)),
-      '⭐ §36(B·出厂列不被污染) 10 行的 `cron` 字段**始终是出厂口径**（改配置只动 `effectiveAt` 与 `registeredCron`）—— 若 `cron` 也跟着变，「出没出厂 / 生没生效」就无从对照，端上那个「配置覆写」标记会自动失效',
+      '⭐ §36(B·出厂列不被污染) 11 行的 `cron` 字段**始终是出厂口径**（改配置只动 `effectiveAt` 与 `registeredCron`）—— 若 `cron` 也跟着变，「出没出厂 / 生没生效」就无从对照，端上那个「配置覆写」标记会自动失效',
       `不符=${
         s1.list
           .filter((t) => t.cron !== factoryCronOf(t.task))
@@ -15657,7 +15662,7 @@ async function main() {
     );
     assert(
       back.body?.code === 0 && leftDrift.length === 0,
-      '⭐ §36(E) 复原并**断言复原**：10 个任务全部回到出厂口径（`registeredCron === cron` 且 `effectiveAt` 等于出厂值）—— 复原本身必须有断言。若只写「改回去」而不验，本节之后的所有节与下一次重跑都会跑在**被污染的时刻**下，而症状是「其它节偶发红」，查起来与本节的因果关系极难建立',
+      '⭐ §36(E) 复原并**断言复原**：11 个任务全部回到出厂口径（`registeredCron === cron` 且 `effectiveAt` 等于出厂值）—— 复原本身必须有断言。若只写「改回去」而不验，本节之后的所有节与下一次重跑都会跑在**被污染的时刻**下，而症状是「其它节偶发红」，查起来与本节的因果关系极难建立',
       `code=${back.body?.code} 残留偏离=${leftDrift.map((t) => `${t.task}:${t.effectiveAt}`).join(',') || '无'}`,
     );
   }

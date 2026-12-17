@@ -18,7 +18,7 @@
  * 拿到码之后，收卡片的人落在首页 → 第 4 条（落地即自动跟随）自动生效，
  * 两条链路在这里接上。
  *
- * ## 三条纪律
+ * ## 四条纪律
  *
  * 1. **失败不阻断**：物料拉不到（网络 / 非团长 403）就退化成「只落首页」，
  *    卡片照样能发 —— 不能因为一个装饰性参数让转发按钮失效。
@@ -26,6 +26,10 @@
  *    每页每次转发都请求一次会把 L2 打成高频接口。
  * 3. **页面必须自己调用**：uni-app 的页面级生命周期不能全局注册，
  *    本函数只是「把同一个实现抄到每个页面」的唯一来源。
+ * 4. **首帧也要带码（2026-12-17）**：`onShareAppMessage` 返回对象支持 `promise` 字段，
+ *    物料未到时最多等 800ms（微信最多等 3 秒，超时用返回的兜底内容）；
+ *    仍拿不到才退回「只落首页」。否则冷启动 / 刚进团长页就点转发 —— 恰恰是最常见的
+ *    分享时机 —— 第一次转发会白丢邀请码。
  */
 import { onShareAppMessage } from '@dcloudio/uni-app';
 
@@ -44,6 +48,9 @@ import { useLeaderStore } from '@/stores/leader';
  */
 const FALLBACK_TITLE = 'ABox 一盒 · 明天中午的午饭';
 
+/** 首帧转发等物料的时限（毫秒）—— 微信最多等 3 秒；800ms 覆盖正常网络，又不至于让转发卡住 */
+const FIRST_SHARE_WAIT_MS = 800;
+
 interface ShareMaterialCache {
   path: string;
   shareQuery: string;
@@ -52,21 +59,62 @@ interface ShareMaterialCache {
 
 /** 进程内缓存：同一会话只取一次 */
 let cached: ShareMaterialCache | null = null;
-/** 正在取：避免 8 个页面依次挂载时打出 8 个并发请求 */
-let pending: Promise<void> | null = null;
+/** 正在取：并发共用同一个请求，避免 8 个页面依次挂载时打出 8 个并发请求 */
+let pending: Promise<ShareMaterialCache | null> | null = null;
+
+/** 取物料（带回缓存 / 并发去重）；失败返回 null，不冒泡 */
+function loadMaterial(): Promise<ShareMaterialCache | null> {
+  if (cached) return Promise.resolve(cached);
+  if (!pending) {
+    pending = fetchShareMaterial()
+      .then((m) => {
+        const next: ShareMaterialCache = { path: m.path, shareQuery: m.shareQuery, title: m.title };
+        cached = next;
+        return next;
+      })
+      .catch(() => null)
+      .finally(() => {
+        pending = null;
+      });
+  }
+  return pending;
+}
 
 function prefetch(): void {
   if (cached || pending) return;
-  pending = fetchShareMaterial()
-    .then((m) => {
-      cached = { path: m.path, shareQuery: m.shareQuery, title: m.title };
-    })
-    .catch(() => {
-      // 静默：非团长 403 / 网络失败都不该在转发时冒泡
-    })
-    .finally(() => {
-      pending = null;
+  void loadMaterial();
+}
+
+function fallbackShare(): { title: string; path: string; imageUrl: string } {
+  return { title: FALLBACK_TITLE, path: '/pages/index/index', imageUrl: SHARE_COVER };
+}
+
+function shareOf(m: ShareMaterialCache): { title: string; path: string; imageUrl: string } {
+  return {
+    title: m.title || FALLBACK_TITLE,
+    // `path` 由服务端下发且**不带前导斜杠**（`pages/index/index`），
+    // 与 `pages/leader/share.vue` 的拼法逐字一致，别在这里补 `/`。
+    path: m.shareQuery ? `${m.path}?${m.shareQuery}` : `/${m.path}`,
+    imageUrl: SHARE_COVER,
+  };
+}
+
+/** 等物料最多 `ms` 毫秒；超时返回 null（卡片使用 fallback 内容） */
+function waitMaterial(ms: number): Promise<ShareMaterialCache | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      resolve(null);
+    }, ms);
+    void loadMaterial().then((m) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(m);
     });
+  });
 }
 
 /**
@@ -80,19 +128,13 @@ export function useShareHome(): void {
   if (leaderStore.isLeader) prefetch();
 
   onShareAppMessage(() => {
-    if (!leaderStore.isLeader) {
-      return { title: FALLBACK_TITLE, path: '/pages/index/index', imageUrl: SHARE_COVER };
-    }
-    if (!cached) {
-      // 首次转发时物料可能还在路上：先落首页，下一次转发就带上码
-      return { title: FALLBACK_TITLE, path: '/pages/index/index', imageUrl: SHARE_COVER };
-    }
+    if (!leaderStore.isLeader) return fallbackShare();
+    if (cached) return shareOf(cached);
+    // 冷启动 / 刚进团长页就点转发：物料还在路上 —— 用 promise 字段等一会儿再定稿，
+    // 拿到就带邀请码，超时/失败由微信沿用上面返回的兜底卡片（只落首页）。
     return {
-      title: cached.title || FALLBACK_TITLE,
-      // `path` 由服务端下发且**不带前导斜杠**（`pages/index/index`），
-      // 与 `pages/leader/share.vue` 的拼法逐字一致，别在这里补 `/`。
-      path: cached.shareQuery ? `${cached.path}?${cached.shareQuery}` : `/${cached.path}`,
-      imageUrl: SHARE_COVER,
+      ...fallbackShare(),
+      promise: waitMaterial(FIRST_SHARE_WAIT_MS).then((m) => (m ? shareOf(m) : fallbackShare())),
     };
   });
 }

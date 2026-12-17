@@ -22,6 +22,7 @@ import { ReconciliationTask } from './reconciliation.task';
 import { TASK_SCHEDULES, TaskName, cronFor } from './schedule.service';
 import { SupplierShareTask } from './supplier-share.task';
 import { TraineeWarnTask } from './trainee-warn.task';
+import { WithdrawTransferReconcileTask } from './withdraw-transfer-reconcile.task';
 
 /**
  * 定时任务注册器 —— 让**后台配置真的能改变跑批时刻**（缺陷 #49 的接线部分）
@@ -35,7 +36,7 @@ import { TraineeWarnTask } from './trainee-warn.task';
  * 于是本类在 `onModuleInit` 时：
  *   1. 读 `ab_config` → 解析出**生效时间轴**（`BizConfigService.timeline()`）
  *   2. 按时间轴**生成**每个任务的 cron（`cronFor()`，时刻来自 `order-timeline.ts`）
- *   3. 动态注册 10 个 `CronJob`
+ *   3. 动态注册 11 个 `CronJob`
  *
  * ## ⭐ 注册 ≠ 只在启动时注册一次（否则等于把漂移换个位置复现）
  * 若只在启动时读一次配置，运营改完配置就必须**重启服务**才生效 —— 而「下单窗口」
@@ -103,6 +104,7 @@ export class ScheduleRegistrar implements OnModuleInit, OnModuleDestroy {
     leaderExpire: LeaderExpireTask,
     payReconcile: PayReconcileTask,
     traineeWarn: TraineeWarnTask,
+    withdrawTransferReconcile: WithdrawTransferReconcileTask,
   ) {
     this.handlers = new Map<TaskName, () => Promise<void>>([
       ['meal-publish', () => mealPublish.handle()],
@@ -115,6 +117,7 @@ export class ScheduleRegistrar implements OnModuleInit, OnModuleDestroy {
       ['leader-expire', () => leaderExpire.handle()],
       ['pay-reconcile', () => payReconcile.handle()],
       ['trainee-warn', () => traineeWarn.handle()],
+      ['withdraw-transfer-reconcile', () => withdrawTransferReconcile.handle()],
     ]);
   }
 

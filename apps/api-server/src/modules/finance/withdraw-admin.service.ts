@@ -1,6 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, Repository, SelectQueryBuilder } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  LessThanOrEqual,
+  Repository,
+  SelectQueryBuilder,
+} from 'typeorm';
 
 import {
   PAYOUT_CHANNEL_META,
@@ -744,6 +751,70 @@ export class WithdrawAdminService {
             ? '微信侧已失败，已原路解冻'
             : '仍在处理中，稍后再查',
     };
+  }
+
+  /**
+   * 自动查单补齐「打款中」提现单（2026-12-17 · 每 30 分钟跑批调用）
+   *
+   * ## 为什么必须有（P0-1）
+   *
+   * 授权后转账接口**不接受 notify_url**（12-17 线上 400），到账结论只剩：
+   * 同步响应 `state=SUCCESS`（直接收口）或回调 / 人工「查结果」。
+   * 若同步只回过程态（`WAIT_USER_CONFIRM` / `TRANSFERING`）或回调丢失，单据停在
+   * `PAYING`、`frozen` 不减 —— 没有定时查单就会**永远挂着**（单边账，且无人发现）。
+   *
+   * ## 三条纪律
+   *   1. **只查单、绝不重发转账**：复用 `queryTransfer()` 同一执行口（微信原文：
+   *      遇到错误码先查单、确认 FAIL 才允许换单）；`SUCCESS` → `markPaid`，
+   *      `FAIL` / `CANCELLED` → `markFailed`，资金仍只走 `releaseFrozen()` 唯一收口。
+   *   2. **只扫超龄的 `PAYING`**：`minAgeMinutes`（默认 5）内的新单不碰，避免与
+   *      `initiateTransfer` 的同步收口抢跑。
+   *   3. **逐笔隔离**：单笔查询异常只记 `errors` 并继续，不中断整批；查不到单
+   *      （`found=false`）**保持 PAYING、不重发**，留给运营核对。
+   */
+  async reconcilePayingTransfers(opt?: { minAgeMinutes?: number; limit?: number }): Promise<{
+    scanned: number;
+    paid: number;
+    failed: number;
+    pending: number;
+    missing: number;
+    errors: number;
+  }> {
+    const minAgeMinutes = opt?.minAgeMinutes ?? 5;
+    const limit = opt?.limit ?? 100;
+    const cutoff = new Date(Date.now() - minAgeMinutes * 60_000);
+    const rows = await this.withdrawRepo.find({
+      where: {
+        status: WithdrawStatus.PAYING,
+        payoutChannel: PayoutChannel.WECHAT_TRANSFER,
+        updatedAt: LessThanOrEqual(cutoff),
+      },
+      order: { id: 'ASC' },
+      take: limit,
+    });
+
+    const outcome = { scanned: rows.length, paid: 0, failed: 0, pending: 0, missing: 0, errors: 0 };
+    for (const row of rows) {
+      try {
+        const res = await this.queryTransfer(row.id);
+        if (!res.found) {
+          outcome.missing += 1;
+          this.logger.warn(
+            `自动查单：微信查不到提现单 ${row.withdrawNo}（保持 PAYING、不重发转账，需人工核对）`,
+          );
+        } else if (res.state === 'SUCCESS') {
+          outcome.paid += 1;
+        } else if (res.state === 'FAIL' || res.state === 'CANCELLED') {
+          outcome.failed += 1;
+        } else {
+          outcome.pending += 1;
+        }
+      } catch (e) {
+        outcome.errors += 1;
+        this.logger.error(`自动查单失败 ${row.withdrawNo}：${(e as Error).message}`);
+      }
+    }
+    return outcome;
   }
 
   /**

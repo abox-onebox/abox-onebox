@@ -35,12 +35,12 @@ import { TZ } from '../common/utils/tz';
  * 「套餐提前一天上架」或「订单被提前确认」。
  *
  * ## 所以本文件提供两件东西
- * 1. **`TASK_SCHEDULES` 声明表** —— 10 个任务一张表写清「几点触发」+「动哪一天」，
+ * 1. **`TASK_SCHEDULES` 声明表** —— 11 个任务一张表写清「几点触发」+「动哪一天」，
  *    是调度口径的**唯一真相**。任务从表里读，不各自硬编码。
  * 2. **`targetDate(kind)` 语义单点** —— 把 `today` / `tomorrow` / `yesterday`
  *    三种语义收在一处，杜绝各任务自写 `addDays(todayBj(), ±1)` 时正负号写错。
  *
- * ## 10 个任务的目标日期一览（改代码前先看这张表）
+ * ## 11 个任务的目标日期一览（改代码前先看这张表）
  * | 任务 | 触发 | 目标日期 | 理由 |
  * | --- | --- | --- | --- |
  * | `meal-publish` | T-1 14:00 | **明日** | D 日 14:00 开的是 D+1 的团（D+1 的开团时刻正是 D 日 14:00） |
@@ -53,6 +53,7 @@ import { TZ } from '../common/utils/tz';
  * | `leader-expire` | 03:00 | `null` | 全量扫描，与出餐日无关 |
  * | `trainee-warn` | 10:00 | `null` | 全量扫描，与出餐日无关；**固定上午**，不能夜里发 |
  * | `pay-reconcile` | 每 30 分钟 | `null` | **高频**：扫的是「此刻」滞留的待支付订单，与出餐日无关 |
+ * | `withdraw-transfer-reconcile` | 每 30 分钟（:15/:45） | `null` | **高频**：扫的是「此刻」打款中的提现单，只查单不重发，与出餐日无关 |
  *
  * ⚠️ `cutoff` / `delivery-generate` / `auto-confirm` 三个任务的 cron 落在**同一个
  *    自然日内**（00:00 / 00:30 / 14:00），但它们的「今日」指的都是该出餐日 T ——
@@ -307,7 +308,9 @@ export type TaskName =
    * 同样 `timelineKey: null`，但**不是高频任务** —— 理由见 `TASK_SCHEDULES` 该条注释
    * （上午发提醒是刻意的，时间轴上没有上午项）。
    */
-  | 'trainee-warn';
+  | 'trainee-warn'
+  /** 2026-12-17：提现转账自动查单补齐 —— **高频**任务，只查单不重发（见 `TASK_SCHEDULES` 该条注释） */
+  | 'withdraw-transfer-reconcile';
 
 export interface TaskSchedule {
   /**
@@ -324,10 +327,10 @@ export interface TaskSchedule {
    * 8 个「每日型」任务全部有值 —— 即「跑批几点触发」全部由 `order-timeline.ts` 决定，
    * 本文件不再出现任何硬编码时刻（缺陷 #49 的修法）。
    *
-   * ⚠️ **`null` = 高频任务，不走时间轴**（目前仅 `pay-reconcile`）：
+   * ⚠️ **`null` = 不走时间轴**（`pay-reconcile` 与 `withdraw-transfer-reconcile`
+   *    两个高频任务，以及 `leader-expire` / `trainee-warn` 两个与出餐日无关的定点任务）：
    *    `cronOf()` 只能把「时刻」翻译成「每天这个时刻」，表达不了「每 30 分钟」；
-   *    而支付回调是**秒级事件**，补齐按天跑毫无意义（订单早被截单取消了）。
-   *    此类任务直接读 `cron` 字段。
+   *    而回调丢失需要**分钟级发现**，按天跑毫无意义。此类任务直接读 `cron` 字段。
    */
   timelineKey: keyof BusinessTimeline | null;
   timeZone: string;
@@ -375,8 +378,8 @@ export function dateKindFor(
 }
 
 /**
- * 10 个任务的调度声明 —— **口径唯一真相**（时刻部分委托给 `order-timeline.ts`，
- * 高频任务 `pay-reconcile` 例外，见该条注释）
+ * 11 个任务的调度声明 —— **口径唯一真相**（时刻部分委托给 `order-timeline.ts`，
+ * 高频任务 `pay-reconcile` / `withdraw-transfer-reconcile` 例外，见该条注释）
  *
  * ⚠️ 任务的 `@Cron()` 与 `targetDate()` 均**从本表读取**，不在任务里写第二遍。
  *    改触发时刻 → 改 `DEFAULT_TIMELINE`（或后台配置）；**不要**在这里写死 cron 字符串。
@@ -451,7 +454,8 @@ export const TASK_SCHEDULES: Record<TaskName, TaskSchedule> = {
     what: '每日见习团长 30 天未促单失效（C2）',
   },
   /**
-   * P3（2026-10-29）· 支付查单补齐 —— **10 个任务里唯一的高频任务**
+   * P3（2026-10-29）· 支付查单补齐 —— **高频任务**（第 9 个；第 11 个
+   * `withdraw-transfer-reconcile` 2026-12-17 同类加入）
    *
    * ⚠️ `timelineKey: null` 是**刻意**的：补齐的对象是「**此刻**滞留的待支付订单」，
    *    不是「某一天的数据」；`cronOf()` 只能表达「每天某时刻」，
@@ -490,6 +494,21 @@ export const TASK_SCHEDULES: Record<TaskName, TaskSchedule> = {
     timeZone: TZ,
     dateKind: null,
     what: '每日 10:00 扫描「恰好剩 7 天到期」的见习团长并预警',
+  },
+  /**
+   * 2026-12-17 · 提现转账自动查单补齐（P0-1 · 第 11 个任务）
+   *
+   * 与 `pay-reconcile` 同族：高频、`timelineKey: null`、扫的是「此刻在途」的提现单。
+   * 错开 15 分钟（`:15 / :45`）避免与 `pay-reconcile` 同秒起跑；只查单不重发转账，
+   * 防止「团长零钱已到账、平台仍冻结」的单边账一直无人发现（授权后转账接口不收
+   * `notify_url`，回调可能缺失）。
+   */
+  'withdraw-transfer-reconcile': {
+    timelineKey: null,
+    cron: '0 15,45 * * * *',
+    timeZone: TZ,
+    dateKind: null,
+    what: '每 30 分钟扫描「打款中」提现单，向微信查单补齐（只查单不重发；到账 → markPaid / 失败 → markFailed）',
   },
 };
 

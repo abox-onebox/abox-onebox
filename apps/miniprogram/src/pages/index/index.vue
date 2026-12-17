@@ -781,9 +781,12 @@ async function load(): Promise<void> {
   try {
     const d = await run(() => fetchDaily());
 
+    const prevMealDate = daily.value?.mealDate ?? null;
     daily.value = d;
     loadError.value = null;
-    quantity.value = 1;
+    // ⚠️ 2026-12-17：onShow 每次都会重跑 load()，此前无条件 `quantity = 1` —— 从下单页 /
+    //    订单详情返回时用户已选的份数会被吞掉。仅当出餐日变化（或首次加载）才归 1。
+    if (!prevMealDate || prevMealDate !== d.mealDate) quantity.value = 1;
     // 以服务端剩余秒数起表，规避设备时钟偏差
     start(d.countdownSec);
     // 从下单页「去选团长」过来时，数据到位后再开弹层（见 pendingPickLeader）
@@ -1036,7 +1039,7 @@ onShow(() => {
 // 首页右上角「···→转发」出标准小程序卡片：落到首页。
 //
 // ⚠️ 2026-11-29 曾**去掉**自定义 imageUrl：当时那张 `/static/share-cover.jpg` 是「四菜一饭」
-//    热食实拍（11-21 换入），而小程序内在售的是预包装食品 —— 卡片上放一个我们不卖的东西，
+//    热食实拍（11-21 换入），而按当时的对外口径写的是预包装食品 —— 卡片上放一个与口径对不上的东西，
 //    既对不上商品，也在持续提示「这家在做热食」。当时宁可退回微信截当前页。
 //
 // ⭐ 2026-12-14 重新接上 imageUrl，但**换了图**：新封面是「品牌 + 一句主张 + 一句配送事实」，

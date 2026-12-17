@@ -184,6 +184,9 @@ import { WithdrawAdminService } from './withdraw-admin.service';
     // M4-2 导出给 `tasks/reconciliation.task.ts`（每日 04:00 跑批走**同一个**
     // `reconcile()` —— 保证「跑批看到的数」与「运营点开 D43 页面看到的数」永远一致）
     ReconciliationService,
+    // 2026-12-17：导出给 `tasks/withdraw-transfer-reconcile.task.ts`（每 30 分钟自动查单
+    // 补齐「打款中」提现单；只查单不重发，复用 `queryTransfer()` 同一执行口）
+    WithdrawAdminService,
   ],
 })
 export class FinanceModule {}
