@@ -118,17 +118,44 @@ describe('念得对', () => {
     expect(out).not.toContain('refund_applying');
   });
 
-  it('订单行按业务顺序念：出餐日 · 单号 · 客户 · 楼栋 · 楼组 · 状态 · 份数 · 金额', () => {
+  it('⭐ 订单行拆主次两行：主行=出餐日·单号·金额，次行=客户·楼栋·楼组·状态·份数（字段一个不删）', () => {
     const out = summarizeData({ list: [orderRow()], total: 1 }, 'get_admin_orders');
-    const line = out.split('\n').find((l) => l.startsWith('1. ')) ?? '';
-    const idx = (s: string) => line.indexOf(s);
-    expect(idx('10-29')).toBeGreaterThan(-1);
-    expect(idx('AB2026102802850288')).toBeGreaterThan(idx('10-29'));
-    expect(idx('李明')).toBeGreaterThan(idx('AB2026102802850288'));
-    expect(idx('国贸三期 A 座')).toBeGreaterThan(idx('李明'));
-    expect(idx('已完成')).toBeGreaterThan(idx('国贸三期 A 座'));
-    expect(line).toContain('2 份');
-    expect(line).toContain('¥51.60');
+    const lines = out.split('\n');
+    const main = lines.find((l) => l.startsWith('1. ')) ?? '';
+    const sub = lines.find((l) => l.includes('李明')) ?? '';
+    // 两行确实分开
+    expect(main).not.toBe(sub);
+    // 主行：出餐日 → 单号 → 金额（金额是主行的收尾锚点）
+    expect(main).toContain('10-29');
+    expect(main).toContain('AB2026102802850288');
+    expect(main).toContain('¥51.60');
+    expect(main.indexOf('AB2026102802850288')).toBeGreaterThan(main.indexOf('10-29'));
+    expect(main.indexOf('¥51.60')).toBeGreaterThan(main.indexOf('AB2026102802850288'));
+    // 次行以两个全角空格开头（呈现层据此转引用块），客户 → 楼栋 → 楼组 → 状态 → 份数
+    expect(sub.startsWith('　　')).toBe(true);
+    expect(sub).toContain('李明');
+    expect(sub).toContain('国贸三期 A 座');
+    expect(sub).toContain('国贸三期组');
+    expect(sub).toContain('已完成');
+    expect(sub).toContain('2 份');
+    expect(sub.indexOf('国贸三期 A 座')).toBeGreaterThan(sub.indexOf('李明'));
+    expect(sub.indexOf('已完成')).toBeGreaterThan(sub.indexOf('国贸三期组'));
+    // 主行不放细节、次行不放金额：职责清楚
+    expect(main).not.toContain('李明');
+    expect(sub).not.toContain('¥51.60');
+    expect(sub).not.toContain('AB2026102802850288');
+  });
+
+  it('订单行：金额缺席时主行不补假金额，次行字段照念', () => {
+    const out = summarizeData(
+      { list: [orderRow({ totalAmountFen: undefined, quantity: 3 })], total: 1 },
+      'get_admin_orders',
+    );
+    const lines = out.split('\n');
+    const main = lines.find((l) => l.startsWith('1. ')) ?? '';
+    const sub = lines.find((l) => l.includes('李明')) ?? '';
+    expect(main).not.toContain('¥');
+    expect(sub).toContain('3 份');
   });
 
   it('同一个值不念两遍（realName 与 nickname 都叫李明）', () => {

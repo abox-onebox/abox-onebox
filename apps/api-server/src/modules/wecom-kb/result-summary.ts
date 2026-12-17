@@ -29,33 +29,46 @@ const SHOW_ROWS = 3;
 /** 单行/单对象最多念几个字段 */
 const MAX_FIELDS = 6;
 
-/** 订单列表/退款列表的行都带 `orderNo`，这几列固定念（比通用顺序更贴业务） */
+/**
+ * 订单行拆「主行 + 次行」两行呈现（企微助手信息降噪）：
+ *   主行 = 序号 · 出餐日 · 单号 · 金额（定位这一单 + 看钱）
+ *   次行 = 客户 · 楼栋 · 楼组 · 状态 · 份数（细节，弱化）
+ * ⛔⛔ 字段一个不删：改的是「怎么分行」，不是「念哪些字段」。
+ *    次行用两个全角空格开头作结构标记，呈现层据此转引用块弱化；
+ *    不认识这标记的通道（如喂 AI 的文本）看到的是带缩进的纯文本，语义不变。
+ */
 const ORDER_LINE_KEYS = ['mealDate', 'orderNo', 'userName', 'buildingName', 'groupName'];
+const ORDER_SUB_INDENT = '　　'; // 两个全角空格：次行的结构标记
 
-/** 订单/退款这类「有单号」的行，按业务习惯的顺序念 */
-function orderLine(o: Obj): string | null {
+/** 订单/退款这类「有单号」的行，返回 [主行 bits, 次行 bits] */
+function orderLineBits(o: Obj): { main: string[]; sub: string[] } | null {
   if (!has(o.orderNo)) return null;
-  const bits: string[] = [];
+  const main: string[] = [];
+  const sub: string[] = [];
   for (const k of ORDER_LINE_KEYS) {
     const v = o[k];
     // 出餐日压成 10-29：单号已经够长了，不再占 4 个字符
-    if (k === 'mealDate') {
-      const short = md(v);
-      if (short) bits.push(short);
-      continue;
-    }
-    if (has(v)) bits.push(String(v));
+    const text = k === 'mealDate' ? md(v) : has(v) ? String(v) : '';
+    if (!text) continue;
+    // 单号/金额上主行，其余细节上次行
+    if (k === 'mealDate' || k === 'orderNo') main.push(text);
+    else sub.push(text);
   }
   const status = o.statusText ?? o.statusLabel ?? o.status;
-  if (has(status)) bits.push(String(status));
-  if (typeof o.quantity === 'number') bits.push(`${o.quantity} 份`);
-  if (typeof o.totalAmountFen === 'number') bits.push(`¥${(o.totalAmountFen / 100).toFixed(2)}`);
-  return bits.join(' · ');
+  if (has(status)) sub.push(String(status));
+  if (typeof o.quantity === 'number') sub.push(`${o.quantity} 份`);
+  if (typeof o.totalAmountFen === 'number') {
+    main.push(`¥${(o.totalAmountFen / 100).toFixed(2)}`);
+  }
+  return { main, sub };
 }
 
 function rowLine(o: Obj, index: number): string {
-  const order = orderLine(o);
-  if (order) return `${index}. ${order}`;
+  const parts = orderLineBits(o);
+  if (parts) {
+    const head = `${index}. ${parts.main.join(' · ')}`;
+    return parts.sub.length ? `${head}\n${ORDER_SUB_INDENT}${parts.sub.join(' · ')}` : head;
+  }
   const bits = pickFields(o, MAX_FIELDS);
   if (bits.length) return `${index}. ${bits.join(' · ')}`;
   return `${index}. （这条没有能直接念的字段，去后台看）`;

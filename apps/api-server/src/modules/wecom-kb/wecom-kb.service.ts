@@ -5,6 +5,7 @@ import { OpProxyService, Binding, ProxyResult } from './op-proxy.service';
 import { WecomBindingService } from './wecom-binding.service';
 import { WecomSvcTokenService } from './wecom-svc-token.service';
 import { WecomChatService } from './wecom-chat.service';
+import { toAssistantMarkdown } from './assistant-md';
 import { looksLikeStructuredCommand } from './chat-flow';
 import { execTierOf } from './op-policy';
 import { parseCommand, Intent, HELP_TEXT } from './command-parser';
@@ -167,7 +168,12 @@ export class WecomKbService implements OnModuleInit {
     // 认楼、认套餐、认日子，缺什么问什么，最后回 1 才写库。
     if (!looksLikeStructuredCommand(content)) {
       const reply = await this.chat.reply(fromUser, content, b);
-      await this.tokenSvc.sendText(fromUser, reply);
+      // 助手回复改走 markdown 呈现（标题/颜色/引用块），正文一字未改。
+      // ⚠️ 通道降级：markdown 若失败（老版本应用/渲染异常），回退纯 text，
+      //    绝不让同事因为「呈现优化」而收不到回复。
+      const md = toAssistantMarkdown(reply);
+      const r = await this.tokenSvc.sendMarkdown(fromUser, md);
+      if (!r.ok) await this.tokenSvc.sendText(fromUser, reply);
       return;
     }
 
