@@ -35,7 +35,7 @@ import { WithdrawTransferReconcileTask } from './withdraw-transfer-reconcile.tas
  *    它从 `TASK_SCHEDULES` 推导。这是对 M4 头号陷阱「同刻不同日」的防御
  *    （`meal-publish` 与 `auto-confirm` 同刻触发，却分属明日 / 今日）。
  *
- * ## 委托关系（M4-2 后 10 个任务全部实装；P3 于 2026-10-29 增第 9 个高频任务；
+ * ## 委托关系（M4-2 后基线任务全部实装；P3 于 2026-10-29 增第 9 个高频任务；
  * ## 2026-11-18 增第 10 个 `trainee-warn`；2026-12-17 增第 11 个
  * ## `withdraw-transfer-reconcile` 高频查单）
  * | 任务 | 委托目标 |

@@ -11180,7 +11180,7 @@ async function main() {
   //      （14:00），但 `dateKind` 分别是「次日」与「当日」—— 必须由接口如实下发。
   //      这是 M4 头号陷阱：cron 只写「几点跑」、不写「动哪一天」，写反了照样编译通过、
   //      甚至部分断言仍然是绿的。
-  //   ② M4-2 后 **10 个任务全部实装**（含 11-18 新增的 `trainee-warn`；`implemented=true` + `pendingNote=null`）——
+  //   ② M4-2 后任务全部实装（现 11 个，含 11-18 `trainee-warn`、12-17 `withdraw-transfer-reconcile`；`implemented=true` + `pendingNote=null`）——
   //      `implemented` 是执行口 `runners.has()` 的**派生值**、不是手写常量：
   //      将来只往声明表加任务却不写执行口，接口会**如实降级**为未实装，
   //      而不是让「只打了一行日志」的占位任务冒充已上线。
