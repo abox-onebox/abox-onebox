@@ -1148,7 +1148,7 @@ onMounted(load);
             <template v-if="b.arrived && b.arrivedAt"> · {{ hhmmOf(b.arrivedAt) }} 到达</template>
             <template v-else-if="b.pendingDelivered"> · {{ b.pendingDelivered }} 单在途</template>
           </span>
-          <span v-if="b.arrived" class="bld__ok">✓ 已到</span>
+          <span v-if="b.arrived" class="bld__ok"><AbIcon name="check" size="16" /> 已到</span>
           <el-button
             v-else
             link

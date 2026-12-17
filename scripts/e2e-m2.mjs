@@ -889,66 +889,88 @@ async function main() {
     `pendingCommissionFen=${b?.pendingCommissionFen}`,
   );
 
-  // ---- 4.5 L12 提现的三条拦截 + 正常提交
+  // ---- 4.5 L12 提现（微信零钱口径 · 2026-12-10 切通道 / 2026-12-17 同步断言）
   //
-  // ⚠️ D3 定稿（2026-10-26 用户拍板，真源在工作区根 `ABox_D3提现规则定稿_2026-10-26.html`）：
-  //    「起提金额｜**不限**」，地板 ¥0.01 由 DTO `@Min(0.01)` 兜（finance.dto.ts:169）。
-  //    `ab_config.commission.min_withdraw` **缺省 0** ⇒ `amount = 5` **不再**因金额被拒，
-  //    `40003` 在缺省配置下**不可达**
-  //    （只有后台把该键配成正数时才触发；e2e 刻意不依赖那个状态）。
-  //    ⇒ 原「低于最低额 → 40003」的断言改为落在**下一道真实校验**上：
-  //      此时 `lming` 尚未绑定收款方式（绑定在下面 `bindLm`），故为 `40007`。
-  //    ⭐ 幂等键释放回归**不能跟着删**：它守的是「业务失败后幂等键要释放」，
-  //      与具体错误码无关 —— 载体从 40003 换成 40007，覆盖率不变。
+  // ⚠️ 口径真源 `withdraw.service.ts#apply`：
+  //   · 收款人身份 = `ab_user.openid`（登录即有，**无需再绑卡**；绑卡/支付宝已暂停）
+  //   · `payout_channel` 写死 `WECHAT_TRANSFER`，`receive_type='wechat'`，`receive_account` 存 openid 全值
+  //   · 出参**不外露 openid**：申请 / 列表 / 后台列表对零钱单的 receiveAccount 一律给空串
+  //   · 校验顺序：openid/实名（缺失 40007）→ 当日笔数（默认 1 笔，40025）→ 当日累计额（¥2000，40024）→ 余额（50004）
+  //   · D3 定稿「不限起提」：`min_withdraw` 缺省 0 ⇒ `amount=5` 不再因金额被拒（40003 在缺省下不可达）
+  //
+  // 故本段用 lming（有 openid + 实名 + 可用 ¥15.48）走「当日唯一 1 笔」：
+  //   第一次 ¥5 → 成功 pending；同键重放 → 10006 不重复冻结；当日再申请 → 40025；无余额用户 → 50004。
+  const wdBefore = Number(readDb('SELECT COUNT(*) c FROM ab_withdraw WHERE user_id = ?', [lming.userId])?.c ?? 0);
   const lowW = await call('POST', '/leader/withdraw', {
     token: lming.token,
     idem: 'e2e-m2-wd-low',
     body: { amount: 5 },
   });
+  const lowD = lowW.body?.data;
   assert(
-    lowW.body?.code === 40007 && lowW.body?.code !== 40003,
-    'L12 不限起提：¥5 不再因金额被拒（落在未绑定收款方式 40007；40003 在缺省 0 下不可达）',
-    `code=${lowW.body?.code} minFen=${lowW.body?.data?.minFen}`,
+    lowW.body?.code === 0 &&
+      lowD?.status === 'pending' &&
+      /^WD\d{16}$/.test(String(lowD?.withdrawNo)) &&
+      lowD?.payoutChannel === 'WECHAT_TRANSFER',
+    'L12 微信零钱口径：有 openid 即可提现（不限起提 ¥5 直接受理）→ pending · WD 单号 · 通道 WECHAT_TRANSFER',
+    `code=${lowW.body?.code} status=${lowD?.status} no=${lowD?.withdrawNo} channel=${lowD?.payoutChannel}`,
   );
   assert(
-    typeof lowW.body?.message === 'string' &&
-      lowW.body.message !== '' &&
-      lowW.body.message !== '业务异常',
-    "错误码 40007 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）",
-    `message=${JSON.stringify(lowW.body?.message)}`,
+    lowD?.receiveType === 'wechat' && lowD?.receiveAccount === '',
+    'L12 零钱单回执不外露 openid（receiveAccount 为空串）',
+    `receiveType=${lowD?.receiveType} receiveAccount=${JSON.stringify(lowD?.receiveAccount)}`,
   );
-  // 回归 · 幂等键必须在**业务失败后释放**：否则键停在 __pending__，
-  //       同键重试会被误判为「请勿重复提交」10006，端上网络重试直接卡死。
+
+  assert(
+    lowD?.amountFen === 500 && String(lowD?.tips ?? '').includes('微信零钱'),
+    'L12 出参：amountFen=500 且到账渠道文案为微信零钱（不再出现灵活用工）',
+    'amountFen=' + lowD?.amountFen + ' tips=' + String(lowD?.tips ?? '').slice(0, 18),
+  );
+
+  // 幂等回放：成功结果应被缓存（返回 10006 + 首次结果），且**不重复冻结**
+  // —— 若重复冻结，下方 `bal2` 的 frozenFen 会从 500 变 1000 而断言失败。
   const lowRetry = await call('POST', '/leader/withdraw', {
     token: lming.token,
     idem: 'e2e-m2-wd-low',
     body: { amount: 5 },
   });
   assert(
-    lowRetry.body?.code === 40007,
-    '回归 · 失败后同幂等键可立即重试（40007，而非 10006 卡死）',
-    `code=${lowRetry.body?.code}`,
+    lowRetry.body?.code === 10006 && lowRetry.body?.data?.withdrawNo === lowD?.withdrawNo,
+    'L12 幂等重放 → 10006 + 首次结果（资金零副作用）',
+    `code=${lowRetry.body?.code} no=${lowRetry.body?.data?.withdrawNo}`,
   );
   assert(
     typeof lowRetry.body?.message === 'string' &&
       lowRetry.body.message !== '' &&
       lowRetry.body.message !== '业务异常',
-    "错误码 40007 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）",
+    "错误码 10006 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）",
     `message=${JSON.stringify(lowRetry.body?.message)}`,
   );
 
-  const noBind = await call('POST', '/leader/withdraw', {
-    token: applicant.token,
-    idem: 'e2e-m2-wd-nobind',
-    body: { amount: 10 },
+  // 当日第 2 笔：daily_count=1 ⇒ 40025（在途/已到账都占当日额度；驳回/失败不占）
+  const secondW = await call('POST', '/leader/withdraw', {
+    token: lming.token,
+    idem: 'e2e-m2-wd-second',
+    body: { amount: 5 },
   });
-  assert(noBind.body?.code === 40007, 'L12 未绑定收款方式 → 40007', `code=${noBind.body?.code}`);
   assert(
-    typeof noBind.body?.message === 'string' &&
-      noBind.body.message !== '' &&
-      noBind.body.message !== '业务异常',
-    "错误码 40007 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）",
-    `message=${JSON.stringify(noBind.body?.message)}`,
+    secondW.body?.code === 40025,
+    'L12 当日第 2 笔提现 → 40025（默认单日 1 笔，笔数判定先于余额）',
+    `code=${secondW.body?.code}`,
+  );
+  assert(
+    typeof secondW.body?.message === 'string' &&
+      secondW.body.message !== '' &&
+      secondW.body.message !== '业务异常',
+    "错误码 40025 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）",
+    `message=${JSON.stringify(secondW.body?.message)}`,
+  );
+
+  const wdAfterCount = Number(readDb('SELECT COUNT(*) c FROM ab_withdraw WHERE user_id = ?', [lming.userId])?.c ?? 0);
+  assert(
+    wdAfterCount === wdBefore + 1,
+    'L12 幂等重放 + 当日第 2 笔被拦后，库里仍只新增 1 张提现单',
+    'before=' + wdBefore + ' after=' + wdAfterCount,
   );
 
   const bindLm = await call('PUT', '/leader/profile', {
@@ -957,7 +979,7 @@ async function main() {
   });
   assert(
     bindLm.body?.code === 0 && bindLm.body?.data?.payoutBound === true,
-    'L15 绑定收款方式生效（提现前置条件）',
+    'L15 绑定收款资料仍可写入并回显（提现改走微信零钱后不再读它）',
     `bound=${bindLm.body?.data?.payoutBound}`,
   );
   assert(
@@ -977,7 +999,7 @@ async function main() {
   });
   assert(
     bindApp.body?.code === 0 && noBal.body?.code === 50004,
-    'L12 已绑卡但可提现余额不足 → 50004',
+    'L12 有 openid 但可提现余额不足 → 50004',
     `code=${noBal.body?.code}`,
   );
   assert(
@@ -988,59 +1010,48 @@ async function main() {
     `message=${JSON.stringify(noBal.body?.message)}`,
   );
 
-  const wd = await call('POST', '/leader/withdraw', {
-    token: lming.token,
-    idem: 'e2e-m2-wd-0001',
-    body: { amount: 10 },
-  });
-  const wdD = wd.body?.data;
-  assert(
-    wd.body?.code === 0 && wdD?.status === 'pending',
-    'M2-④ 提现申请可提交并进入待审批',
-    `status=${wdD?.status} no=${wdD?.withdrawNo}`,
-  );
-  assert(
-    /^WD\d{16}$/.test(String(wdD?.withdrawNo)),
-    'L12 提现单号格式 WD + yyyyMMdd + 8 位',
-    `withdrawNo=${wdD?.withdrawNo}`,
-  );
-
-  // 幂等回放：成功结果应被缓存（返回 10006 + 首次结果），且**不重复冻结**
-  // —— 若重复冻结，下方 `bal2` 的 frozenFen 会从 1000 变 2000 而断言失败。
-  const wdReplay = await call('POST', '/leader/withdraw', {
-    token: lming.token,
-    idem: 'e2e-m2-wd-0001',
-    body: { amount: 10 },
-  });
-  assert(
-    wdReplay.body?.code === 10006 && wdReplay.body?.data?.withdrawNo === wdD?.withdrawNo,
-    'L12 幂等重放 → 10006 + 首次结果（资金零副作用）',
-    `code=${wdReplay.body?.code} no=${wdReplay.body?.data?.withdrawNo}`,
-  );
-  assert(
-    typeof wdReplay.body?.message === 'string' && wdReplay.body.message !== '' && wdReplay.body.message !== '业务异常',
-    "错误码 10006 的 message 非空且不是「业务异常」兜底（只断言 code 会恒绿：文案缺失时用户看不到任何原因）",
-    `message=${JSON.stringify(wdReplay.body?.message)}`,
-  );
-
   const wds = await call('GET', '/leader/withdrawals', { token: lming.token });
+  const wdList = wds.body?.data?.list ?? [];
   assert(
-    wds.body?.code === 0 && wds.body?.data?.total >= 1 && wds.body?.data?.list?.[0]?.statusText === '待审批',
-    'L13 提现记录可查（含状态文案）',
-    `total=${wds.body?.data?.total} text=${wds.body?.data?.list?.[0]?.statusText}`,
+    wds.body?.code === 0 &&
+      wds.body?.data?.total >= 1 &&
+      wdList[0]?.statusText === '待审批' &&
+      wdList[0]?.withdrawNo === lowD?.withdrawNo,
+    'L13 提现记录可查（状态文案由服务端给；首条 = 本次申请单）',
+    `total=${wds.body?.data?.total} text=${wdList[0]?.statusText} no=${wdList[0]?.withdrawNo}`,
+  );
+  assert(
+    wdList[0]?.payoutChannel === 'WECHAT_TRANSFER',
+    'L13 列表项通道为 WECHAT_TRANSFER',
+    'channel=' + wdList[0]?.payoutChannel,
+  );
+  assert(
+    wdList[0]?.receiveType === 'wechat' && wdList[0]?.receiveAccount === '',
+    'L13 零钱单列表出参同样不外露 openid（receiveAccount 空串）',
+    `receiveType=${wdList[0]?.receiveType} receiveAccount=${JSON.stringify(wdList[0]?.receiveAccount)}`,
   );
 
   const bal2 = await call('GET', '/leader/balance', { token: lming.token });
   assert(
-    bal2.body?.data?.balanceFen === 548 && bal2.body?.data?.frozenFen === 1000,
-    'L11 提现冻结：可用 ¥5.48 / 冻结 ¥10.00（申请即冻，终态才释放）',
+    bal2.body?.data?.balanceFen === 1048 && bal2.body?.data?.frozenFen === 500,
+    'L11 提现冻结：可用 ¥10.48 / 冻结 ¥5.00（申请即冻，终态才释放）',
     `balanceFen=${bal2.body?.data?.balanceFen} frozenFen=${bal2.body?.data?.frozenFen}`,
   );
-  const wdRow = readDb('SELECT status, amount, payout_channel FROM ab_withdraw ORDER BY id DESC LIMIT 1');
+  const wdRow = readDb(
+    'SELECT status, amount, payout_channel, receive_type, receive_account FROM ab_withdraw ORDER BY id DESC LIMIT 1',
+  );
   assert(
-    wdRow?.status === 'pending' && Number(wdRow?.amount) === 10 && wdRow?.payout_channel === 'FLEX_MANUAL',
-    'L12 提现单落库且走灵活用工通道（C11 一期人工）',
-    `status=${wdRow?.status} channel=${wdRow?.payout_channel}`,
+    wdRow?.status === 'pending' &&
+      Number(wdRow?.amount) === 5 &&
+      wdRow?.payout_channel === 'WECHAT_TRANSFER' &&
+      wdRow?.receive_type === 'wechat',
+    'L12 提现单落库：pending / ¥5 / WECHAT_TRANSFER / receive_type=wechat（不再落 FLEX_MANUAL / bank）',
+    `status=${wdRow?.status} amount=${wdRow?.amount} channel=${wdRow?.payout_channel} type=${wdRow?.receive_type}`,
+  );
+  assert(
+    wdRow?.receive_account === 'mock_openid_1001',
+    'L12 receive_account 存 openid 全值（微信转账的收款定位键；不脱敏，出参才脱敏）',
+    `receiveAccount=${wdRow?.receive_account}`,
   );
 
   // ---- 4.5b L19 余额流水（与 L11 余额交叉验算）
@@ -1055,9 +1066,9 @@ async function main() {
   assert(
     wdLog?.typeText === '提现' &&
       wdLog?.direction === -1 &&
-      wdLog?.amountFen === 1000 &&
-      wdLog?.balanceAfterFen === 548,
-    'L19 提现冻结流水（方向 -1 / 金额恒正 / 操作后余额 ¥5.48）',
+      wdLog?.amountFen === 500 &&
+      wdLog?.balanceAfterFen === 1048,
+    'L19 提现冻结流水（方向 -1 / 金额恒正 / 操作后余额 ¥10.48）',
     `dir=${wdLog?.direction} amount=${wdLog?.amountFen} after=${wdLog?.balanceAfterFen}`,
   );
   assert(
@@ -1066,8 +1077,8 @@ async function main() {
     `dir=${cmLog?.direction} amount=${cmLog?.amountFen} text=${cmLog?.typeText}`,
   );
   assert(
-    lg?.summary?.inFen === 1548 && lg?.summary?.outFen === 1000 && lg?.summary?.netFen === 548,
-    'L19 收支汇总与 L11 可用余额相互验算（收 15.48 − 支 10.00 = 5.48）',
+    lg?.summary?.inFen === 1548 && lg?.summary?.outFen === 500 && lg?.summary?.netFen === 1048,
+    'L19 收支汇总与 L11 可用余额相互验算（收 15.48 − 支 5.00 = 10.48）',
     `in=${lg?.summary?.inFen} out=${lg?.summary?.outFen} net=${lg?.summary?.netFen}`,
   );
 

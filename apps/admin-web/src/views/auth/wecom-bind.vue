@@ -203,7 +203,7 @@ async function back(): Promise<void> {
     padding: $space-2 $space-3;
     border-radius: $radius-md;
     background: rgba(197, 48, 48, 0.08);
-    color: #c53030;
+    color: $c-warn-fg;
     font-size: $fs-caption;
     line-height: 1.6;
   }
@@ -213,7 +213,7 @@ async function back(): Promise<void> {
     padding: $space-3;
     border-radius: $radius-md;
     background: rgba(197, 48, 48, 0.08);
-    color: #c53030;
+    color: $c-warn-fg;
     font-size: $fs-caption;
     line-height: 1.6;
   }

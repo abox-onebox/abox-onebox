@@ -110,6 +110,16 @@ const EXEMPT = [
   { method: 'GET', path: '/health', reason: '存活探针：供容器健康检查与 nginx 反代探测，不是业务能力，无页面是设计如此' },
   { method: 'GET', path: '/health/ready', reason: '就绪探针：deploy.sh 第 7 步轮询它判定发布是否成功' },
   { method: 'POST', path: '/pay/notify', reason: '微信支付回调：服务端↔微信，端上永不需要入口' },
+  {
+    method: 'POST',
+    path: '/pay/transfer-notify',
+    reason: '微信商家转账回调：服务端↔微信，端上/后台都不需要页面入口（查单兜底在定时任务 withdraw-transfer-reconcile）',
+  },
+  {
+    method: 'POST',
+    path: '/pay/authorization-notify',
+    reason: '微信免确认收款授权回调：服务端↔微信，端上/后台都不需要页面入口',
+  },
   { method: 'GET', path: '/wecom/kb/callback', reason: '企微回调（URL 验证）：服务端↔企微' },
   { method: 'POST', path: '/wecom/kb/callback', reason: '企微回调（事件推送）：服务端↔企微' },
   {

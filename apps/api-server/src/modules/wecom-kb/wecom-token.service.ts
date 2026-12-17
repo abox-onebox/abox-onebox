@@ -133,6 +133,8 @@ export class WecomTokenService {
     opts?: { secretEnv?: string; agentIdEnv?: string },
   ): Promise<{ ok: boolean; errcode?: number; errmsg?: string }> {
     try {
+      // 「WECOM_SECRET」是**环境变量名**的缺省值，不是密钥值（密钥由 need(secretEnv) 从 env 读取）
+      // security-scan:allow（环境变量名默认值，非密钥；生产漏配会在 need() 处直接抛错）
       const secretEnv = opts?.secretEnv ?? 'WECOM_SECRET';
       const agentIdEnv = opts?.agentIdEnv ?? 'WECOM_AGENT_ID';
       const token = await this.getAccessToken(secretEnv);

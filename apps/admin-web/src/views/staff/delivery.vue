@@ -100,7 +100,9 @@
         <p v-if="!isDone(r) && pendingCooked(r) > 0" class="card__warn">
           还有 {{ pendingCooked(r) }} 单没登记「已备货」
         </p>
-        <p v-else-if="!isDone(r) && hasForward(r)" class="card__ok">✓ 已备货</p>
+        <p v-else-if="!isDone(r) && hasForward(r)" class="card__ok">
+          <AbIcon name="check" size="16" /> 已备货
+        </p>
 
         <!-- ⭐ 楼级送达（2026-12-09）：一趟车可能送**多栋楼**，到一栋点一栋。
              配送单粒度是「交付日 × 楼群」，整群一次点击会把还没送到的楼也标成
@@ -130,13 +132,11 @@
                 <template v-if="b.arrived && b.arrivedAt"> · 已到 {{ hhmm(b.arrivedAt) }}</template>
               </span>
               <span class="bl__act">
-                {{
-                  b.arrived
-                    ? '✓'
-                    : busyBuildingKey === `${r.id}:${b.buildingId}`
-                      ? '提交中…'
-                      : '到楼'
-                }}
+                <AbIcon v-if="b.arrived" name="check" size="16" label="已到" />
+                <template v-else-if="busyBuildingKey === `${r.id}:${b.buildingId}`"
+                  >提交中…</template
+                >
+                <template v-else>到楼</template>
               </span>
             </button>
           </template>

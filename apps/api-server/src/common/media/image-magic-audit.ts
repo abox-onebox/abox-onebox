@@ -20,13 +20,16 @@
  * ## 判据
  *   ① 自证：`detectImageKind` 对 PNG / JPEG / GIF / WebP 四种真实签名字节判对；
  *      对非图片（PDF / 纯文本）、超短字节、空值一律 `null`（**不许猜一个格式兜底**）。
- *   ② 静态：两个上传 controller 的**代码**（剥注释后）必须
- *      · 出现 `detectImageKind(` —— 证明真的按字节判；
- *      · 不出现 `extname(` —— 路径式扩展名推导；
- *      · 不出现 `file.mimetype` / `file.originalname` —— 客户端声明不得决定落盘。
+ *   ② 静态（2026-12-17 修：判型已下沉到 MediaService，扫描目标跟着实现走）：
+ *      · 判型实现单元（`media.service.ts` / `user-avatar.controller.ts`，剥注释后）必须
+ *        · 出现 `detectImageKind(` —— 证明真的按字节判；
+ *        · 不出现 `extname(` —— 路径式扩展名推导；
+ *        · 不出现 `file.mimetype` / `file.originalname` —— 客户端声明不得决定落盘。
+ *      · 薄路由（`media.controller.ts` / `staff-upload.controller.ts`）必须调
+ *        `uploadImage(` 转交判型实现，且同样不得自己推扩展名/信客户端声明。
  *      ⚠️ 注释里**可以**出现这些词（本仓大量 JSDoc 会引用旧写法讲解它），故先剥注释
  *        再扫 —— 否则每处「讲解」都会被判违规（假阳性会训练人忽略告警）。
- *   ③ 覆盖面：两个 controller 都必须被读到；少一个 ⇒ broken，不许当通过。
+ *   ③ 覆盖面：实现单元与薄路由都必须被读到；少一个 ⇒ broken，不许当通过。
  *   ④ 附加（显式标注「本项未适用」）：仓库内**被 git 跟踪**的位图，校验扩展名与魔数一致。
  *      当前真实是 **0 张**（图片都在 CDN / 运行时上传目录），故本项在 CI 里不产生断言 ——
  *      **不得**因此记 OK，脚本每次都会把「0 张」打出来，避免读者误以为它查过了。
@@ -40,10 +43,20 @@ import { extname, join, resolve } from 'path';
 import { detectImageKind, extOfKind, mimeOfKind } from '../utils/image-magic';
 
 const ROOT = process.cwd();
-const UPLOAD_CONTROLLERS = [
-  'src/modules/media/media.controller.ts',
+/**
+ * 判型实现单元：必须自己按字节判（`detectImageKind(`），两处都不许回退成路径/客户端声明。
+ * 后台与员工端上传共享 `MediaService.uploadImage()`（判据只有一份），故实现单元是 service。
+ */
+const UPLOAD_IMPLS = [
+  'src/modules/media/media.service.ts',
   'src/modules/user/user-avatar.controller.ts',
 ];
+/** 薄路由：只许把文件转交给 `uploadImage()`，不得自己推扩展名/信客户端声明。 */
+const UPLOAD_ROUTES = [
+  'src/modules/media/media.controller.ts',
+  'src/modules/staff/staff-upload.controller.ts',
+];
+const ALL_UPLOAD_FILES = [...UPLOAD_IMPLS, ...UPLOAD_ROUTES];
 
 /** 从源码里剥掉块注释与行注释（保留换行，便于报行号；`https://` 里的 `//` 不算注释） */
 function stripComments(src: string): string {
@@ -95,10 +108,19 @@ selftest.push([
   mimeOfKind('jpeg') === 'image/jpeg' && extOfKind('jpeg') === '.jpg',
 ]);
 
-// ── ② 静态：两个上传 controller 的代码必须走字节判定 ────────────────────────
+// ── ② 静态：判型实现走字节判定，薄路由只能转交 ─────────────────────────────
 type Rule = { name: string; must: RegExp[]; mustNot: RegExp[] };
-const RULES: Rule[] = [
+const IMPL_RULES: Rule[] = [
   { name: '按字节判定', must: [/detectImageKind\s*\(/], mustNot: [] },
+  { name: '不得用路径推扩展名', must: [], mustNot: [/\bextname\s*\(/] },
+  {
+    name: '不得信客户端 mimetype/originalname',
+    must: [],
+    mustNot: [/\bfile\.mimetype\b/, /\bfile\.originalname\b/],
+  },
+];
+const ROUTE_RULES: Rule[] = [
+  { name: '转交统一判型实现', must: [/\.uploadImage\s*\(/], mustNot: [] },
   { name: '不得用路径推扩展名', must: [], mustNot: [/\bextname\s*\(/] },
   {
     name: '不得信客户端 mimetype/originalname',
@@ -108,26 +130,31 @@ const RULES: Rule[] = [
 ];
 
 const scanned: string[] = [];
-for (const rel of UPLOAD_CONTROLLERS) {
-  const abs = join(ROOT, rel);
-  if (!existsSync(abs)) {
-    console.log(`✘ 找不到上传端点：${rel} —— 文件被改名/移动，判 broken（不许当通过）`);
-    process.exit(2);
-  }
-  const code = stripComments(readFileSync(abs, 'utf8'));
-  scanned.push(rel);
-  for (const rule of RULES) {
-    for (const re of rule.must) {
-      if (!re.test(code)) {
-        failed += 1;
-        console.log(`✘ ${rel} · ${rule.name}：缺少 ${re}`);
-      }
+for (const [files, rules] of [
+  [UPLOAD_IMPLS, IMPL_RULES],
+  [UPLOAD_ROUTES, ROUTE_RULES],
+] as Array<[string[], Rule[]]>) {
+  for (const rel of files) {
+    const abs = join(ROOT, rel);
+    if (!existsSync(abs)) {
+      console.log(`✘ 找不到上传链路文件：${rel} —— 文件被改名/移动，判 broken（不许当通过）`);
+      process.exit(2);
     }
-    for (const re of rule.mustNot) {
-      if (re.test(code)) {
-        const line = code.split('\n').findIndex((l) => re.test(l)) + 1;
-        failed += 1;
-        console.log(`✘ ${rel}:${line} · ${rule.name}：命中 ${re}（扩展名/类型必须由字节决定）`);
+    const code = stripComments(readFileSync(abs, 'utf8'));
+    scanned.push(rel);
+    for (const rule of rules) {
+      for (const re of rule.must) {
+        if (!re.test(code)) {
+          failed += 1;
+          console.log(`✘ ${rel} · ${rule.name}：缺少 ${re}`);
+        }
+      }
+      for (const re of rule.mustNot) {
+        if (re.test(code)) {
+          const line = code.split('\n').findIndex((l) => re.test(l)) + 1;
+          failed += 1;
+          console.log(`✘ ${rel}:${line} · ${rule.name}：命中 ${re}（扩展名/类型必须由字节决定）`);
+        }
       }
     }
   }
@@ -145,6 +172,28 @@ selftest.push(['剥注释：代码行的 detectImageKind 仍保留', /detectImag
 // 反向：真实代码行必须能被抓到（否则「剥注释」把判据一起剥没了）
 const realBad = stripComments('const ext = extname(file.originalname ?? "");');
 selftest.push(['剥注释：真实代码行仍能被抓到', /\bextname\s*\(/.test(realBad)]);
+
+// 两套规则的自证：干净样本必不报、违规样本必报（否则新判据可能恒绿/恒红）
+const checkRules = (rules: Rule[], code: string): boolean =>
+  rules.every(
+    (r) => r.must.every((re) => re.test(code)) && r.mustNot.every((re) => !re.test(code)),
+  );
+selftest.push([
+  '判据：实现单元含 detectImageKind 通过',
+  checkRules(IMPL_RULES, 'const k = detectImageKind(file.buffer);'),
+]);
+selftest.push([
+  '判据：实现单元缺 detectImageKind 必报',
+  !checkRules(IMPL_RULES, 'const t = file.mimetype;'),
+]);
+selftest.push([
+  '判据：薄路由只转发 uploadImage 通过',
+  checkRules(ROUTE_RULES, 'return this.media.uploadImage(file);'),
+]);
+selftest.push([
+  '判据：薄路由出现 extname 必报',
+  !checkRules(ROUTE_RULES, 'const e = extname(file.originalname); this.media.uploadImage(file);'),
+]);
 
 // ── ④ 附加：仓库内被跟踪的位图，扩展名 ↔ 魔数一致 ─────────────────────────
 const KNOWN: Record<string, string[]> = {
@@ -194,8 +243,8 @@ if (pass !== selftest.length) {
   console.log('✘ 自证失败：判据函数或剥注释实现已坏，门禁不可用（不静默放行）');
   process.exit(2);
 }
-if (scanned.length !== UPLOAD_CONTROLLERS.length) {
-  console.log(`✘ 只扫到 ${scanned.length}/${UPLOAD_CONTROLLERS.length} 个上传端点 —— 覆盖面不足`);
+if (scanned.length !== ALL_UPLOAD_FILES.length) {
+  console.log(`✘ 只扫到 ${scanned.length}/${ALL_UPLOAD_FILES.length} 个上传链路文件 —— 覆盖面不足`);
   process.exit(2);
 }
 
@@ -206,8 +255,10 @@ if (failed > 0) {
   process.exit(1);
 }
 
-console.log(`✔ 上传链路按字节判格式：${scanned.length} 个端点全部合规`);
-console.log(`③ 覆盖面：${scanned.length} 个上传端点 · 判据真源 image-magic.ts（未复制）`);
+console.log(
+  `✔ 上传链路按字节判格式：${UPLOAD_IMPLS.length} 个判型实现 + ${UPLOAD_ROUTES.length} 条薄路由全部合规`,
+);
+console.log(`③ 覆盖面：${scanned.length} 个上传链路文件 · 判据真源 image-magic.ts（未复制）`);
 console.log(
   bitmapChecked === 0
     ? '④ 附加项：仓库内被跟踪位图 0 张 —— 本项未适用（图片在 CDN / 运行时上传目录，非仓库物料）'

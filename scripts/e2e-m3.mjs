@@ -13274,14 +13274,15 @@ async function main() {
           r1?.amountFen === 3000 &&
             r1?.actualKnown === false &&
             r1?.taxKnown === false &&
-            r1?.payoutChannel === 'FLEX_MANUAL' &&
-            !!r1?.payoutChannelText &&
-            !!r1?.receiveTypeText &&
-            String(r1?.receiveAccount ?? '').includes('*') &&
+            r1?.payoutChannel === 'WECHAT_TRANSFER' &&
+            r1?.payoutChannelText === '微信商家转账（平台直发）' &&
+            r1?.receiveType === 'wechat' &&
+            r1?.receiveTypeText === '微信零钱' &&
+            (r1?.receiveAccount ?? '') === '' &&
             !!r1?.leader?.levelText &&
             typeof r1?.leader?.frozenFen === 'number',
-          '⭐⭐ D45 未到账行**必须标注「实付未知」**（`actualKnown=false`）：库里 `actual_amount` 在到账登记前仍是 `apply()` 写的初值（= 申请额），若直接当结论展示，运营会以为「这笔个税为 0」。同时下发团长资产快照（驳回前用它印证确实冻结着这笔钱）+ 通道/收款方式文案，收款账号**出参脱敏**（库里存全号 —— 一期出款清单要能用）',
-          `actualKnown=${r1?.actualKnown} channel=${r1?.payoutChannel}/${r1?.payoutChannelText} 账号=${r1?.receiveAccount} frozen=${r1?.leader?.frozenFen}`,
+          '⭐⭐ D45 未到账行**必须标注「实付未知」**（`actualKnown=false`）：库里 `actual_amount` 在到账登记前仍是 `apply()` 写的初值（= 申请额），若直接当结论展示，运营会以为「这笔个税为 0」。同时下发团长资产快照（驳回前用它印证确实冻结着这笔钱）+ 通道/收款方式文案（WECHAT_TRANSFER / 微信零钱），**零钱单出参不外露 openid**（receiveAccount 空串；历史卡单才脱敏）',
+          `actualKnown=${r1?.actualKnown} channel=${r1?.payoutChannel}/${r1?.payoutChannelText} type=${r1?.receiveType}/${r1?.receiveTypeText} 账号=${JSON.stringify(r1?.receiveAccount)} frozen=${r1?.leader?.frozenFen}`,
         );
 
         // ---------------------------------------------------- F. 权限矩阵（读 / 写）
